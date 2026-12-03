@@ -133,7 +133,9 @@ export function commitMerge(svc: MemoryService, names: string[], target: string,
     const safe = basename(raw);
     const abs = join(root, safe);
     if (!existsSync(abs) || safe === '.consolidate-state.json') continue;
-    const backup = `${stamp}--${safe}`;
+    // 同一毫秒内同名会覆盖（与 MemoryService.backup 同一个坑）——撞名时加序号
+    let backup = `${stamp}--${safe}`;
+    for (let n = 2; existsSync(join(histDir, backup)); n++) backup = `${stamp}-${n}--${safe}`;
     copyFileSync(abs, join(histDir, backup));
     backups[safe] = backup;
   }
@@ -147,12 +149,15 @@ export function commitMerge(svc: MemoryService, names: string[], target: string,
       removed.push(safe);
     }
   }
-  writeFileSync(join(histDir, `merge-${stamp}.json`), JSON.stringify({ version: 1, at: new Date().toISOString(), target, sources: names.map((n) => basename(n)), backups, removed }, null, 2), 'utf-8');
+  // 清单名带递增序号：同一毫秒内的两次合并也能分出先后（撤销时按名字排序取最近一次）——
+  // 此前只用时间戳命名，同一毫秒内后一份清单会盖掉前一份，第一次合并就撤不回来了
+  const seq = readdirSync(histDir).filter((f) => MERGE_MANIFEST.test(f)).length;
+  writeFileSync(join(histDir, `merge-${stamp}-${String(seq).padStart(6, '0')}.json`), JSON.stringify({ version: 1, at: new Date().toISOString(), target, sources: names.map((n) => basename(n)), backups, removed }, null, 2), 'utf-8');
   return { removed, stamp };
 }
 
 /** 可撤销的合并清单的文件名：merge-<时间戳>.json（时间戳里只有数字、连字符、T、Z） */
-const MERGE_MANIFEST = /^merge-[0-9TZ-]+\.json$/;
+const MERGE_MANIFEST = /^merge-[0-9TZ-]+(-\d{6})?\.json$/;
 const BACKUP_FILE = /^[0-9TZ-]+--[\w\u4e00-\u9fa5.-]+\.md$/;
 
 /**

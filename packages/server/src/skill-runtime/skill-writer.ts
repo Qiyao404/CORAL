@@ -114,12 +114,19 @@ export function writeSkillAtomic(
   if (existsSync(targetDir) && options.keepHistory !== false) {
     try {
       const ts = new Date().toISOString().replace(/[:.]/g, '-');
-      const historyDir = join(skillsDir, '.history', name, ts);
-      mkdirSync(historyDir, { recursive: true });
       const oldMd = join(targetDir, 'SKILL.md');
-      if (existsSync(oldMd)) cpSync(oldMd, join(historyDir, 'SKILL.md'));
       const oldRef = join(targetDir, 'reference.md');
-      if (existsSync(oldRef)) cpSync(oldRef, join(historyDir, 'reference.md'));
+      const hasMd = existsSync(oldMd);
+      const hasRef = existsSync(oldRef);
+      // 没有可备份的文件就不建目录（此前首次保存会留下一个空的时间戳目录）
+      if (hasMd || hasRef) {
+        // 同一毫秒内连续保存会让时间戳目录同名、后一次备份覆盖前一次（CI 的快机器上真实发生过）——撞名时加序号
+        let historyDir = join(skillsDir, '.history', name, ts);
+        for (let n = 2; existsSync(historyDir); n++) historyDir = join(skillsDir, '.history', name, `${ts}-${n}`);
+        mkdirSync(historyDir, { recursive: true });
+        if (hasMd) cpSync(oldMd, join(historyDir, 'SKILL.md'));
+        if (hasRef) cpSync(oldRef, join(historyDir, 'reference.md'));
+      }
     } catch (err) {
       console.warn(`[Skill 写盘] 备份历史失败（不影响主流程）: ${err}`);
     }

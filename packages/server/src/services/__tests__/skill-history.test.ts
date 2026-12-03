@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { mkdtempSync, rmSync, mkdirSync, writeFileSync, readFileSync, existsSync, utimesSync, readdirSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
@@ -96,6 +96,28 @@ describe('listHistory + 手动编辑备份', () => {
     expect(versions[0].diff).toContain('+第三版提示词');
     expect(versions[1].content).toContain('第一版提示词');
     expect(versions[1].content).not.toContain('第二版提示词');
+  });
+
+  it('同一毫秒内连续保存：每一版都在，后一次备份不会覆盖前一次；首次保存不留空目录（CI 的快机器上真实发生过）', () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(new Date('2026-12-03T07:45:31.910Z'));
+      writeSkillAtomic(skillsDir, 'demo-skill', payloadOf('第一版提示词'), { overwrite: true });
+      writeSkillAtomic(skillsDir, 'demo-skill', payloadOf('第二版提示词'), { overwrite: true });
+      writeSkillAtomic(skillsDir, 'demo-skill', payloadOf('第三版提示词'), { overwrite: true });
+      const { versions, current } = listHistory(skillsDir, 'demo-skill');
+      expect(current).toContain('第三版提示词');
+      expect(versions).toHaveLength(2);
+      const all = versions.map(v => v.content).join('\n');
+      expect(all).toContain('第一版提示词');
+      expect(all).toContain('第二版提示词');
+      for (const v of versions) expect(v.file).toMatch(/^edit\/[0-9TZ-]+$/);
+      // 没有"只有目录没有文件"的空备份
+      const centralDir = join(skillsDir, '.history', 'demo-skill');
+      for (const ts of readdirSync(centralDir)) expect(existsSync(join(centralDir, ts, 'SKILL.md'))).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('演化式备份仍列出且 origin=evolution', () => {

@@ -181,6 +181,25 @@ describe('③ memory_write 覆盖既有文件前先备份', () => {
     expect(readFileSync(join(memDir, '.history', backups[0]), 'utf-8')).toContain('旧的一条');
   });
 
+  it('backup() 同一毫秒内对同一文件备份两次：两份都保留，后一份不覆盖前一份（CI 的快机器上真实发生过）', () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(new Date('2026-12-03T07:45:31.910Z'));
+      const svc = new MemoryService(memDir);
+      svc.write('x.md', '第一版');
+      const p1 = svc.backup('x.md');
+      svc.write('x.md', '第二版');
+      const p2 = svc.backup('x.md');
+      expect(p1).not.toBeNull();
+      expect(p2).not.toBeNull();
+      expect(p1).not.toBe(p2);
+      expect(readFileSync(p1!, 'utf-8')).toBe('第一版');
+      expect(readFileSync(p2!, 'utf-8')).toBe('第二版');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('新建文件不产生备份', async () => {
     const svc = new MemoryService(memDir);
     const { write } = tools(svc);
@@ -204,6 +223,52 @@ describe('④ 撤销上一次记忆整理', () => {
     expect(svc.read('b.md')!.content).toContain('来自乙的一条');
     expect(svc.read('a.md')!.content).toContain('来自甲的一条');
     expect(svc.read('a.md')!.content).not.toContain('合并');
+  });
+
+  it('合并和撤销落在同一毫秒：撤销前的安全备份不会盖掉"合并前的备份"，目标文件能真正回到合并前（CI 的快机器上真实发生过）', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(new Date('2026-12-03T07:45:31.910Z'));
+      const svc = new MemoryService(memDir);
+      svc.write('a.md', '# 甲\n- 来自甲的一条');
+      svc.write('b.md', '# 乙\n- 来自乙的一条');
+      await mergeInto(svc, mergeLLM as any, ['a.md', 'b.md'], 'a.md');
+      const r = undoLastMerge(svc);
+      expect(r.undone).toBe(true);
+      expect(svc.read('a.md')!.content).toContain('来自甲的一条');
+      expect(svc.read('a.md')!.content).not.toContain('合并');
+      expect(svc.read('b.md')!.content).toContain('来自乙的一条');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('同一毫秒内对同一目标合并两次：两次的清单和"合并前备份"各自保留，能依次撤销两步', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(new Date('2026-12-03T07:45:31.910Z'));
+      const svc = new MemoryService(memDir);
+      svc.write('a.md', '# 甲\n- 甲一');
+      svc.write('b.md', '# 乙\n- 乙一');
+      svc.write('c.md', '# 丙\n- 丙一');
+      const pad = Array.from({ length: 40 }, (_, i) => `- 第 ${i} 条内容原样保留`).join('\n');
+      await mergeInto(svc, { chat: async () => ({ content: `# 合并\n- 甲一\n- 乙一\n${pad}` }) } as any, ['a.md', 'b.md'], 'a.md');
+      await mergeInto(svc, { chat: async () => ({ content: `# 合并\n- 甲一\n- 乙一\n- 丙一\n${pad}` }) } as any, ['a.md', 'c.md'], 'a.md');
+      // 先撤销最近一次（并入 c 的那次）
+      const r2 = undoLastMerge(svc);
+      expect(r2.undone).toBe(true);
+      expect(r2.restored).toEqual(['c.md']);
+      expect(svc.read('a.md')!.content).toContain('乙一');
+      expect(svc.read('a.md')!.content).not.toContain('丙一');
+      // 再撤销第一次（并入 b 的那次）：a.md 回到最初的样子
+      const r1 = undoLastMerge(svc);
+      expect(r1.undone).toBe(true);
+      expect(r1.restored).toEqual(['b.md']);
+      expect(svc.read('a.md')!.content).toContain('甲一');
+      expect(svc.read('a.md')!.content).not.toContain('乙一');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('撤销之前先备份当前的目标文件（撤销本身可回滚）', async () => {

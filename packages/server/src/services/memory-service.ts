@@ -245,7 +245,10 @@ export class MemoryService {
     try {
       const histDir = join(this.dir, '.history');
       mkdirSync(histDir, { recursive: true });
-      const target = join(histDir, `${new Date().toISOString().replace(/[:.]/g, '-')}--${safe}`);
+      const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+      // 同一毫秒内对同一文件的两次备份会同名、后一次覆盖前一次（撤销整理时，安全备份会盖掉"合并前的备份"）——撞名时加序号
+      let target = join(histDir, `${stamp}--${safe}`);
+      for (let n = 2; existsSync(target); n++) target = join(histDir, `${stamp}-${n}--${safe}`);
       copyFileSync(abs, target);
       return target;
     } catch {
