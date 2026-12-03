@@ -43,6 +43,8 @@ export type StopReason =
 export interface ChatUsage {
   inputTokens: number;
   outputTokens: number;
+  /** 命中提示词缓存的输入 token 数（响应未携带该字段时为 undefined — 没有数据，不代表 0） */
+  cachedTokens?: number;
 }
 
 export interface ChatRequest {

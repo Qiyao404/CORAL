@@ -5,6 +5,8 @@ import { join } from 'path';
 import { MemoryService } from '../memory-service.js';
 import { EvolutionService } from '../evolution-service.js';
 import { auditMemory, searchTerms } from '../dream.js';
+import { DEFAULT_USER_PROFILE } from '../user-profile-service.js';
+import type { UserProfile } from '../../types/index.js';
 import type { SearchStore } from '../../store/search-store.js';
 
 /**
@@ -108,6 +110,64 @@ describe('auditMemory — 对账判定与提议', () => {
     const r = await auditMemory({ svc, evolution, llm: (evolution as any).deps.llm, search: stubSearch([]) });
     expect(r.audited).toBe(0);
     expect(r.skipped).toContain('演示模式');
+  });
+});
+
+describe('auditMemory — 用户画像基准（user-authored baseline）', () => {
+  /** 全空画像（等于默认值）；测试注入，绝不读写真实 data/user_profile.json */
+  const emptyProfile = (): UserProfile =>
+    JSON.parse(JSON.stringify({ ...DEFAULT_USER_PROFILE, updatedAt: new Date().toISOString() }));
+
+  it('注入非空画像 → 提示词携带画像段落、"以画像为准"的裁决规则与紧凑字段（空字段不渲染）', async () => {
+    svc.write('lang-note.md', '# 回复偏好\n用户喜欢英文回复');
+    let captured = '';
+    evolution = makeEvolution((prompt) => { captured = prompt; return { verdict: 'consistent' }; });
+    const profile = emptyProfile();
+    profile.workStyle.language = '中文';
+    profile.preferences.likeKeywords = ['表格', '图表'];
+    const r = await auditMemory({
+      svc, evolution, llm: (evolution as any).deps.llm,
+      search: stubSearch([]), profile,
+    });
+    expect(r.consistent).toBe(1);
+    // 画像段落 + 判定规则：画像由用户亲手维护、与记忆冲突时以画像为准；改写只动冲突那一条
+    expect(captured).toContain('== User-authored baseline (profile) ==');
+    expect(captured).toContain('hand-maintained by the user');
+    expect(captured).toContain('the profile WINS');
+    expect(captured).toContain('remove or fix ONLY that conflicting claim');
+    // 紧凑渲染：只列非空字段，一行一项
+    expect(captured).toContain('- Work style (language): 中文');
+    expect(captured).toContain('- Likes (keywords): 表格, 图表');
+    // 默认（空）字段不进提示词
+    expect(captured).not.toContain('- Name:');
+    expect(captured).not.toContain('- Background:');
+    expect(captured).not.toContain('- Preferred tools:');
+  });
+
+  it('画像为空（等于默认值）→ 提示词保持原样，没有画像段落', async () => {
+    svc.write('plain.md', '# 普通记忆\n内容无冲突');
+    let captured = '';
+    evolution = makeEvolution((prompt) => { captured = prompt; return { verdict: 'consistent' }; });
+    const r = await auditMemory({
+      svc, evolution, llm: (evolution as any).deps.llm,
+      search: stubSearch([]), profile: emptyProfile(),
+    });
+    expect(r.consistent).toBe(1);
+    expect(captured).not.toContain('User-authored baseline');
+  });
+
+  it('不传 profile → 走默认读取，仍然能跑且结果结构不变', async () => {
+    svc.write('default-path.md', '# 默认路径\n内容');
+    evolution = makeEvolution(() => ({ verdict: 'consistent' }));
+    const r = await auditMemory({
+      svc, evolution, llm: (evolution as any).deps.llm, search: stubSearch([]),
+    });
+    expect(r.audited).toBe(1);
+    expect(r.consistent).toBe(1);
+    expect(r.contradictory).toBe(0);
+    expect(r.unverified).toBe(0);
+    expect(r.proposals).toBe(0);
+    expect(r.auditedFiles).toEqual(['default-path.md']);
   });
 });
 

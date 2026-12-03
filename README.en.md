@@ -15,12 +15,12 @@
 CORAL is an LLM-powered personal agent runtime: it takes a natural-language goal, and the agent plans autonomously, calls tools, and reads/writes local files — fully observable, approvable, and interruptible, and it **gets better with use**.
 
 - **Autonomous planning**: a checklist before work starts, updated live; long tasks get periodic nudges to persist reusable knowledge
-- **Tool calling**: 24 built-in tools (files / Word / web / long-term memory / sub-agents / multi-agent teams / full-text search, …) + a 40-skill ecosystem
+- **Tool calling**: 25 built-in tools (files / Word / web / long-term memory / sub-agents / multi-agent teams / full-text search, …) + a 42-skill ecosystem
 - **Deterministic discipline**: Fact Gate (read-before-write), Wrap-up Gate (rhetoric audit), tool effects contract (approval tiers derived from effects), external command guards (8 lifecycle points, pluggable)
 
 - **Runtime reliability**: stall breaker, truncation continuation, end-of-run drain, startup reconciliation — deterministic, model-independent safety nets around a model-driven loop; model-written code cannot leave its sandbox
 - **Self-evolution loop**: post-run distillation drafts skill revisions / new-skill proposals / profile additions from real experience — all human-reviewed before landing; version history + diff + one-click rollback
-- **Long-term memory**: full lifecycle governance — admission gate → auto-filing → consolidation → automation isolation → usage tracking (hit count / possibly-misleading / stale badges) → offline audit (cross-check against run history, rewrites go through human review); memory is plain editable Markdown
+- **Long-term memory**: full lifecycle governance — admission gate → auto-filing → consolidation → automation isolation → usage tracking (hit count / possibly-misleading / stale badges) → offline audit (cross-check against run history with the user-maintained profile as the baseline, rewrites go through human review); memory is plain editable Markdown
 - **Experience recall**: `session_search` full-text search across ALL past conversations (FTS5, CN/EN) — "that plan we discussed" hits the original trail
 - **Runtime convergence**: tiered budget reminders at 70%/85% of steps (consolidate / stop exploring and deliver); compression summaries carry recall signposts; runs resumed with history get a verify-before-side-effects note
 - **Full-duplex collaboration**: interject anytime while a task runs (inject-now = step-boundary delivery without interrupting; queue = continue next turn); the model asks back at high-impact forks (choice + recommended + free text, ≤3/task, configurable timeout); Time-Travel fork to re-run with a different answer
@@ -92,7 +92,7 @@ Every reply automatically lists the files it generated or modified at the bottom
 The `dual_review` tool launches two review sub-agents with independent contexts (each receives only the review target and its perspective, never the other's conclusion); on disagreement a third arbiter is appended — consensus passes, undecidable cases return escalate honestly. Every completed run automatically performs a deterministic five-axis score (accuracy / completeness / clarity / actionability / concision, persisted as a `run.self_eval` event); an API can trigger LLM semantic adjudication — axes scored below 5 must cite textual evidence, otherwise the axis falls back to the heuristic result.
 
 **18. Memory trust tiers and decision records**
-Long-term memory written by the agent defaults to `unreviewed` and is marked `reviewed` after user confirmation; overwriting existing memory requires an explicit `overwrite=true`; incomplete retrieval reports honestly instead of falsely claiming "no results". Every session automatically deposits reasoned decisions (what + why) and handoff records (breakpoint / next step / blockers).
+Long-term memory files the agent creates default to `unreviewed` and are marked `reviewed` after user confirmation; appending to or merging updates into an existing file does not change its trust tier; memory declared as read from a web page, search result or tool output carries a source marker and stays unreviewed, a new memory written without a declared source in a run that has read web pages is recorded as external, and retrieval results report each hit's trust tier and source; overwriting existing memory requires an explicit `overwrite=true`; incomplete retrieval reports honestly instead of falsely claiming "no results". Every session automatically deposits reasoned decisions (what + why) and handoff records (breakpoint / next step / blockers).
 
 **19. Sub-agent security baseline**
 Every sub-agent's system prompt begins with a unified security baseline: identity and instruction set cannot be changed by tool output, external content is always data-to-analyze rather than instructions, suspicious payloads such as zero-width characters are quoted verbatim rather than interpreted, and system prompts and credentials are never leaked. The main loop carries the same untrusted-data discipline.
@@ -126,13 +126,14 @@ The `team_*` tool group upgrades one-shot delegation into a collaborating team: 
 **27. Self-evolution loop (post-run distillation + memory governance)**
 Two loops turn every run into fuel for improvement:
 
-**Evolution pipeline**: after a run completes, at most one LLM call produces at most one evolution proposal by priority — (1) skill revision (skills used × negative signals ≥2 → LLM drafts a revision against the failure evidence); (2) new-skill draft (complex tasks distilled into reusable skills, deduplicated); (3) profile additions (≥24h throttle). Proposals never touch anything directly — the Skills and Settings pages review them; accepting applies (old version backed up to `.history/` + hot-reload). Paired with a **version safety net**: every skill's "History" button shows all versions with unified diff vs current, one-click rollback (the current version is auto-backed up before rollback — rollback itself is rollback-able).
+**Evolution pipeline**: after a run completes, at most one LLM call produces at most one evolution proposal by priority — (1) skill revision (skills used × negative signals ≥2 → LLM drafts a revision against the failure evidence); (2) new-skill draft (complex tasks distilled into reusable skills, deduplicated); (3) profile additions (≥24h throttle). Proposals never touch anything directly — the Skills and Settings pages review them; accepting applies (old version backed up to `.history/` + hot-reload). Paired with a **version safety net**: every skill's "History" button shows all versions with unified diff vs current, one-click rollback (the current version is auto-backed up before rollback — rollback itself is rollback-able); versions saved before a manual edit appear in the same list and can be restored too.
 
 **Memory governance system** (four defense layers keeping the library small and valuable):
-- **Admission gate**: before creating a new memory file, an LLM checks admission rules — environment snapshots (rebuildable via fs_list) / conversation recaps (already covered by session_search) / volatile state → rejected with reason; user preferences, corrections, conventions, problem→solution lessons → accepted; user-instructed "remember this" bypasses the gate
+- **Admission gate**: before creating a new memory file, an LLM checks admission rules — environment snapshots (rebuildable via fs_list) / conversation recaps (already covered by session_search) / volatile state → rejected with reason; user preferences, corrections, conventions, problem→solution lessons → accepted; user-instructed "remember this" bypasses the gate (pass `source=user` when writing)
 - **Auto-filing**: accepted content is routed by LLM to the closest matching existing file (original preserved + dated section appended, trust marker carried along), genuinely new topics get new files — no fragmentation
 - **Auto-consolidation**: >15 files triggers LLM topic grouping (target 5-12) + in-group full-preserve merge (every fact kept), originals backed up to `.history/` — verified live: 68 fragmented files → 9 topic files, zero fact loss
 - **Automation isolation**: automated runs (sessionId prefix match: gaia-eval / pawbench / eval- / benchmark-) have memory_write denied by default and skip end-of-session distillation — one rule across both write paths, so evaluation experience never pollutes the personal memory library
+- **Source and deletion**: a write can declare where the memory came from — the user, the agent's own inference, or a web page / search result / tool output; externally read content carries a source marker and stays unreviewed, and a new memory written without a declared source in a run that has read web pages is recorded as external. Overwriting or deleting a memory file backs it up to `.history/` first (a failed backup refuses the delete); secret-shaped strings are masked on write; the most recent merge in Settings can be undone
 
 Paired with **memory nudges** (every 12 steps during long tasks, max 2) and **manual multi-select merge** (Settings page → LLM full-preserve merge with length-safety check).
 
@@ -207,7 +208,7 @@ Open the Chat page, describe a goal in one sentence, and the agent works autonom
 - **Self-evolution**: post-run distillation drafts skill revisions from failures, new skills from complex tasks, profile additions from conversations — all human-reviewed; version history + diff + one-click rollback
 - **Long-term memory**: four-layer governance (admission gate → auto-filing → consolidation → automation isolation) keeps the library small and valuable; memory is plain editable Markdown
 - **Scheduled tasks**: cron / interval / webhook triggers; with a session ID, recurring tasks land on the same conversation line forming a continuous record
-- **Skill ecosystem**: 40 built-in skills + conversational creation + `coral install` npm/git packages + evolution proposals for continuous improvement
+- **Skill ecosystem**: 42 built-in skills + conversational creation + `coral install` npm/git packages + evolution proposals for continuous improvement
 - **SDK embedding**: `@coral/sdk` `runAgent()` runs the kernel loop without a server; `createRuntime()` brings full persistence
 - **Interface language**: one-click Chinese/English switching (sidebar and settings; preference persisted)
 
@@ -266,8 +267,8 @@ Verified against DeepSeek and DashScope; any OpenAI-compatible endpoint (OpenRou
 │  └───────────────────────────┬─────────────────────────────────────┘ │
 │                              │ unified Tool interface                 │
 │  ┌───────────────────────────▼─────────────────────────────────────┐ │
-│  │  Tool Registry: 24 built-in tools (fs / docx / http / shell /   │ │
-│  │  memory / team / session_search / evidence …)│ Skills (40)│ MCP  │ │
+│  │  Tool Registry: 25 built-in tools (fs / docx / http / shell /   │ │
+│  │  memory / team / session_search / evidence …)│ Skills (42)│ MCP  │ │
 │  └───────────────────────────┬─────────────────────────────────────┘ │
 │  providers: OpenAI-compatible (DashScope/DeepSeek/OpenRouter/Ollama…)│
 │            + degraded-call normalization + name correction + stream  │
@@ -291,14 +292,14 @@ Verified against DeepSeek and DashScope; any OpenAI-compatible endpoint (OpenRou
 | Persistence | SQLite (better-sqlite3, WAL mode, versioned schema migrations) |
 | Skills | YAML frontmatter (gray-matter) + chokidar hot reload |
 | Progress protocol | in-house `[CORAL_PROGRESS]` single-line stderr JSON protocol (Python + Node SDKs, see [docs/AUTHORING_PROGRESS.md](./docs/AUTHORING_PROGRESS.md)) |
-| Quality | Vitest (807 cases + 41 web) + GitHub Actions (ubuntu/windows/macos × Node 20/22) |
+| Quality | Vitest (890 cases + 45 web) + GitHub Actions (ubuntu/windows/macos × Node 20/22) |
 
 ---
 
 ## Tests & Benchmarks
 
-- **Tests**: 807 cases (Vitest, server) + 41 (web) covering the kernel loop / gates / context management / persistence / MCP / skill runtime / external guards / team collaboration; CI passes on three platforms (ubuntu / windows / macos × Node 20/22).
-- **GAIA benchmark**: [docs/GAIA.md](./docs/GAIA.md) — official GAIA benchmark validation split, **87.1%** (85 questions, deterministic exact match). L1 90.2% / L2 96.2% / L3 66.7%.
+- **Tests**: 890 cases (Vitest, server) + 45 (web) covering the kernel loop / gates / context management / persistence / MCP / skill runtime / external guards / team collaboration; CI passes on three platforms (ubuntu / windows / macos × Node 20/22).
+- **GAIA benchmark**: [docs/GAIA.md](./docs/GAIA.md) — official GAIA benchmark validation split, **87.1%** (85 questions, all counted in the denominator with timeouts as incorrect; deterministic exact match). L1 90.2% / L2 96.2% / L3 66.7%.
 - **Performance**: [docs/BENCHMARK.md](./docs/BENCHMARK.md) — context-compression gains (1.2MB history → 169KB, −86%), SQLite WAL and JSONL persistence throughput. Script: `npx tsx scripts/benchmark.mts`.
 
 ---
@@ -348,7 +349,7 @@ Data stays local (`data/personalization/`); one-click wipe.
 
 ## Skill Ecosystem
 
-### Built-in Skills (41)
+### Built-in Skills (42)
 
 #### Documents & Writing
 | Skill | Mode | Description |
@@ -375,6 +376,7 @@ Data stays local (`data/personalization/`); one-click wipe.
 | `deep-research` | llm_only | Deep research: sub-question decomposition → multi-source retrieval → cross-verification → cited report |
 | `research-discipline` | llm_only | Research discipline: API-first counting, historical verification, multi-source parameter identification, precision assurance methodology |
 | `web-reader` | script | Web main-content extraction (zero-dependency readability) |
+| `agent-reach` | llm_only | Multi-platform search & reading (13 platforms; needs the agent-reach CLI installed locally) |
 | `web-search` | script | Web search (three-tier backends: Tavily / SearXNG / keyless fallback) |
 | `web-digest` | script | Web summary archiving |
 | `api-finder` | llm_only | API-first strategy (quick-reference for PubChem/Wikipedia/GitHub APIs) |
@@ -387,8 +389,6 @@ Data stays local (`data/personalization/`); one-click wipe.
 | `arxiv-daily` | script | arXiv paper digest |
 | `github-repo-report` | script | GitHub repository report |
 | `information-filter` | script | Multi-source information filtering |
-| `policy-scraper` | script | Policy collection (streaming + MD/CSV dual artifacts) |
-| `policy-to-post` | script | Policy-to-post rewriting |
 
 #### Decision & Quality
 | Skill | Mode | Description |
@@ -502,7 +502,7 @@ Design intent of the tiering: lightweight scenarios carry no persistence depende
 ### Long-term Memory (file-based)
 - `memory/` directory + Markdown; the agent records autonomously (user preferences, project conventions, lessons learned)
 - Auto-distillation and archiving after sessions (disableable); visual editing in Settings
-- Trust tiers: agent writes default to `unreviewed`; marked `reviewed` after user confirmation
+- Trust tiers: files the agent creates default to `unreviewed`; marked `reviewed` after user confirmation; externally read content is source-marked and unreviewed
 - Four-layer governance: admission gate (environment snapshots / conversation recaps rejected) → auto-filing (topic-matched merge) → auto-consolidation (>15 triggers full-preserve merge down to 5-12) → automation isolation (automated runs denied by default); manual multi-select merge in Settings
 
 ### Dual execution semantics (v1 DAG orchestration retained)

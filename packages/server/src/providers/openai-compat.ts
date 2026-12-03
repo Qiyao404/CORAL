@@ -116,6 +116,10 @@ export class OpenAICompatProvider implements ChatProvider {
       usage: {
         inputTokens: response.usage?.prompt_tokens ?? 0,
         outputTokens: response.usage?.completion_tokens ?? 0,
+        // 用量打点：某兼容接口响应里的缓存命中数（无该字段时保持 undefined）
+        ...(typeof response.usage?.prompt_tokens_details?.cached_tokens === 'number'
+          ? { cachedTokens: response.usage.prompt_tokens_details.cached_tokens }
+          : {}),
       },
       stopReason: mapStopReason(choice?.finish_reason),
     };
@@ -182,9 +186,14 @@ export class OpenAICompatProvider implements ChatProvider {
         for await (const chunk of stream as any) {
           const delta = chunk?.choices?.[0]?.delta;
           if (chunk?.usage) {
+            // 用量打点：缓存命中数随 usage 分片到达（该分片缺此字段时沿用已收到的值）
+            const cached = typeof chunk.usage.prompt_tokens_details?.cached_tokens === 'number'
+              ? chunk.usage.prompt_tokens_details.cached_tokens
+              : usage.cachedTokens;
             usage = {
               inputTokens: chunk.usage.prompt_tokens ?? usage.inputTokens,
               outputTokens: chunk.usage.completion_tokens ?? usage.outputTokens,
+              ...(cached !== undefined ? { cachedTokens: cached } : {}),
             };
           }
           // 推理模型的思考过程：reasoning_content（多数兼容端点）或 reasoning（个别网关）。

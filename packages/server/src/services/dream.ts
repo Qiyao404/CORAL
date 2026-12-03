@@ -3,6 +3,8 @@ import { join, resolve } from 'path';
 import type { MemoryService } from './memory-service.js';
 import type { SearchStore } from '../store/search-store.js';
 import type { EvolutionService } from './evolution-service.js';
+import type { UserProfile } from '../types/index.js';
+import { getUserProfile } from './user-profile-service.js';
 
 /**
  * 离线对账（Dreaming）：记忆库 ↔ 历史执行轨迹的夜间核对。
@@ -90,6 +92,54 @@ export function searchTerms(content: string): string[] {
   return [...new Set([heading.toLowerCase(), ...top].filter(Boolean))].slice(0, 5);
 }
 
+/** 画像是否至少有一个非默认字段（全空 = 等于默认值 → 不进提示词，保持原样） */
+function hasProfileContent(p: UserProfile): boolean {
+  return Boolean(
+    p.name?.trim() || p.role?.trim() || p.background?.trim() ||
+    p.interests?.length || p.expertise?.length || p.goals?.length ||
+    p.workStyle?.outputFormat?.trim() || p.workStyle?.language?.trim() ||
+    p.workStyle?.detailLevel?.trim() || p.workStyle?.tone?.trim() ||
+    p.preferences?.likeKeywords?.length || p.preferences?.avoidKeywords?.length ||
+    p.preferences?.preferredTools?.length,
+  );
+}
+
+/** 画像紧凑渲染：只列非空字段，一行一项 */
+function renderProfileLines(p: UserProfile): string[] {
+  const lines: string[] = [];
+  if (p.name?.trim()) lines.push(`- Name: ${p.name}`);
+  if (p.role?.trim()) lines.push(`- Role: ${p.role}`);
+  if (p.interests?.length) lines.push(`- Interests: ${p.interests.join(', ')}`);
+  if (p.expertise?.length) lines.push(`- Expertise: ${p.expertise.join(', ')}`);
+  if (p.workStyle?.outputFormat?.trim()) lines.push(`- Work style (output format): ${p.workStyle.outputFormat}`);
+  if (p.workStyle?.language?.trim()) lines.push(`- Work style (language): ${p.workStyle.language}`);
+  if (p.workStyle?.detailLevel?.trim()) lines.push(`- Work style (detail level): ${p.workStyle.detailLevel}`);
+  if (p.workStyle?.tone?.trim()) lines.push(`- Work style (tone): ${p.workStyle.tone}`);
+  if (p.preferences?.likeKeywords?.length) lines.push(`- Likes (keywords): ${p.preferences.likeKeywords.join(', ')}`);
+  if (p.preferences?.avoidKeywords?.length) lines.push(`- Avoids (keywords): ${p.preferences.avoidKeywords.join(', ')}`);
+  if (p.preferences?.preferredTools?.length) lines.push(`- Preferred tools: ${p.preferences.preferredTools.join(', ')}`);
+  if (p.background?.trim()) lines.push(`- Background: ${p.background}`);
+  if (p.goals?.length) lines.push(`- Goals: ${p.goals.join('; ')}`);
+  return lines;
+}
+
+/**
+ * 用户画像 → "用户亲手写的基准"提示词段。
+ * 对账只拿历史 run 当证据时，画像与记忆之间没有对账面；带上画像后，
+ * "用户喜欢英文回复"这类与画像（偏好中文）直接矛盾的记忆才能被发现。
+ * 画像全空时返回空串，提示词保持原样。
+ */
+function profileBaselineBlock(p: UserProfile): string {
+  const lines = hasProfileContent(p) ? renderProfileLines(p) : [];
+  if (lines.length === 0) return '';
+  return `== User-authored baseline (profile) ==\n` +
+    `The profile below is hand-maintained by the user (Settings page) — it is the authoritative baseline of the user's stated intent, ` +
+    `in addition to the transcript evidence above. When a claim in the memory entry DIRECTLY contradicts the profile, the profile WINS: ` +
+    `judge the entry "contradictory" and, in "correctedMarkdown", remove or fix ONLY that conflicting claim, preserving every other line exactly. ` +
+    `If the profile is unrelated to the entry, judge as usual.\n` +
+    `${lines.join('\n')}\n\n`;
+}
+
 /**
  * 审计一轮：逐文件检索相关历史轨迹 → LLM 对照判定 → 矛盾入队改写提议。
  * 单文件失败不中断整轮（审计是可重入的批处理）。
@@ -100,8 +150,10 @@ export async function auditMemory(deps: {
   search: SearchStore;
   evolution: EvolutionService;
   maxFiles?: number;
+  /** 用户画像基准（测试注入用）；缺省时读取真实画像 */
+  profile?: UserProfile;
 }): Promise<DreamAuditResult> {
-  const { svc, llm, search, evolution } = deps;
+  const { svc, llm, search, evolution, profile = getUserProfile() } = deps;
   const result: DreamAuditResult = { audited: 0, consistent: 0, contradictory: 0, unverified: 0, proposals: 0 };
   if (!llm || llm.isDemoMode?.()) return { ...result, skipped: 'LLM 不可用（演示模式），跳过' };
 
@@ -113,6 +165,8 @@ export async function auditMemory(deps: {
     if (!existing.has(name)) delete state.lastAudited[name];
   }
   const files = pickAuditBatch(all, state, deps.maxFiles ?? MAX_FILES_PER_AUDIT);
+  // 用户亲手维护的画像作为对账基准（全空时为空串，提示词保持原样）；整轮共用，循环外只算一次
+  const profileBlock = profileBaselineBlock(profile);
   const auditedFiles: string[] = [];
   for (const meta of files) {
     try {
@@ -134,6 +188,7 @@ export async function auditMemory(deps: {
         `You are auditing a long-term memory entry of a personal agent runtime AGAINST the raw evidence of what actually happened in past runs.\n\n` +
         `== Memory entry (${meta.name}) ==\n${mem.content.slice(0, MAX_MEMORY_CHARS)}\n\n` +
         `== Evidence: full-text search hits from historical run transcripts ==\n${evidenceBlock}\n\n` +
+        `${profileBlock}` +
         `Judge: does the evidence CONTRADICT any factual claim in the memory entry? A claim is contradicted only when ` +
         `the evidence directly shows the opposite of what the memory asserts. Missing evidence is NOT contradiction.\n` +
         `Reply JSON only: {"verdict":"consistent"|"contradictory"|"unverified",` +

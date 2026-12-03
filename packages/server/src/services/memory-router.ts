@@ -1,6 +1,6 @@
-import { existsSync, readFileSync, writeFileSync, mkdirSync, copyFileSync, unlinkSync } from 'fs';
+import { existsSync, readFileSync, writeFileSync, mkdirSync, copyFileSync, unlinkSync, readdirSync, renameSync } from 'fs';
 import { join, resolve, basename } from 'path';
-import type { MemoryService } from './memory-service.js';
+import type { MemoryService, MemorySource } from './memory-service.js';
 
 /**
  * 记忆自动归档（平台自治，目标：记忆库长期保持少量主题文件而非碎片增殖）：
@@ -81,13 +81,13 @@ export async function routeNewMemory(
   }
 }
 
-/** 并入：原文不动 + 追加带日期与来源的小节 */
-export function appendToMemory(svc: MemoryService, target: string, content: string, sourceName: string): { bytes: number } {
+/** 并入：原文不动 + 追加带日期与来源的小节（opts.source=external 时文件标"外部"并降为未审） */
+export function appendToMemory(svc: MemoryService, target: string, content: string, sourceName: string, opts: { source?: MemorySource } = {}): { bytes: number } {
   const existing = svc.read(target);
   const stamp = new Date().toISOString().slice(0, 10);
   const merged = (existing?.content ?? '').trimEnd()
     + `\n\n## ${stamp} · 归档自 ${sourceName}\n${content.trim()}`;
-  const w = svc.write(target, merged);
+  const w = svc.write(target, merged, opts.source ? { source: opts.source } : {});
   return { bytes: w.bytes };
 }
 
@@ -112,23 +112,82 @@ export async function mergeInto(
   if (!merged || merged.length < totalChars * 0.3) {
     throw new Error('合并结果疑似丢内容（长度异常），已放弃写盘');
   }
-  svc.write(target, merged);
-  // 其余原文件备份进 .history/ 后删除（basename 防穿越 — 只操作记忆目录内的文件）
-  const { mkdirSync: mk, copyFileSync: cp, unlinkSync: ul, existsSync: ex } = { mkdirSync, copyFileSync, unlinkSync, existsSync };
+  commitMerge(svc, names, target, merged);
+  return { mergedChars: merged.length };
+}
+
+/**
+ * 落盘一次合并（手动合并与自动整理共用）：所有参与文件（含目标）先整份备份进 .history/，
+ * 目标写入合并体，其余文件删除，并留一份清单（merge-<时间戳>.json）记录"谁并进了谁、备份在哪"——
+ * 撤销整理（undoLastMerge）靠它。合并后的信任取最严、来源取最宽（任一来源未审即未审，任一外部即外部）。
+ */
+export function commitMerge(svc: MemoryService, names: string[], target: string, merged: string): { removed: string[]; stamp: string } {
   const root = resolve(svcDirPath(svc));
   const histDir = join(root, '.history');
-  mk(histDir, { recursive: true });
+  mkdirSync(histDir, { recursive: true });
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-  for (const n of names) {
-    if (n === target) continue;
-    const safe = basename(n); // 强制限制在记忆目录内
+  const backups: Record<string, string> = {};
+  const removed: string[] = [];
+  // basename 防穿越 — 只操作记忆目录内的文件
+  for (const raw of [...new Set([...names, target])]) {
+    const safe = basename(raw);
     const abs = join(root, safe);
-    if (ex(abs) && safe !== '.consolidate-state.json') {
-      cp(abs, join(histDir, `${stamp}--${safe}`));
-      ul(abs);
+    if (!existsSync(abs) || safe === '.consolidate-state.json') continue;
+    const backup = `${stamp}--${safe}`;
+    copyFileSync(abs, join(histDir, backup));
+    backups[safe] = backup;
+  }
+  svc.write(target, merged, svc.mergeProvenance(names));
+  for (const raw of names) {
+    const safe = basename(raw);
+    if (safe === target) continue;
+    const abs = join(root, safe);
+    if (existsSync(abs) && safe !== '.consolidate-state.json') {
+      unlinkSync(abs);
+      removed.push(safe);
     }
   }
-  return { mergedChars: merged.length };
+  writeFileSync(join(histDir, `merge-${stamp}.json`), JSON.stringify({ version: 1, at: new Date().toISOString(), target, sources: names.map((n) => basename(n)), backups, removed }, null, 2), 'utf-8');
+  return { removed, stamp };
+}
+
+/** 可撤销的合并清单的文件名：merge-<时间戳>.json（时间戳里只有数字、连字符、T、Z） */
+const MERGE_MANIFEST = /^merge-[0-9TZ-]+\.json$/;
+const BACKUP_FILE = /^[0-9TZ-]+--[\w\u4e00-\u9fa5.-]+\.md$/;
+
+/**
+ * 撤销最近一次合并：被并入的文件从备份恢复，目标文件回到合并前的样子。
+ * 撤销本身可回滚——动手前先把目标文件的当前内容备份进 .history/。
+ * 整理之后又被新建的同名文件不覆盖（如实报告为 skipped）。没有可撤销的合并时返回 undone=false。
+ */
+export function undoLastMerge(svc: MemoryService): { undone: false } | { undone: true; target: string; restored: string[]; skipped: string[]; at: string } {
+  const root = resolve(svcDirPath(svc));
+  const histDir = join(root, '.history');
+  if (!existsSync(histDir)) return { undone: false };
+  const manifests = readdirSync(histDir).filter((f) => MERGE_MANIFEST.test(f)).sort();
+  const latest = manifests[manifests.length - 1];
+  if (!latest) return { undone: false };
+  let manifest: any;
+  try { manifest = JSON.parse(readFileSync(join(histDir, latest), 'utf-8')); } catch { return { undone: false }; }
+  const target = basename(String(manifest.target ?? ''));
+  if (!target.endsWith('.md') || !manifest.backups || typeof manifest.backups !== 'object') return { undone: false };
+  const stamp = latest.slice('merge-'.length, -'.json'.length);
+  // 撤销本身可回滚：目标文件当前的样子先备份
+  svc.backup(target);
+  const restored: string[] = [];
+  const skipped: string[] = [];
+  const members: string[] = Array.isArray(manifest.removed) ? manifest.removed.map((s: unknown) => basename(String(s))) : [];
+  for (const name of [...new Set([target, ...members])]) {
+    const backup = String(manifest.backups[name] ?? '');
+    if (!BACKUP_FILE.test(backup) || !backup.endsWith(`--${name}`)) continue;
+    const src = join(histDir, backup);
+    if (!existsSync(src)) continue;
+    if (name !== target && existsSync(join(root, name))) { skipped.push(name); continue; }
+    copyFileSync(src, join(root, name));
+    if (name !== target) restored.push(name);
+  }
+  renameSync(join(histDir, latest), join(histDir, `merge-${stamp}.undone.json`));
+  return { undone: true, target, restored, skipped, at: String(manifest.at ?? '') };
 }
 
 function svcDirPath(svc: MemoryService): string {

@@ -104,7 +104,7 @@ export const httpFetchTool: Tool = {
   },
   source: 'builtin',
   permission: 'auto',
-  effects: { accessesNetwork: true },
+  effects: { accessesNetwork: true, fetchesExternalContent: true },
   isConcurrencySafe: true,
   maxResultSizeChars: 30_000,
 
@@ -137,6 +137,8 @@ export const httpFetchTool: Tool = {
     const focus = typeof input?.focus === 'string' ? input.focus.trim() : '';
     const display = `${String(input?.method ?? 'GET').toUpperCase()} ${page.url} → ${page.status}（${(page.byteLength / 1024).toFixed(1)} KB${page.truncated ? '，超出部分截断' : ''}）`;
     if (input?.raw !== true && page.text.trim() !== '' && looksLikeHtml(page.contentType, page.text)) {
+      // 这次调用把网页正文带回了上下文：记在运行级草稿本上，memory_write 据此给"读过网页却没交代来源"的新记忆标外部
+      ctx.runState?.set('external.read', true);
       return pageResult(
         extractHtml(page.text, page.url),
         { status: page.status, ok: page.ok, url: page.url, contentType: page.contentType, truncated: page.truncated, byteLength: page.byteLength },
@@ -144,6 +146,7 @@ export const httpFetchTool: Tool = {
         { focus },
       );
     }
+    ctx.runState?.set('external.read', true); // 同上：外部内容进入了上下文
     return toolOk(
       { status: page.status, ok: page.ok, url: page.url, contentType: page.contentType, body: page.text, truncated: page.truncated, byteLength: page.byteLength },
       display

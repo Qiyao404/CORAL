@@ -263,7 +263,7 @@ function mapFrontmatter(raw: Record<string, any>, dirName: string, report: Impor
     'name', 'version', 'description', 'execution_mode', 'script_entry', 'script_runtime',
     'script_timeout_ms', 'domain', 'capabilities', 'input_schema', 'output_schema',
     'human_gate', 'estimated_duration_ms', 'cost_level', 'status', 'tags', 'source',
-    'accepts_code', 'sandboxed',
+    'accepts_code', 'sandboxed', 'brings_external_content',
   ]);
   const preserved = Object.keys(raw).filter(k => !known.has(k));
   if (preserved.length > 0) {

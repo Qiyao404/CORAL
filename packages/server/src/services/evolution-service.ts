@@ -228,16 +228,24 @@ export class EvolutionService {
     });
   }
 
-  private addProposal(p: Omit<EvolutionProposal, 'id' | 'status' | 'createdAt'>): EvolutionProposal {
+  private addProposal(p: Omit<EvolutionProposal, 'id' | 'status' | 'createdAt'>): EvolutionProposal | null {
     const proposal: EvolutionProposal = {
       ...p,
       id: `evo_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`,
       status: 'pending',
       createdAt: new Date().toISOString(),
     };
+    // 上限保护：全库最多保留 60 条。先淘汰最旧的"已裁决"提议；库里全是待处理时拒收新提议（刹车）——
+    // 人还没看过的提议绝不静默丢弃（此前 slice(-60) 不分状态，最旧的待处理提议会被悄悄挤掉）
+    if (this.proposals.length >= 60) {
+      const decided = this.proposals.findIndex((p) => p.status !== 'pending');
+      if (decided < 0) {
+        console.warn('[演化管线] 提议库已有 60 条待处理提议，暂不收录新提议（请先在设置页处理）');
+        return null;
+      }
+      this.proposals.splice(decided, 1);
+    }
     this.proposals.push(proposal);
-    // 上限保护：全库最多保留 60 条（旧的先清）
-    if (this.proposals.length > 60) this.proposals = this.proposals.slice(-60);
     this.persist();
     return proposal;
   }
@@ -265,18 +273,19 @@ export class EvolutionService {
       `Gate rejections: ${input.gateRejections}, subagent failures: ${input.subagentFailures}\n\n` +
       `== Transcript tail ==\n${transcript.slice(0, 2500)}\n\n` +
       `== Current SKILL.md ==\n${current.slice(0, 6000)}\n\n` +
+      `Keep the skill's applicability preconditions explicit (when it applies, what it assumes); never generalize a narrow lesson into a universal rule.\n\n` +
       `Return JSON: {"rationale": "1-2 sentences on what to fix and why", "revisedSkillMd": "the complete revised SKILL.md text (keep frontmatter fields; improve instructions/edge cases that caused failures)", "experience": {"cue": "the task situation/symptom where this lesson applies (e.g. 'counting tasks on wikis that expose an API')", "lesson": "the concrete adjustment to make (e.g. 'prefer the platform API over HTML parsing')", "evidence": "what was observed in THIS run that supports it", "confidence": 0.0-1.0}}.` +
       ` Keep the skill's language (Chinese stays Chinese). Only revise if you can identify a concrete improvement; otherwise return {"rationale": "skip"}.`;
     const res = await this.deps.llm.chat({ messages: [{ role: 'user', content: prompt }], jsonMode: true, maxTokens: 6000 });
     const parsed = safeJson(res.content);
     if (!parsed?.revisedSkillMd || /skip/i.test(String(parsed.rationale ?? ''))) return false;
     if (typeof parsed.revisedSkillMd !== 'string' || parsed.revisedSkillMd.length < 50) return false;
-    this.addProposal({
+    if (!this.addProposal({
       kind: 'skill_revision', runId: input.runId, skillName,
       rationale: String(parsed.rationale ?? '').slice(0, 500),
       content: parsed.revisedSkillMd,
       ...(sanitizeExperience(parsed.experience) ? { experience: sanitizeExperience(parsed.experience)! } : {}),
-    });
+    })) return false;
     return true;
   }
 
@@ -289,6 +298,7 @@ export class EvolutionService {
       `== Steps: ${input.steps}, tool calls: ${input.toolCalls} ==\n` +
       `== Transcript tail ==\n${transcript.slice(0, 3500)}\n\n` +
       `Existing skills (do NOT duplicate): ${[...existing].join(', ')}\n\n` +
+      `Keep the skill's applicability preconditions explicit (when it applies, what it assumes); never generalize a narrow lesson into a universal rule.\n\n` +
       `Return JSON: {"name": "kebab-case-name", "rationale": "why this deserves to be a skill (1-2 sentences)", "skillMd": "complete SKILL.md with frontmatter (name/version/description/domain/capabilities/input_schema/execution_mode: llm_only/status: stable/tags/source: user) and a Chinese instruction body", "experience": {"cue": "the task situation where this skill applies", "lesson": "the working approach distilled from this run", "evidence": "what in THIS run showed the approach works or hurts", "confidence": 0.0-1.0}}.` +
       ` If the task is a one-off not worth persisting, return {"rationale": "skip"}.`;
     const res = await this.deps.llm.chat({ messages: [{ role: 'user', content: prompt }], jsonMode: true, maxTokens: 6000 });
@@ -298,12 +308,12 @@ export class EvolutionService {
     try { validateSkillName(name); } catch { return false; }
     if (existing.has(name)) return false;
     if (this.pendingCount('skill_new', name) >= MAX_PENDING_PER_TARGET) return false;
-    this.addProposal({
+    if (!this.addProposal({
       kind: 'skill_new', runId: input.runId, skillName: name,
       rationale: String(parsed.rationale ?? '').slice(0, 500),
       content: String(parsed.skillMd),
       ...(sanitizeExperience(parsed.experience) ? { experience: sanitizeExperience(parsed.experience)! } : {}),
-    });
+    })) return false;
     return true;
   }
 
@@ -320,11 +330,11 @@ export class EvolutionService {
     const insights = Array.isArray(parsed?.insights) ? parsed.insights.slice(0, 2) : [];
     const clean = insights.filter((i: any) => i && typeof i.field === 'string' && typeof i.value === 'string' && i.value.trim());
     if (clean.length === 0) return false;
-    this.addProposal({
+    if (!this.addProposal({
       kind: 'profile_update', runId: input.runId,
       rationale: clean.map((i: any) => `${i.field}: ${String(i.value).slice(0, 60)}（${String(i.reason ?? '').slice(0, 80)}）`).join('；'),
       content: clean.map((i: any) => ({ field: i.field, value: String(i.value).slice(0, 200), reason: String(i.reason ?? '').slice(0, 200) })),
-    });
+    })) return false;
     return true;
   }
 

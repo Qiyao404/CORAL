@@ -48,6 +48,7 @@ export function parseSkillMd(skillDir: string, proposedContent?: string): Parsed
       humanGate: fm.human_gate ?? false,
       acceptsCode: fm.accepts_code === true,
       sandboxed: fm.sandboxed === true,
+      bringsExternalContent: fm.brings_external_content === true,
       xPlanning: (fm as any)['x-planning'],
       estimatedDurationMs: fm.estimated_duration_ms || 10000,
       costLevel: fm.cost_level || 'low',

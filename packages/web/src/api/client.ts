@@ -113,6 +113,12 @@ export const api = {
       timeoutMs: 120_000,
     }),
 
+  // 撤销最近一次记忆合并：被并入的文件从备份恢复，目标文件回到合并前（撤销本身可回滚）
+  undoMemoryMerge: () =>
+    request<{ undone: false } | { undone: true; target: string; restored: string[]; skipped: string[] }>('/memory/merge/undo', {
+      method: 'POST',
+    }),
+
   // LLM 配置
   listLlmConfigs: () => request<any>('/llm/configs'),
   saveLlmConfig: (payload: {

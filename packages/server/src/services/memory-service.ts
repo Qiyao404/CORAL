@@ -1,4 +1,4 @@
-import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync, statSync } from 'fs';
+import { closeSync, copyFileSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, writeFileSync, statSync } from 'fs';
 import { join, resolve } from 'path';
 
 /**
@@ -20,10 +20,44 @@ export type MemoryTrust = 'unreviewed' | 'reviewed';
 
 const TRUST_MARKER = /<!--\s*trust:\s*(unreviewed|reviewed)\s*-->/;
 
+/** 来源标记：external = 从网页、搜索结果或工具输出读到的（未经验证的外部材料）；其余来源不写标记 */
+export type MemorySource = 'user' | 'inferred' | 'external';
+
+const SOURCE_MARKER = /<!--\s*source:\s*(external)\s*-->/;
+/** 文件头部的信任 / 来源标记（写回时先摘掉再按本次调用重写，避免重复） */
+const HEAD_MARKERS = /^(?:<!--\s*(?:trust:\s*(?:unreviewed|reviewed)|source:\s*external)\s*-->\s*)+/;
+
+function trustOf(head: string): MemoryTrust {
+  const m = TRUST_MARKER.exec(head);
+  return m ? (m[1] as MemoryTrust) : 'reviewed';
+}
+function sourceOf(head: string): 'external' | undefined {
+  return SOURCE_MARKER.test(head) ? 'external' : undefined;
+}
+/** 只读文件头 256 字节（list 不必把整个文件读进来） */
+function readHead(abs: string): string {
+  try {
+    const fd = openSync(abs, 'r');
+    try {
+      const buf = Buffer.alloc(256);
+      const n = readSync(fd, buf, 0, 256, 0);
+      return buf.toString('utf-8', 0, n);
+    } finally {
+      closeSync(fd);
+    }
+  } catch {
+    return '';
+  }
+}
+
 export interface MemoryFileMeta {
   name: string;
   size: number;
   modifiedAt: string;
+  /** 信任级别（读文件头标记得出；无标记 = reviewed） */
+  trust: MemoryTrust;
+  /** 外部读到的内容带来源标记 */
+  source?: 'external';
 }
 
 export interface MemorySearchMatch {
@@ -38,6 +72,31 @@ export interface MemoryReadResult {
   size: number;
   /** 文件头部的信任标记（无标记 = 用户手工创建/编辑过，视为 reviewed） */
   trust: MemoryTrust;
+  /** 外部来源标记（从网页、搜索结果或工具输出读到的——未经验证） */
+  source?: 'external';
+}
+
+/**
+ * 写入前掩码密钥（确定性规则）。记忆是明文 Markdown，会被检索并注入后续每一次会话的上下文——密钥不该进去。
+ * 只认确切的密钥形态（已知前缀、Bearer、私钥块、"key = 长值"的赋值），
+ * 不按"看起来像随机串"猜（提交哈希、普通标识不受影响）。
+ */
+const SECRET_PATTERNS: Array<{ re: RegExp; keepPrefix: boolean }> = [
+  { re: /\bsk-[A-Za-z0-9_-]{20,}/g, keepPrefix: false },
+  { re: /\bgh[pousr]_[A-Za-z0-9_]{30,}/g, keepPrefix: false },
+  { re: /\bAKIA[0-9A-Z]{16}\b/g, keepPrefix: false },
+  { re: /\bAIza[0-9A-Za-z_-]{35}\b/g, keepPrefix: false },
+  { re: /\bxox[baprs]-[A-Za-z0-9-]{10,}/g, keepPrefix: false },
+  { re: /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|(?![\s\S]))/g, keepPrefix: false },
+  { re: /\bBearer\s+[A-Za-z0-9._~+/=-]{20,}/g, keepPrefix: false },
+  { re: /(\b(?:api[_-]?key|access[_-]?token|secret|password|passwd|token)\s*[:=]\s*)[A-Za-z0-9_\-./+=]{12,}(?!\S)/g, keepPrefix: true },
+];
+export function maskSecrets(text: string): string {
+  let out = text;
+  for (const { re, keepPrefix } of SECRET_PATTERNS) {
+    out = out.replace(re, keepPrefix ? '$1[已脱敏]' : '[已脱敏]');
+  }
+  return out;
 }
 
 export class MemoryService {
@@ -72,7 +131,8 @@ export class MemoryService {
       const abs = join(this.dir, f);
       try {
         const st = statSync(abs);
-        out.push({ name: f, size: st.size, modifiedAt: st.mtime.toISOString() });
+        const head = readHead(abs);
+        out.push({ name: f, size: st.size, modifiedAt: st.mtime.toISOString(), trust: trustOf(head), ...(sourceOf(head) ? { source: 'external' as const } : {}) });
       } catch { /* 并发删除竞态，跳过 */ }
       if (out.length >= MAX_FILES) break;
     }
@@ -89,13 +149,15 @@ export class MemoryService {
     // 读取上限比写入上限宽 1KB — 写入截断时追加的标记行（约 30 字符）不会被二次切掉
     const READ_LIMIT = MAX_CONTENT_CHARS + 1024;
     const truncated = text.length > READ_LIMIT;
-    const marker = TRUST_MARKER.exec(text.slice(0, 200));
+    const head = text.slice(0, 200);
     return {
       content: truncated ? text.slice(0, READ_LIMIT) : text,
       truncated,
       size: text.length,
       // 无标记 = 用户手工维护的内容，天然可信
-      trust: marker ? (marker[1] as MemoryTrust) : 'reviewed',
+      trust: trustOf(head),
+      // 外部读到的内容带来源标记（未经验证——引用前要核对）
+      ...(sourceOf(head) ? { source: 'external' as const } : {}),
     };
   }
 
@@ -125,7 +187,7 @@ export class MemoryService {
     return true;
   }
 
-  write(name: string, content: string, opts: { markTruncated?: boolean; trust?: MemoryTrust } = {}): { name: string; bytes: number; truncated: boolean } {
+  write(name: string, content: string, opts: { markTruncated?: boolean; trust?: MemoryTrust; source?: MemorySource } = {}): { name: string; bytes: number; truncated: boolean } {
     const safe = this.sanitizeName(name);
     if (!safe) throw new Error(`非法记忆文件名: ${name}`);
     let truncated = false;
@@ -141,14 +203,35 @@ export class MemoryService {
     // REG-19：更新既有文件且调用方未显式指定信任级别 → 沿用原文件头部标记。
     // 此前只有显式传 trust 才写标记，于是并入/合并/蒸馏写回后，agent 写的
     // unreviewed 文件一律被洗成 reviewed（"无标记 = 用户手编"的语义被误用）。
+    content = maskSecrets(content);
+    // ── 信任级别（只回答"这个文件的内容经用户确认过没有"）──
+    // 调用方显式指定 > 正文自带 / 原文件的标记（REG-19：unreviewed 不被洗成 reviewed）> 不写标记（用户手编）
+    const declared = opts.source;
+    const contentHead = content.slice(0, 200);
     let trust = opts.trust;
-    if (!trust && existsSync(abs)) {
-      const prevMarker = TRUST_MARKER.exec(readFileSync(abs, 'utf-8').slice(0, 200));
-      if (prevMarker && !TRUST_MARKER.test(content.slice(0, 200))) trust = prevMarker[1] as MemoryTrust;
+    if (!trust) {
+      const own = TRUST_MARKER.exec(contentHead);
+      if (own) trust = own[1] as MemoryTrust;
     }
-    if (trust) {
-      content = `<!-- trust: ${trust} -->\n\n${content}`;
+    const exists = existsSync(abs);
+    const prevHead = exists ? readFileSync(abs, 'utf-8').slice(0, 200) : '';
+    if (exists && !trust) {
+      const prev = TRUST_MARKER.exec(prevHead);
+      if (prev) trust = prev[1] as MemoryTrust;
     }
+    // ── 来源（只回答"内容是不是从外部材料读来的"）──
+    // external = 外部读到的（标外部并降为未审）；user = 用户亲口说的（显式摘掉外部标记）；
+    // 未交代 / inferred = 沿用：正文自带 > 原文件的标记（和信任标记同样的保护，不因后续更新而丢失）
+    let source: 'external' | undefined;
+    if (declared === 'external') source = 'external';
+    else if (declared === 'user') source = undefined;
+    else if (SOURCE_MARKER.test(contentHead)) source = 'external';
+    else if (exists && SOURCE_MARKER.test(prevHead)) source = 'external';
+    if (declared === 'external') trust = 'unreviewed';
+    // 头部的标记先摘掉，再按本次的结果写回（避免重复；声明 user 时外部标记不再写回）
+    if (trust || source || declared === 'user') content = content.replace(HEAD_MARKERS, '');
+    if (source) content = `<!-- source: external -->\n\n${content}`;
+    if (trust) content = `<!-- trust: ${trust} -->\n\n${content}`;
     writeFileSync(abs, content, 'utf-8');
     return { name: safe, bytes: Buffer.byteLength(content, 'utf-8'), truncated };
   }
@@ -168,6 +251,19 @@ export class MemoryService {
     } catch {
       return null;
     }
+  }
+
+  /** 合并若干文件后的信任与来源：信任取最严（任一未审即未审），来源取最宽（任一外部即外部） */
+  mergeProvenance(names: string[]): { trust: MemoryTrust; source?: 'external' } {
+    let trust: MemoryTrust = 'reviewed';
+    let source: 'external' | undefined;
+    for (const n of names) {
+      const r = this.read(n);
+      if (!r) continue;
+      if (r.trust === 'unreviewed') trust = 'unreviewed';
+      if (r.source === 'external') source = 'external';
+    }
+    return source ? { trust, source } : { trust };
   }
 
   /** 关键词检索：空格分词，行内 AND 语义（全部命中才算匹配），大小写不敏感。
@@ -272,6 +368,7 @@ TIER 2 — SESSION CONTEXT: File summaries and task-specific facts from THIS con
 
 Rules:
 - Prefer updating an existing topic file over creating near-duplicates.
+- Keep applicability conditions with the fact: if something holds only in a scope, version, time or project, write that limit on the same line — never generalize "only X" into "all".
 - Long-term filenames: short kebab-case, e.g. user-preferences.md, project-x.md.
 - Each long-term file: concise markdown, at most ~40 lines.
 - Existing memory files are listed below WITH their current content. If (and only if) the transcript adds a

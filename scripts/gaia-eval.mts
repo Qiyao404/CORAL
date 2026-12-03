@@ -5,6 +5,10 @@
  *   npx tsx scripts/gaia-eval.mts --n 30            # 按层级比例抽样（text-only 优先）
  *   npx tsx scripts/gaia-eval.mts --all             # 全部 127 道 text-only 题
  *   npx tsx scripts/gaia-eval.mts --ids <task_id>   # 指定题
+ *   npx tsx scripts/gaia-eval.mts --report-only <结果文件> [--with-details] [--run-config "<说明>"]
+ *                                                  # 只从结果文件重新生成 docs/GAIA.md，不跑评测、不联网
+ * 报告口径：accuracy 以全部抽样题为分母（未正常完成计为未答对），与 README 一致；
+ * 跑评测只写 data/gaia-report-latest.md，docs/GAIA.md 只经 --report-only 从选定的结果快照生成。
  *
  * 数据：官方 validation 165 题（L1 53 / L2 86 / L3 26）；首跑聚焦 text-only 127 题
  * （CORAL 无音频/图像通道，38 道附件题中 mp3/jpg/png 必定无法处理；csv/txt/docx/pdf
@@ -18,6 +22,7 @@ import { join, resolve, dirname } from 'path';
 import { fileURLToPath } from 'url';
 import { tmpdir } from 'os';
 import { spawnSync } from 'child_process';
+import { summarizeGaia, formatGaiaReport, type GaiaRow } from './gaia-report.mts';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(HERE, '..');
@@ -37,6 +42,27 @@ const ALL = args.includes('--all');
 const WITH_ATT = args.includes('--with-attachments');
 const PROXY = process.env.EVAL_PROXY ?? 'http://127.0.0.1:22307';
 const HF_TOKEN = process.env.HF_TOKEN ?? '';
+const CORAL_VERSION: string = JSON.parse(readFileSync(join(REPO_ROOT, 'package.json'), 'utf-8')).version;
+
+// ── 只出报告：不跑评测、不联网、不读题目文件 ──────────────────────────────
+const REPORT_ONLY = argOf('--report-only');
+if (REPORT_ONLY) {
+  const file = resolve(REPO_ROOT, REPORT_ONLY);
+  const parsed = JSON.parse(readFileSync(file, 'utf-8'));
+  const rows: GaiaRow[] = Object.values(parsed);
+  const scope = `text-only 题（无附件）· 结果文件快照 ${rows.length} 题`;
+  const runConfig = argOf('--run-config') ?? '结果文件未记录运行配置（版本 / 预算 / 限时以当时运行参数为准）';
+  const report = formatGaiaReport(summarizeGaia(rows), {
+    generatedAt: new Date().toISOString(),
+    scope,
+    runConfig,
+    source: `${REPORT_ONLY}（不随仓库发布）`,
+    details: args.includes('--with-details') ? rows : undefined,
+  });
+  writeFileSync(join(REPO_ROOT, 'docs', 'GAIA.md'), report, 'utf-8');
+  console.log(`报告已从 ${REPORT_ONLY} 重新生成 → docs/GAIA.md（${rows.length} 题，答对 ${rows.filter(r => r.correct).length} 题）`);
+  process.exit(0);
+}
 
 // ── 题目加载 ───────────────────────────────────────────────────────────────
 
@@ -255,37 +281,18 @@ async function main() {
 
   // ── 汇总 ─────────────────────────────────────────────────────────────
   const rows = Object.values(prev).filter((r: any) => selected.some(s => s.task_id === r.taskId));
-  const valid = rows.filter((r: any) => r.finalStatus === 'completed');
-  const acc = valid.filter((r: any) => r.correct).length / (valid.length || 1);
-  const byLevel: Record<string, { n: number; c: number }> = {};
-  for (const r of valid) { byLevel[r.level] = byLevel[r.level] ?? { n: 0, c: 0 }; byLevel[r.level].n++; if (r.correct) byLevel[r.level].c++; }
-  const wrong = valid.filter((r: any) => !r.correct);
-
-  const report = `# GAIA × CORAL 评测报告
-
-> 生成于 ${new Date().toISOString()} · 官方 GAIA benchmark validation split（gaia-benchmark/GAIA）
-> 任务范围：text-only 题（无附件；附件题另测）· 抽样 ${selected.length} 题
-> 运行配置：CORAL v2.2.0 · 预算无上限（0=∞）· 单题限时 8 分钟 · 工作区 auto 无人值守
-> 评分：官方 normalization（lowercase/去冠词/去标点/空白归一/数值等价）后 exact match — 确定性评分，无 judge 模型
-
-## 总分（accuracy）：**${(acc * 100).toFixed(1)}%**（${valid.length} 题，答对 ${valid.filter((r: any) => r.correct).length} 题）
-
-### 分层
-${Object.entries(byLevel).sort().map(([lv, v]) => `- Level ${lv}：${v.c}/${v.n}（${((v.c / v.n) * 100).toFixed(0)}%）`).join('\n')}
-
-### 参照（官方榜单 validation 粗略区间：人类 ~92%，GPT-4+插件 ~40-60%，顶级 agent 系统 ~60-75%）
-
-### 答错清单（诊断用）
-${wrong.map((r: any) => `- L${r.level} [${r.taskId.slice(0, 8)}] pred="${String(r.extracted).slice(0, 60)}" / gold="${String(r.gold).slice(0, 60)}"${r.error ? ' ⚠' + String(r.error).slice(0, 60) : ''}`).join('\n') || '（无）'}
-
-### 非完成态
-${rows.filter((r: any) => r.finalStatus !== 'completed').map((r: any) => `- [${r.taskId.slice(0, 8)}] ${r.finalStatus}${r.error ? '：' + String(r.error).slice(0, 80) : ''}`).join('\n') || '（无）'}
-
-### 复现
-\`HF_TOKEN=<token> npx tsx scripts/gaia-eval.mts --n 30\`（断点续跑：data/gaia-results.json）
-`;
-  writeFileSync(join(REPO_ROOT, 'docs', 'GAIA.md'), report, 'utf-8');
-  console.log(`\n=== GAIA accuracy ${(acc * 100).toFixed(1)}%（${valid.length} 题）=== 报告已写 docs/GAIA.md`);
+  const latest = join(REPO_ROOT, 'data', 'gaia-report-latest.md');
+  const summary = summarizeGaia(rows);
+  const report = formatGaiaReport(summary, {
+    generatedAt: new Date().toISOString(),
+    scope: `text-only 题（无附件）· 本次抽样 ${selected.length} 题`,
+    runConfig: `CORAL v${CORAL_VERSION} · 预算无上限（maxSteps=0 / maxTokens=0）· 单题限时 ${TIMEOUT_MIN} 分钟 · 工作区 auto 无人值守`,
+    source: 'data/gaia-results.json（断点续跑文件，不随仓库发布）',
+    details: args.includes('--with-details') ? rows : undefined,
+  });
+  writeFileSync(latest, report, 'utf-8');
+  console.log(`\n=== GAIA accuracy ${(summary.accuracy * 100).toFixed(1)}%（${summary.total} 题，答对 ${summary.correct} 题；未完成 ${summary.notCompleted} 题）=== 报告已写 data/gaia-report-latest.md`);
+  console.log("要更新公开的 docs/GAIA.md：npx tsx scripts/gaia-eval.mts --report-only <结果文件>");
 }
 
 await main();

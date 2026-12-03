@@ -4,6 +4,7 @@ version: "1.0.0"
 description: "联网搜索：返回标题/链接/摘要。三级后端链 — 已配置时用 Tavily/SearXNG（质量最好），未配置自动降级到免 key 通道（Bing RSS / DuckDuckGo Lite），永远可用"
 domain: tools
 capabilities: []
+brings_external_content: true
 input_schema:
   type: object
   required: [query]

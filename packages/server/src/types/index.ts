@@ -147,6 +147,8 @@ export interface ParsedSkillManifest {
   acceptsCode?: boolean;
   /** 该技能在自己的脚本里实现了执行沙箱（声明；由技能自身负责，工具层只做契约校验） */
   sandboxed?: boolean;
+  /** 该技能会把来源不可控的外部内容（网页、搜索结果）带回上下文（清单字段 brings_external_content） */
+  bringsExternalContent?: boolean;
   estimatedDurationMs: number;
   costLevel: CostLevel;
   status: SkillStatus;

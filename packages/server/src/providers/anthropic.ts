@@ -51,6 +51,8 @@ export class AnthropicProvider implements ChatProvider {
     let stopReason: StopReason = 'end';
     let inputTokens = 0;
     let outputTokens = 0;
+    // 用量打点：缓存读取数随 message_start 的 usage 到达（无该字段时保持 undefined）
+    let cachedTokens: number | undefined;
     // M0-4 语义保留：已向消费者交付过 chunk 则不重试（避免重复输出）
     let delivered = false;
 
@@ -62,9 +64,13 @@ export class AnthropicProvider implements ChatProvider {
 
         for await (const ev of events as any) {
           switch (ev.type) {
-            case 'message_start':
+            case 'message_start': {
               inputTokens = ev.message?.usage?.input_tokens ?? inputTokens;
+              if (typeof ev.message?.usage?.cache_read_input_tokens === 'number') {
+                cachedTokens = ev.message.usage.cache_read_input_tokens;
+              }
               break;
+            }
             case 'content_block_start':
               if (ev.content_block?.type === 'tool_use') {
                 toolBlocks.set(ev.index, {
@@ -113,7 +119,7 @@ export class AnthropicProvider implements ChatProvider {
         name: t.name,
         input: safeParseJson(t.json),
       })),
-      usage: { inputTokens, outputTokens },
+      usage: { inputTokens, outputTokens, ...(cachedTokens !== undefined ? { cachedTokens } : {}) },
       stopReason,
     };
   }
@@ -213,6 +219,10 @@ export class AnthropicProvider implements ChatProvider {
       usage: {
         inputTokens: message.usage?.input_tokens ?? 0,
         outputTokens: message.usage?.output_tokens ?? 0,
+        // 用量打点：该家接口响应里的缓存读取数（无该字段时保持 undefined）
+        ...(typeof message.usage?.cache_read_input_tokens === 'number'
+          ? { cachedTokens: message.usage.cache_read_input_tokens }
+          : {}),
       },
       stopReason: mapStopReason(message.stop_reason),
     };

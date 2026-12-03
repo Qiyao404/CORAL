@@ -130,6 +130,7 @@ describe('RunEngine — Free 模式全链路（M1-5）', () => {
     expect(run.completed_at).toBeTruthy();
 
     // 事件表：run.created/started → loop.step_started → tool.call_* → todo.updated → run.completed，seq 单调
+    // （run.completed 之后可能跟着收尾蒸馏的计时事件 — 与落库存在竞态，过滤后再看终态事件）
     const events = eventStore.listByRun(runId);
     const types = events.map(e => e.type);
     expect(types[0]).toBe('run.created');
@@ -137,7 +138,7 @@ describe('RunEngine — Free 模式全链路（M1-5）', () => {
     expect(types).toContain('loop.step_started');
     expect(types).toContain('tool.call_completed');
     expect(types).toContain('todo.updated');
-    expect(types.at(-1)).toBe('run.completed');
+    expect(types.filter(t => t !== 'memory.distill_timing').at(-1)).toBe('run.completed');
     const seqs = events.map(e => e.seq);
     expect([...seqs].sort((a, b) => a - b)).toEqual(seqs);
 
@@ -418,4 +419,90 @@ it('验收优先收集本轮深层产物及最新写入文件', async () => {
   expect(artifacts[0]).toMatchObject({ rel: 'a/b/c/tracked.md', content: 'tracked' });
   expect(artifacts).toContainEqual(expect.objectContaining({ rel: 'z-new.md', content: 'new' }));
   expect(artifacts).toHaveLength(50);
+});
+
+// ─── 用量与收尾打点（run.usage / memory.distill_timing / habit.distill_timing）───
+describe('RunEngine — 用量与收尾打点', () => {
+  const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
+  async function waitUntil(pred: () => boolean, timeoutMs = 4000): Promise<void> {
+    const until = Date.now() + timeoutMs;
+    while (Date.now() < until) {
+      if (pred()) return;
+      await sleep(25);
+    }
+    throw new Error('waitUntil 超时');
+  }
+
+  it('run.usage：收尾时汇总全 run 用量，hitRate = cachedTokens / tokensIn', async () => {
+    const toolRound = {
+      stopReason: 'tool_use' as const,
+      toolCalls: [{ id: 'c1', name: 'todo_write', input: { todos: [{ content: 'x', status: 'pending' }] } }],
+      content: '',
+      usage: { inputTokens: 100, outputTokens: 20, cachedTokens: 80 },
+    };
+    const llm = makeLLM([toolRound, { stopReason: 'end', content: '最终回答', usage: { inputTokens: 100, outputTokens: 20, cachedTokens: 60 } }]);
+    engine = newEngine(llm);
+    const { runId } = engine.startRun({ goal: '用量打点' });
+    await waitTerminal(runId);
+    await waitUntil(() => eventStore.listByRun(runId).some(e => e.type === 'run.usage'));
+
+    const ev = eventStore.listByRun(runId).find(e => e.type === 'run.usage')!;
+    // 主循环 2 次调用：tokensIn 200 / tokensOut 40 / cached 140 → hitRate 0.7
+    expect(ev.payload).toMatchObject({ runId, tokensIn: 200, tokensOut: 40, cachedTokens: 140, hitRate: 0.7 });
+  });
+
+  it('run.usage：响应无缓存数据 → cachedTokens 不带值、无 hitRate', async () => {
+    const llm = makeLLM([{ stopReason: 'end', content: 'ok' }]);
+    engine = newEngine(llm);
+    const { runId } = engine.startRun({ goal: '无缓存数据' });
+    await waitTerminal(runId);
+    await waitUntil(() => eventStore.listByRun(runId).some(e => e.type === 'run.usage'));
+
+    const ev = eventStore.listByRun(runId).find(e => e.type === 'run.usage')!;
+    expect(ev.payload.tokensIn).toBe(10);
+    expect(ev.payload.tokensOut).toBe(5);
+    expect(ev.payload.cachedTokens).toBeUndefined();
+    expect(ev.payload.hitRate).toBeUndefined();
+  });
+
+  it('memory.distill_timing：记忆蒸馏完成后发出，ms 非负、ok=true', async () => {
+    const llm = makeLLM([{ stopReason: 'end', content: '好的' }]);
+    engine = newEngine(llm);
+    const { runId } = engine.startRun({ goal: '蒸馏计时', sessionId: 'sess_distill_timing' });
+    await waitTerminal(runId);
+    await waitUntil(() => eventStore.listByRun(runId).some(e => e.type === 'memory.distill_timing'));
+
+    const ev = eventStore.listByRun(runId).find(e => e.type === 'memory.distill_timing')!;
+    expect(typeof ev.payload.ms).toBe('number');
+    expect(ev.payload.ms).toBeGreaterThanOrEqual(0);
+    expect(ev.payload.ok).toBe(true);
+  });
+
+  it('habit.distill_timing：习惯蒸馏（fire-and-forget）完成后发出，ms 非负、ok=true', async () => {
+    const llm = makeLLM([{ stopReason: 'end', content: 'ok' }]);
+    engine = newEngine(llm);
+    (engine as any).habits.observationsSinceLastDistill = () => 20;
+    (engine as any).habits.distill = async () => ({ created: 0, reinforced: 0, decayed: 0, removed: 0, promotedReady: [] });
+    const { runId } = engine.startRun({ goal: '习惯计时', sessionId: 'sess_habit_timing' });
+    await waitTerminal(runId);
+    await waitUntil(() => eventStore.listByRun(runId).some(e => e.type === 'habit.distill_timing'));
+
+    const ev = eventStore.listByRun(runId).find(e => e.type === 'habit.distill_timing')!;
+    expect(ev.payload.ms).toBeGreaterThanOrEqual(0);
+    expect(ev.payload.ok).toBe(true);
+  });
+
+  it('habit.distill_timing：习惯蒸馏抛错 → ok=false，不影响 run 终态', async () => {
+    const llm = makeLLM([{ stopReason: 'end', content: 'ok' }]);
+    engine = newEngine(llm);
+    (engine as any).habits.observationsSinceLastDistill = () => 20;
+    (engine as any).habits.distill = async () => { throw new Error('习惯蒸馏失败'); };
+    const { runId } = engine.startRun({ goal: '习惯失败', sessionId: 'sess_habit_fail' });
+    await waitTerminal(runId);
+    await waitUntil(() => eventStore.listByRun(runId).some(e => e.type === 'habit.distill_timing'));
+
+    const ev = eventStore.listByRun(runId).find(e => e.type === 'habit.distill_timing')!;
+    expect(ev.payload.ok).toBe(false);
+    expect(runStore.get(runId)!.status).toBe('completed');
+  });
 });

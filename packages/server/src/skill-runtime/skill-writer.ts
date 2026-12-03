@@ -180,6 +180,7 @@ export function manifestToFrontmatter(m: ParsedSkillManifest): Record<string, an
   if (m.inputKeys) fm.input_keys = m.inputKeys;
   if (m.acceptsCode) fm.accepts_code = true;
   if (m.sandboxed) fm.sandboxed = true;
+  if (m.bringsExternalContent) fm.brings_external_content = true;
   return fm;
 }
 

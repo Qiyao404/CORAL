@@ -1,4 +1,4 @@
-import type { ChatMessage, ChatRequest, ChatResponse, ToolDefinition } from '../providers/types.js';
+import type { ChatMessage, ChatRequest, ChatResponse, ChatUsage, ToolDefinition } from '../providers/types.js';
 import type { Tool, ToolResult } from '../tools/types.js';
 import { makeToolContext } from '../tools/types.js';
 import { clipToolResults, compressIfNeeded, shelveOldToolResults, usageLevel, deterministicCompress, cooldownFor, TOOL_RESULT_CLIP_CHARS } from './context-window.js';
@@ -147,6 +147,8 @@ export interface LoopResult {
   /** 子代理（agent_spawn 同步派生）消耗的 token — 有独立子预算，不占主循环预算；由 run-engine 计入 run 总账 */
   childTokensIn?: number;
   childTokensOut?: number;
+  /** 用量打点：整个 run 累计的缓存命中输入 token 数（任一次响应都没携带时为 undefined — 没有数据，不代表 0） */
+  cachedTokens?: number;
 }
 
 /** LLM 接口（llmClient 天然满足；测试注入脚本化桩） */
@@ -264,6 +266,8 @@ export class AgentLoop {
     let toolCallCount = 0;
     let tokensIn = 0;
     let tokensOut = 0;
+    // 用量打点：run 级缓存命中累计（响应未携带 cachedTokens 时保持 undefined — 不编造数据）
+    let cachedTotal: number | undefined;
     // 可观测性保障：模型跳过 todo_write 直接干活时，一次性提醒补建清单
     //（"自主规划·全程可观测"是核心卖点，不能依赖模型自觉）
     let todoWritten = false;
@@ -451,6 +455,17 @@ export class AgentLoop {
         const onDelta = (d: string) => { deltaBuf += d; };
         const onReasoning = (d: string) => { reasoningBuf += d; };
 
+        // 用量打点：本步起点快照 — loop.step_completed 的 tokensIn/tokensOut 报本步增量（非累计值）
+        const stepTokensInStart = tokensIn;
+        const stepTokensOutStart = tokensOut;
+        let stepCached: number | undefined;
+        const noteUsage = (u: ChatUsage): void => {
+          if (u.cachedTokens !== undefined) {
+            cachedTotal = (cachedTotal ?? 0) + u.cachedTokens;
+            stepCached = (stepCached ?? 0) + u.cachedTokens;
+          }
+        };
+
         let response: ChatResponse;
         const outputTokens = pendingOutputTokens;
         pendingOutputTokens = LOOP_OUTPUT_TOKENS;
@@ -477,6 +492,7 @@ export class AgentLoop {
         if (response.degraded) this.emit('loop.llm_degraded', { step: steps });
         tokensIn += response.usage.inputTokens;
         tokensOut += response.usage.outputTokens;
+        noteUsage(response.usage);
         const hasBudgetLeft = () => steps < budget.maxSteps - 1 && tokensIn + tokensOut < budget.maxTokens;
 
         // 工具调用被输出上限截断（REG-30）：stopReason=max_tokens 时参数可能是半截 JSON —
@@ -506,6 +522,7 @@ export class AgentLoop {
             tokensOut,
             error: '模型的工具调用连续被输出长度上限截断，无法继续',
             ...(childTokensIn || childTokensOut ? { childTokensIn, childTokensOut } : {}),
+            ...(cachedTotal !== undefined ? { cachedTokens: cachedTotal } : {}),
           };
         }
 
@@ -569,6 +586,7 @@ export class AgentLoop {
               forced = wrap.content;
               tokensIn += wrap.usage.inputTokens;
               tokensOut += wrap.usage.outputTokens;
+              noteUsage(wrap.usage);
             } catch { /* 强制收尾失败 → 历史回退 */ }
             // 历史回退只取"纯文本回答"的 assistant 消息 — 伴随工具调用的那类是过程旁白
             //（"现在我来写…"），拿它当最终回答交付等于把半路的话当成果（同 REG-17）
@@ -582,9 +600,15 @@ export class AgentLoop {
             messages.push({ role: 'assistant', content: finalContent });
             this.closeTodos('completed');
             this.checkpoint(steps, messages);
-            this.emit('loop.step_completed', { step: steps, final: true });
+            this.emit('loop.step_completed', {
+              step: steps,
+              final: true,
+              tokensIn: tokensIn - stepTokensInStart,
+              tokensOut: tokensOut - stepTokensOutStart,
+              ...(stepCached !== undefined ? { cachedTokens: stepCached } : {}),
+            });
             this.emit('loop.empty_answer_fallback', { step: steps, source: forced.trim() ? 'forced' : fallback ? 'history' : 'none' });
-            return this.finish('completed', finalContent, messages, steps, toolCallCount, tokensIn, tokensOut, childTokensIn, childTokensOut);
+            return this.finish('completed', finalContent, messages, steps, toolCallCount, tokensIn, tokensOut, childTokensIn, childTokensOut, undefined, cachedTotal);
           }
 
           if (
@@ -741,8 +765,14 @@ export class AgentLoop {
           messages.push({ role: 'assistant', content: finalText });
           this.closeTodos('completed');
           this.checkpoint(steps, messages);
-          this.emit('loop.step_completed', { step: steps, final: true });
-          return this.finish('completed', this.appendUndelivered(finalText, late), messages, steps, toolCallCount, tokensIn, tokensOut, childTokensIn, childTokensOut);
+          this.emit('loop.step_completed', {
+            step: steps,
+            final: true,
+            tokensIn: tokensIn - stepTokensInStart,
+            tokensOut: tokensOut - stepTokensOutStart,
+            ...(stepCached !== undefined ? { cachedTokens: stepCached } : {}),
+          });
+          return this.finish('completed', this.appendUndelivered(finalText, late), messages, steps, toolCallCount, tokensIn, tokensOut, childTokensIn, childTokensOut, undefined, cachedTotal);
         }
 
         // assistant 发起工具调用 → 入历史
@@ -876,6 +906,7 @@ export class AgentLoop {
             wrapUpContent = w.content;
             tokensIn += w.usage.inputTokens;
             tokensOut += w.usage.outputTokens;
+            noteUsage(w.usage);
           } catch { /* 收尾失败不丢已得内容 */ }
           messages.push({ role: 'assistant', content: wrapUpContent });
           this.closeTodos('stopped');
@@ -887,7 +918,8 @@ export class AgentLoop {
             'stalled',
             await this.flushUndelivered(wrapUpContent),
             messages, steps, toolCallCount, tokensIn, tokensOut, childTokensIn, childTokensOut,
-            `检测到原地打转：工具 ${stallTool} 的同一调用已重复 ${stallCount} 次，运行时已强制收尾`
+            `检测到原地打转：工具 ${stallTool} 的同一调用已重复 ${stallCount} 次，运行时已强制收尾`,
+            cachedTotal
           );
         }
 
@@ -910,6 +942,7 @@ export class AgentLoop {
               wrapUpContent = w.content;
               tokensIn += w.usage.inputTokens;
               tokensOut += w.usage.outputTokens;
+              noteUsage(w.usage);
             } catch { /* 收尾失败不丢已得内容 */ }
             messages.push({ role: 'assistant', content: wrapUpContent });
             this.closeTodos('stopped');
@@ -922,7 +955,8 @@ export class AgentLoop {
               'network_down',
               await this.flushUndelivered(wrapUpContent),
               messages, steps, toolCallCount, tokensIn, tokensOut, childTokensIn, childTokensOut,
-              `网络不可用：连续 ${snap.streakAtDead} 次抓取在网络层失败（涉及 ${snap.hostsAtDead} 个不同站点），模型仍在抓取，运行时已基于已有信息收尾`
+              `网络不可用：连续 ${snap.streakAtDead} 次抓取在网络层失败（涉及 ${snap.hostsAtDead} 个不同站点），模型仍在抓取，运行时已基于已有信息收尾`,
+              cachedTotal
             );
           }
         } else {
@@ -949,7 +983,13 @@ export class AgentLoop {
         }
 
         this.checkpoint(steps, messages);
-        this.emit('loop.step_completed', { step: steps, final: false });
+        this.emit('loop.step_completed', {
+          step: steps,
+          final: false,
+          tokensIn: tokensIn - stepTokensInStart,
+          tokensOut: tokensOut - stepTokensOutStart,
+          ...(stepCached !== undefined ? { cachedTokens: stepCached } : {}),
+        });
 
         // todo 提醒（一次性）：已在用工具干活却还没建清单 → 下轮 LLM 调用前注入系统口吻提醒。
         // 放在工具轮之后，避免打断模型首个决策；只在 todo 工具存在时提醒（否则无法补救）。
@@ -997,6 +1037,7 @@ export class AgentLoop {
             wrapUpContent = wrapUp?.content ?? '';
             wrapUpTokensIn = wrapUp?.usage?.inputTokens ?? 0;
             wrapUpTokensOut = wrapUp?.usage?.outputTokens ?? 0;
+            if (wrapUp) noteUsage(wrapUp.usage);
           } catch { /* 收尾失败不丢成果 */ }
 
           messages.push({ role: 'assistant', content: wrapUpContent });
@@ -1014,7 +1055,8 @@ export class AgentLoop {
             'budget_exceeded',
             await this.flushUndelivered(wrapUpContent),
             messages, steps, toolCallCount,
-            tokensIn + wrapUpTokensIn, tokensOut + wrapUpTokensOut, childTokensIn, childTokensOut
+            tokensIn + wrapUpTokensIn, tokensOut + wrapUpTokensOut, childTokensIn, childTokensOut,
+            undefined, cachedTotal
           );
         }
       }
@@ -1024,16 +1066,16 @@ export class AgentLoop {
         this.closeTodos('stopped');
         this.emit('loop.cancelled', { step: steps });
         await this.noteUndelivered();
-        return this.finish('cancelled', '', messages, steps, toolCallCount, tokensIn, tokensOut, childTokensIn, childTokensOut, '已取消');
+        return this.finish('cancelled', '', messages, steps, toolCallCount, tokensIn, tokensOut, childTokensIn, childTokensOut, '已取消', cachedTotal);
       }
       this.emit('loop.failed', { step: steps, error: err?.message ?? String(err) });
       this.closeTodos('stopped');
       await this.noteUndelivered();
-      return this.finish('failed', '', messages, steps, toolCallCount, tokensIn, tokensOut, childTokensIn, childTokensOut, err?.message ?? String(err));
+      return this.finish('failed', '', messages, steps, toolCallCount, tokensIn, tokensOut, childTokensIn, childTokensOut, err?.message ?? String(err), cachedTotal);
     }
   }
 
-  /** 统一组装 LoopResult（子代理消耗仅在非零时携带） */
+  /** 统一组装 LoopResult（子代理消耗仅在非零时携带；缓存命中累计仅有数据时携带） */
   private finish(
     status: LoopResult['status'],
     finalContent: string,
@@ -1045,6 +1087,7 @@ export class AgentLoop {
     childIn: number,
     childOut: number,
     error?: string,
+    cachedTokens?: number,
   ): LoopResult {
     return {
       status,
@@ -1056,6 +1099,7 @@ export class AgentLoop {
       tokensOut,
       ...(error ? { error } : {}),
       ...(childIn || childOut ? { childTokensIn: childIn, childTokensOut: childOut } : {}),
+      ...(cachedTokens !== undefined ? { cachedTokens } : {}),
     };
   }
 

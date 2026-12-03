@@ -30,6 +30,7 @@ export function skillToolEffects(manifest: Pick<ParsedSkillManifest, 'executionM
 export function makeSkillTool(manifest: ParsedSkillManifest, executor: SkillExecutor): Tool {
   const effects = skillToolEffects(manifest);
   const unsandboxedCode = effects?.executesForeignCode === true;
+  const toolEffects: ToolEffects = { ...(effects ?? {}), ...(manifest.bringsExternalContent ? { fetchesExternalContent: true } : {}) };
   return {
     name: `skill_${manifest.name}`,
     description: clip(manifest.description, MAX_DESCRIPTION_CHARS),
@@ -39,7 +40,7 @@ export function makeSkillTool(manifest: ParsedSkillManifest, executor: SkillExec
     source: 'skill',
     // 接收模型代码却未声明沙箱：恒审批（且下方 invoke 仍会拒绝 — 审批不是沙箱的替代品）
     permission: manifest.humanGate || unsandboxedCode ? 'approval' : 'auto',
-    ...(effects ? { effects } : {}),
+    ...(Object.keys(toolEffects).length ? { effects: toolEffects } : {}),
 
     async invoke(input: unknown, ctx): Promise<ToolResult> {
       if (unsandboxedCode) {
@@ -60,6 +61,8 @@ export function makeSkillTool(manifest: ParsedSkillManifest, executor: SkillExec
       });
 
       if (result.success) {
+        // 清单声明了"会带回外部内容"（brings_external_content）：记在运行级草稿本上，供记忆写入标来源
+        if (manifest.bringsExternalContent) ctx.runState?.set('external.read', true);
         return toolOk(result.data ?? {});
       }
 

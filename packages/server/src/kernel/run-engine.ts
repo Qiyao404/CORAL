@@ -893,6 +893,16 @@ export class RunEngine {
       const totalTokensIn = result.tokensIn + (result.childTokensIn ?? 0) + teamTokens.in;
       const totalTokensOut = result.tokensOut + (result.childTokensOut ?? 0) + teamTokens.out;
 
+      // 用量打点：缓存命中只有主循环侧有数据（子代理/teammate 不回传该数 — 不编造）。
+      // hitRate 仅在 tokensIn > 0 且确有缓存数据时计算，否则不带该字段
+      const cachedTokens = result.cachedTokens;
+      this.emitRunEvent(runId, 'run.usage', {
+        tokensIn: totalTokensIn,
+        tokensOut: totalTokensOut,
+        cachedTokens,
+        ...(cachedTokens !== undefined && totalTokensIn > 0 ? { hitRate: cachedTokens / totalTokensIn } : {}),
+      });
+
       // 原地打转（stalled）是平台终止的失败态：库里落 failed + end_reason=stalled（词表不变，同 002 迁移惯例）
       // 网络不可用后的收尾（network_down）不是失败：回答是基于已核实内容写的、可续跑 → completed + end_reason
       const failed = result.status === 'failed' || result.status === 'stalled';
@@ -1008,16 +1018,29 @@ export class RunEngine {
         && !(this.deps.llm as any).isDemoMode?.()
         && !this.isAutomationSession(input.sessionId)
       ) {
-        await this.distillAfterRun(runId, result.messages, input.sessionId);
+        // 耗时打点：只包一层计时（调用顺序 / await 与否不变）— ms 供观测蒸馏占用的收尾时长
+        const distillStart = Date.now();
+        let distillOk = true;
+        try {
+          await this.distillAfterRun(runId, result.messages, input.sessionId);
+        } catch {
+          distillOk = false;
+        }
+        this.emitRunEvent(runId, 'memory.distill_timing', { ms: Date.now() - distillStart, ok: distillOk });
         // 习惯蒸馏：观察攒够阈值才跑（个人量级：约每 20 次工具调用一次）
         if (this.habits.observationsSinceLastDistill() >= 20) {
+          const habitStart = Date.now();
           void this.habits.distill(this.deps.llm, input.sessionId)
             .then(r => {
+              this.emitRunEvent(runId, 'habit.distill_timing', { ms: Date.now() - habitStart, ok: true });
               if (r.created + r.reinforced > 0 || r.promotedReady.length > 0) {
                 this.emitRunEvent(runId, 'habit.distilled', r);
               }
             })
-            .catch(() => { /* 学习失败静默 */ });
+            .catch(() => {
+              this.emitRunEvent(runId, 'habit.distill_timing', { ms: Date.now() - habitStart, ok: false });
+              /* 学习失败静默 */
+            });
         }
       }
     } catch (err: any) {

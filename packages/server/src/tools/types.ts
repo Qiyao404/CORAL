@@ -35,6 +35,8 @@ export interface ToolEffects {
    * 与 executesForeignCode 的区别：后者是未隔离的外部代码，恒审批。
    */
   runsSandboxedCode?: boolean;
+  /** 把来源不可控的外部内容（网页、搜索结果）带回模型上下文——记忆写入据此给"读过外部内容却没交代来源"的新记忆标外部来源 */
+  fetchesExternalContent?: boolean;
 }
 
 /**

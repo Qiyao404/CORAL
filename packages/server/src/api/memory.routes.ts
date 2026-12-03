@@ -4,6 +4,7 @@ import { MemoryUsageService } from '../services/memory-usage-service.js';
 import { MemoryEntityService } from '../services/memory-entity-service.js';
 import { RunBudgetSettingsService } from '../services/run-budget-settings.js';
 import { auditMemory } from '../services/dream.js';
+import { commitMerge, undoLastMerge } from '../services/memory-router.js';
 import { platformConfig } from '../services/config.js';
 import { dirname as pathDirname } from 'path';
 import type { SearchStore } from '../store/search-store.js';
@@ -125,24 +126,20 @@ export function registerMemoryRoutes(
     }
 
     // 落盘：目标写入合并体；其余原文件备份进 .history/ 后删除
-    svc.write(target, merged);
-    const { mkdirSync, copyFileSync, unlinkSync, existsSync } = await import('fs');
-    const { join, resolve } = await import('path');
-    const memRoot = resolve(platformConfig.memoryDir);
-    const histDir = join(memRoot, '.history');
-    mkdirSync(histDir, { recursive: true });
-    const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-    const backedUp: string[] = [];
-    for (const n of uniq) {
-      if (n === target) continue;
-      const abs = join(memRoot, n);
-      if (existsSync(abs)) {
-        copyFileSync(abs, join(histDir, `${stamp}--${n}`));
-        unlinkSync(abs);
-        backedUp.push(n);
-      }
+    // 落盘：所有参与文件先备份进 .history/，目标写入合并体，其余删除，并留一份可撤销的合并清单
+    const { removed } = commitMerge(svc, uniq, target, merged);
+    return { merged: target, mergedChars: merged.length, removed, backupDir: '.history/' };
+    } finally {
+      mergeLock = false;
     }
-    return { merged: target, mergedChars: merged.length, removed: backedUp, backupDir: '.history/' };
+  });
+
+  // 撤销最近一次合并（手动合并与自动整理都算）：被并入的文件从备份恢复，目标文件回到合并前
+  app.post('/api/memory/merge/undo', async (_request, reply) => {
+    if (mergeLock) return reply.status(409).send({ error: '合并正在进行中，请稍后再试' });
+    mergeLock = true;
+    try {
+      return undoLastMerge(service());
     } finally {
       mergeLock = false;
     }
@@ -174,10 +171,13 @@ export function registerMemoryRoutes(
     const svc = service();
     const safe = svc.sanitizeName(name);
     const { unlinkSync, existsSync } = await import('fs');
-    const { join } = await import('path');
+    const { join, basename } = await import('path');
     const abs = join(svc.dirPath, safe ?? '');
     if (!safe || !existsSync(abs)) return reply.status(404).send({ error: '记忆文件不存在' });
+    // 删除前先备份进 .history/（整理、改写都先备份，删除不该是例外）；备份不了就拒绝删除
+    const backup = svc.backup(safe);
+    if (!backup) return reply.status(500).send({ error: '备份失败，未删除（宁可删不掉，不可删了找不回）' });
     unlinkSync(abs);
-    return { success: true, deleted: safe };
+    return { success: true, deleted: safe, backup: basename(backup) };
   });
 }

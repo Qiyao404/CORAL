@@ -229,6 +229,30 @@ export default function SettingsPage() {
       setMerging(false);
     }
   };
+  // 撤销最近一次合并（手动合并与自动整理都算）：被并入的文件从备份恢复，目标文件回到合并前
+  const [undoing, setUndoing] = useState(false);
+  const doUndoMerge = async () => {
+    if (!confirm(t('settings.memory.undoConfirm'))) return;
+    setUndoing(true);
+    setMergeMsg('');
+    try {
+      const r = await api.undoMemoryMerge();
+      if (!r.undone) { setMergeMsg(t('settings.memory.undoNone')); return; }
+      setMergeMsg(t('settings.memory.undoDone', { target: r.target, n: r.restored.length, skipped: r.skipped.length }));
+      setMergeSel(new Set());
+      const res = await api.listMemory();
+      setMemoryFiles(res.items ?? []); setMemoryUsage(Object.fromEntries((res.usage ?? []).map((u: any) => [u.name, u])));
+      if (res.entities) setEntityState(s => ({ ...s, enabled: res.entities.enabled, active: res.entities.active, threshold: res.entities.threshold, entityCount: res.entities.entityCount }));
+      setMemoryName(r.target);
+      try {
+        setMemoryContent((await api.getMemory(r.target)).content ?? '');
+      } catch { /* 二段请求失败不影响成功提示（撤销已落盘） */ }
+    } catch (err: any) {
+      setMergeMsg('✗ ' + err.message);
+    } finally {
+      setUndoing(false);
+    }
+  };
   const saveMemoryFile = async () => {
     if (!memoryName) return;
     try {
@@ -872,24 +896,38 @@ export default function SettingsPage() {
               </div>
               );
             })}
-            {/* 多选合并：LLM 全保留整理（一条不丢，按主题重组），原文件备份进 .history/ 后移除 */}
-            {memoryFiles.length >= 2 && (
+            {/* 多选合并：LLM 全保留整理（一条不丢，按主题重组），原文件备份进 .history/ 后移除；
+                撤销最近一次合并（手动合并与自动整理都算）——合并后文件数可能降到 1，所以这一区不以"≥2 个文件"为显示条件 */}
+            {memoryFiles.length >= 1 && (
               <div className="pt-2 mt-1 border-t border-glass-border space-y-1.5">
                 <div className="flex gap-1.5 items-center">
-                  <input
-                    value={mergeTarget}
-                    onChange={e => setMergeTarget(e.target.value)}
-                    placeholder={t('settings.memory.mergeTargetPlaceholder', { n: mergeSel.size })}
-                    className="flex-1 bg-bg-panel/50 border border-glass-border rounded-lg px-2 py-1 text-[11px] font-mono text-fg-primary"
-                  />
+                  {memoryFiles.length >= 2 && (
+                    <input
+                      value={mergeTarget}
+                      onChange={e => setMergeTarget(e.target.value)}
+                      placeholder={t('settings.memory.mergeTargetPlaceholder', { n: mergeSel.size })}
+                      className="flex-1 bg-bg-panel/50 border border-glass-border rounded-lg px-2 py-1 text-[11px] font-mono text-fg-primary"
+                    />
+                  )}
+                  {memoryFiles.length >= 2 && (
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      disabled={mergeSel.size < 2 || merging || undoing}
+                      loading={merging}
+                      onClick={doMergeMemory}
+                    >
+                      {t('settings.memory.mergeButton')}
+                    </Button>
+                  )}
                   <Button
                     size="sm"
                     variant="secondary"
-                    disabled={mergeSel.size < 2 || merging}
-                    loading={merging}
-                    onClick={doMergeMemory}
+                    disabled={merging}
+                    loading={undoing}
+                    onClick={doUndoMerge}
                   >
-                    {t('settings.memory.mergeButton')}
+                    {t('settings.memory.undoButton')}
                   </Button>
                 </div>
                 {mergeMsg && <p className={`text-[11px] ${mergeMsg.startsWith('✗') ? 'text-status-danger' : 'text-status-success'}`}>{mergeMsg}</p>}

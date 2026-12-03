@@ -172,3 +172,47 @@ describe('AnthropicProvider — 响应解析与流式', () => {
     expect(r.usage).toEqual({ inputTokens: 11, outputTokens: 6 });
   });
 });
+
+describe('AnthropicProvider — 用量打点 cachedTokens', () => {
+  it('complete：usage.cache_read_input_tokens 有值 → usage.cachedTokens 取出', async () => {
+    const stub = captureClient(() => ({
+      content: [{ type: 'text', text: 'ok' }], stop_reason: 'end_turn',
+      usage: { input_tokens: 100, output_tokens: 20, cache_read_input_tokens: 80 },
+    }));
+    const r = await makeProvider({ clientOverride: stub }).complete({ messages: [{ role: 'user', content: 'hi' }] });
+    expect(r.usage).toEqual({ inputTokens: 100, outputTokens: 20, cachedTokens: 80 });
+  });
+
+  it('complete：响应无缓存字段 → cachedTokens 为 undefined（不默认成 0）', async () => {
+    const stub = captureClient(() => ({
+      content: [{ type: 'text', text: 'ok' }], stop_reason: 'end_turn',
+      usage: { input_tokens: 10, output_tokens: 5 },
+    }));
+    const r = await makeProvider({ clientOverride: stub }).complete({ messages: [{ role: 'user', content: 'hi' }] });
+    expect(r.usage).toEqual({ inputTokens: 10, outputTokens: 5 });
+    expect(r.usage.cachedTokens).toBeUndefined();
+  });
+
+  it('stream：message_start 带 cache_read_input_tokens → usage.cachedTokens 取出', async () => {
+    async function* events() {
+      yield { type: 'message_start', message: { usage: { input_tokens: 11, cache_read_input_tokens: 9 } } };
+      yield { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'He' } };
+      yield { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 6 } };
+    }
+    const stub = { messages: { create: async () => events() } };
+    const r = await makeProvider({ clientOverride: stub }).stream({ messages: [{ role: 'user', content: 'hi' }] }, () => {});
+    expect(r.usage).toEqual({ inputTokens: 11, outputTokens: 6, cachedTokens: 9 });
+  });
+
+  it('stream：message_start 无缓存字段 → cachedTokens 为 undefined', async () => {
+    async function* events() {
+      yield { type: 'message_start', message: { usage: { input_tokens: 11 } } };
+      yield { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'He' } };
+      yield { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 6 } };
+    }
+    const stub = { messages: { create: async () => events() } };
+    const r = await makeProvider({ clientOverride: stub }).stream({ messages: [{ role: 'user', content: 'hi' }] }, () => {});
+    expect(r.usage).toEqual({ inputTokens: 11, outputTokens: 6 });
+    expect(r.usage.cachedTokens).toBeUndefined();
+  });
+});

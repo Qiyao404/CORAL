@@ -472,3 +472,41 @@ describe('AgentLoop — todo 终态收口（清单不再永远转圈）', () => 
     expect(events2.filter(e => e.type === 'todo.updated')).toHaveLength(0);
   });
 });
+
+describe('AgentLoop — 用量打点（loop.step_completed 携带每步 token 用量）', () => {
+  it('有缓存数据：每步 payload 带 tokensIn/tokensOut/cachedTokens，原有字段保留；LoopResult 累计 cachedTokens', async () => {
+    const llm = new ScriptedLLM([
+      { stopReason: 'tool_use', toolCalls: [toolCall('c1', 'echo', { x: 1 })], content: '', usage: { inputTokens: 100, outputTokens: 50, cachedTokens: 60 } },
+      { stopReason: 'end', content: 'done', usage: { inputTokens: 80, outputTokens: 30, cachedTokens: 20 } },
+    ]);
+    const { loop, events } = harness({ llm });
+    const r = await loop.run();
+
+    expect(r.status).toBe('completed');
+    const steps = events.filter(e => e.type === 'loop.step_completed');
+    expect(steps).toHaveLength(2);
+    // 第 1 步（工具轮）：本步用量；agentId 由 emit 注入，runId 由 run-engine 注入
+    expect(steps[0].payload).toMatchObject({ step: 1, final: false, agentId: 'agent-t', tokensIn: 100, tokensOut: 50 });
+    expect(steps[0].payload!.cachedTokens).toBe(60);
+    // 第 2 步（最终回答）：tokensIn 是本步的（80），不是累计（180）
+    expect(steps[1].payload).toMatchObject({ step: 2, final: true, agentId: 'agent-t', tokensIn: 80, tokensOut: 30 });
+    expect(steps[1].payload!.cachedTokens).toBe(20);
+    // LoopResult：run 级累计（tokensIn/tokensOut 原语义不变，cachedTokens 为新增累计）
+    expect(r.tokensIn).toBe(180);
+    expect(r.tokensOut).toBe(80);
+    expect(r.cachedTokens).toBe(80);
+  });
+
+  it('无缓存数据：payload 不带 cachedTokens 字段；原有字段与结果不受影响', async () => {
+    const llm = new ScriptedLLM([{ stopReason: 'end', content: 'ok', usage: { inputTokens: 10, outputTokens: 5 } }]);
+    const { loop, events } = harness({ llm });
+    const r = await loop.run();
+
+    const steps = events.filter(e => e.type === 'loop.step_completed');
+    expect(steps).toHaveLength(1);
+    expect(steps[0].payload).toMatchObject({ step: 1, final: true, agentId: 'agent-t', tokensIn: 10, tokensOut: 5 });
+    expect('cachedTokens' in steps[0].payload!).toBe(false);
+    expect(r.tokensIn).toBe(10);
+    expect('cachedTokens' in r).toBe(false);
+  });
+});

@@ -220,3 +220,47 @@ describe('OpenAICompatProvider.stream — 文本与工具调用分片组装', ()
     expect(n).toBe(3);
   });
 });
+
+describe('OpenAICompatProvider — 用量打点 cachedTokens', () => {
+  it('complete：usage.prompt_tokens_details.cached_tokens 有值 → usage.cachedTokens 取出', async () => {
+    const stub = makeStub(() => ({
+      choices: [{ message: { content: 'ok' }, finish_reason: 'stop' }],
+      usage: { prompt_tokens: 100, completion_tokens: 20, prompt_tokens_details: { cached_tokens: 80 } },
+    }));
+    const r = await makeProvider(stub).complete({ messages: [{ role: 'user', content: 'hi' }] });
+    expect(r.usage.inputTokens).toBe(100);
+    expect(r.usage.outputTokens).toBe(20);
+    expect(r.usage.cachedTokens).toBe(80);
+  });
+
+  it('complete：响应无缓存字段（prompt_tokens_details 为 null）→ cachedTokens 为 undefined', async () => {
+    const stub = makeStub(() => ({
+      choices: [{ message: { content: 'ok' }, finish_reason: 'stop' }],
+      usage: { prompt_tokens: 10, completion_tokens: 5, prompt_tokens_details: null },
+    }));
+    const r = await makeProvider(stub).complete({ messages: [{ role: 'user', content: 'hi' }] });
+    expect(r.usage.inputTokens).toBe(10);
+    expect(r.usage.cachedTokens).toBeUndefined();
+  });
+
+  it('stream：usage 分片带 prompt_tokens_details.cached_tokens → usage.cachedTokens 取出', async () => {
+    async function* gen() {
+      yield { choices: [{ delta: { content: 'ok' } }] };
+      yield { choices: [{ delta: {}, finish_reason: 'stop' }], usage: { prompt_tokens: 7, completion_tokens: 3, prompt_tokens_details: { cached_tokens: 4 } } };
+    }
+    const stub = { chat: { completions: { create: async () => gen() } } };
+    const r = await makeProvider(stub).stream({ messages: [{ role: 'user', content: 'hi' }] }, () => {});
+    expect(r.usage).toEqual({ inputTokens: 7, outputTokens: 3, cachedTokens: 4 });
+  });
+
+  it('stream：usage 分片无缓存字段 → cachedTokens 为 undefined', async () => {
+    async function* gen() {
+      yield { choices: [{ delta: { content: 'ok' } }] };
+      yield { choices: [{ delta: {}, finish_reason: 'stop' }], usage: { prompt_tokens: 7, completion_tokens: 3 } };
+    }
+    const stub = { chat: { completions: { create: async () => gen() } } };
+    const r = await makeProvider(stub).stream({ messages: [{ role: 'user', content: 'hi' }] }, () => {});
+    expect(r.usage).toEqual({ inputTokens: 7, outputTokens: 3 });
+    expect(r.usage.cachedTokens).toBeUndefined();
+  });
+});
