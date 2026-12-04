@@ -119,6 +119,13 @@ export const api = {
       method: 'POST',
     }),
 
+  // 人工盖章：把一条记忆标为"用户已确认"（只动头部标记，正文不变）
+  reviewMemory: (name: string) =>
+    request<{ reviewed: string; trust: string }>('/memory/review', {
+      method: 'POST',
+      body: JSON.stringify({ name }),
+    }),
+
   // LLM 配置
   listLlmConfigs: () => request<any>('/llm/configs'),
   saveLlmConfig: (payload: {

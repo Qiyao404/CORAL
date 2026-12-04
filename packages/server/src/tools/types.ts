@@ -59,6 +59,13 @@ export interface Tool {
   permission: ToolPermission;
   /** 效果声明：未声明视为只读无副作用；与 permission 冲突时取更严者（注册期强制） */
   effects?: ToolEffects;
+  /**
+   * 每次调用都必须人工确认：含义等同于"用户亲自签字"的工具（如把一条记忆标成"用户已确认"）。
+   * 不受工作区 auto 档提升的影响，也不吃"本会话总是允许"的审批记忆规则；
+   * 没绑定工作区时仍走审批通道（其它审批工具在无工作区时维持安全默认拒绝）；
+   * 现场没有人（无人值守 / 评测会话）时按未获批准即时落定。注册期强制 permission = approval。
+   */
+  alwaysConfirm?: boolean;
   /** 并发安全：可与其他安全工具并行执行（默认 false = 保守串行）。供调度与审计使用 */
   isConcurrencySafe?: boolean;
   /** 结果预算（字符）：超出后完整结果转存证据记录，上下文只留摘要（默认见 kernel/evidence） */

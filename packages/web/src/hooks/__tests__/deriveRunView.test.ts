@@ -58,6 +58,15 @@ describe('deriveRunView · 终态与派生字段', () => {
     expect(v.pendingApprovals.map(a => a.approvalId)).toEqual(['a1']);
   });
 
+  it('必须人工确认的审批带上 alwaysConfirm（卡片据此写明"每次都要你批准"）；普通审批不带', () => {
+    const v = deriveRunView([
+      ev(1, 'tool.approval_required', { approvalId: 'a1', tool: 'memory_review', input: { name: 'x.md' }, alwaysConfirm: true }),
+      ev(2, 'tool.approval_required', { approvalId: 'a2', tool: 'fs_write', input: {} }),
+    ]);
+    expect(v.pendingApprovals.find(a => a.approvalId === 'a1')?.alwaysConfirm).toBe(true);
+    expect(v.pendingApprovals.find(a => a.approvalId === 'a2')?.alwaysConfirm).toBeUndefined();
+  });
+
   it('取消：状态为 cancelled', () => {
     expect(deriveRunView([ev(1, 'run.cancelled')]).runStatus).toBe('cancelled');
   });

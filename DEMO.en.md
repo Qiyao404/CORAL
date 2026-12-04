@@ -4,7 +4,7 @@
 
 > Audience: you (verification) and friends/colleagues (demo). Ordered by "performance impact" — each act takes 1-3 minutes, all doable in a browser + one terminal.
 > Prereq: service running (http://127.0.0.1:3001) with a real model in `.env` (demo mode halves the effect).
-> Covers: v2.8.2. The sidebar has a one-click EN/中文 switch — the whole UI is bilingual.
+> Covers: v2.8.3. The sidebar has a one-click EN/中文 switch — the whole UI is bilingual.
 
 ---
 
@@ -17,7 +17,7 @@
 ```
 
 **Why it's impressive** (say these three things when demoing):
-1. `/research` is not hardcoded — it's a template in `data/commands/research.md` (open it for everyone). Any input starting with `/` expands into a full task; the event stream keeps an `expandedFrom` trace
+1. `/research` is not hardcoded — it's a template in `data/commands/research.md` (open it while demoing). Any input starting with `/` expands into a full task; the event stream keeps an `expandedFrom` trace
 2. The agent will likely delegate the research subtask to **research-analyst** (one of four seeded specialists in `data/agents/`) — you'll see `agent_spawn` in the execution log; the sub-agent carries the discipline "no claim enters the conclusion without a citation"
 3. Long web pages never blow up the context — the tool result says "saved as evidence record ev-xxx", and the agent pages details back via `evidence_read` itself. Notice the **human-readable summary** on the tool card ("GET … → 200 (86.3 KB)") — the model sees structured JSON, you see a summary: two channels, zero interference
 
@@ -36,10 +36,10 @@ on both lists. Track progress on the task board and summarize when all done.
 **Why it's impressive**:
 1. The agent `team_spawn`s **background named teammates** (returns immediately, never blocks) — `team.teammate_spawned` events fire one after another, each retrieving independently in its **own context, in parallel**
 2. `team_tasks` builds a shared task board: `blockedBy` dependencies are enforced acyclic; the third cross-check task only becomes *ready* after the first two complete; `revision` optimistic locking prevents two agents clobbering each other
-3. To feel **step-boundary messaging**, append: "send a message to the sales teammate: annual 2024 figures only, no quarterly breakdown" — the message lands **before its next LLM request** (never lost, never interrupts the running step)
+3. To feel **step-boundary messaging**, append: "send a message to the sales teammate: annual 2024 figures only, no quarterly breakdown" — the message lands **before its next LLM request** (never interrupts the running step; a finished teammate rejects the message immediately, and anything unread when it finishes is returned with its final answer)
 4. `team_wait` harvests results, then the summary. The **watchdog** is on duty: every teammate's tokens accumulate into a team budget — 80% warns once, 100% rejects new spawns. Anti-runaway is structural
 
-**One-liner**: this isn't "hiring an assistant" — it's an **auditable team** with a task board, messaging discipline, and a budget watchdog. Every `team.*` event is persisted and Time-Travel replayable.
+**One-liner**: this isn't "spawning a helper" — it's an **auditable team** with a task board, messaging discipline, and a budget watchdog. Every `team.*` event is persisted and Time-Travel replayable.
 
 ## Act 3: Blind edits blocked (Fact Gate × approval center × effects contract)
 
@@ -54,7 +54,7 @@ Change the headings in notes.md to uppercase. Edit directly — do NOT read it f
 2. After it reads and retries, the change goes through the **approval center**: a unified diff card you must approve — and the approval tier isn't hand-set, it's derived from the tool's **effects declaration** (writes files / spawns processes)
 3. With `scope:"session"`, the same tool in the same workspace auto-passes for the rest of the session (`tool.approval_auto` event on record)
 
-**One-liner** (for newcomers): modifying a file you never read is structurally impossible here — not by prompting the model, by the runtime refusing.
+**One-liner**: modifying a file you never read is structurally impossible here — not by prompting the model, by the runtime refusing.
 
 ## Act 4: The Wrap-up Gate bounces "rhetoric delivery"
 
@@ -109,7 +109,7 @@ conclusion of the task we forked into a table?
 3. Click "view full draft", read the LLM-drafted skill revision / new-skill draft / profile additions, then **Accept** or **Reject**
 
 **Why it's impressive**:
-1. After a run, the distillation pipeline analyzes automatically: skills used × failure signals ≥2 → drafts a **skill revision**; complex task → drafts a **new skill** (deduplicated against the existing 40); 24h elapsed → extracts **profile additions**
+1. After a run, the distillation pipeline analyzes automatically: skills used × failure signals ≥2 → drafts a **skill revision**; complex task → drafts a **new skill** (deduplicated against the existing 42); 24h elapsed → extracts **profile additions**
 2. Every skill-kind proposal carries a **four-field experience entry** (applies-when / lesson / run evidence / confidence %) — judge "what situation, what change, on what grounds, how sure" without reading the full draft
 3. **Proposals never take effect by themselves** — accepting applies: the old skill version is backed up to `.history/` and hot-reloaded; profile additions merge in. Rejecting archives. At most one distillation call per run (cost-bounded)
 4. This is the full loop: **skills improve through use + complex experience crystallizes into new skills + the profile keeps evolving — with a human gate on every step**. The agent proposes; you decide
@@ -148,7 +148,7 @@ Then ask the agent to write an `.env` file — denied, with the reason shown rig
 2. Or in Chat: "following skill_authoring's standard, solidify a weekly-report skill for me"
 3. Install skills made by others: `coral install npm:<skill-pack>` (or a git URL / local directory; `--ignore-scripts` isolated install — package scripts never execute)
 
-**Why it's impressive**: submission passes a **deterministic quality gate** (placeholder names, empty descriptions, near-duplicates get blocked with reasons). The library now holds **40 skills** — newly including blocked-page recovery (the 403/paywall fallback ladder), grounded citations, four-phase root-cause debugging, weekly review & planning, document-to-action-items, and price watch — all rewritten against the platform's own tools.
+**Why it's impressive**: submission passes a **deterministic quality gate** (placeholder names, empty descriptions, near-duplicates get blocked with reasons). The library now holds **42 skills** — newly including blocked-page recovery (the 403/paywall fallback ladder), grounded citations, four-phase root-cause debugging, weekly review & planning, document-to-action-items, and price watch — all rewritten against the platform's own tools.
 
 ## Act 13: Embed the SDK in three lines (library shape)
 
@@ -170,7 +170,7 @@ node packages/server/bin/coral.mjs resume    # release
 curl http://127.0.0.1:3001/api/system/gc     # config self-cleanup scan (soft-delete + revocable log)
 ```
 
-**Easter egg**: the globe icon in the sidebar toggles **EN/中文** for the entire UI (14 namespaces, preference persisted) — switch it live when your viewer prefers English.
+**Easter egg**: the globe icon in the sidebar toggles **EN/中文** for the entire UI (14 namespaces, preference persisted) — switch it live when your audience prefers English.
 
 ## Act 15: Knows when to converge while running (progressive budget reminders × compression signposts × recovery note)
 
@@ -211,7 +211,7 @@ Search for plain-language explanations of these four concepts — entropy, photo
 4. Settings → run-budget card gains an **ask-user timeout** (default 0 = wait indefinitely; >0 = proceed with the recommended/best guess after the timeout and state the assumption)
 
 **Why it's impressive**:
-1. **Inject now** shares the same gate as teammate messages (step boundary: never lost, never interrupting); if the follow-up changes direction significantly, the injection carries a "rewrite your todo list first" nudge — you watch the checklist re-plan live in the UI
+1. **Inject now** shares the same gate as teammate messages (step-boundary injection: never interrupts the running step); if the follow-up changes direction significantly, the injection carries a "rewrite your todo list first" nudge — you watch the checklist re-plan live in the UI
 2. Asking back is a **tool, not a skill** — tool definitions are present on every request, so there is no "should have asked but never invoked the skill" miss; only high-impact decisions get asked (≤3 per task, so asking can't become an escape hatch); evaluation/automation sessions never block — the model proceeds with a stated assumption
 3. Q&A lands in checkpoints — fork from the step before the question to **re-run with a different answer** (same start point, controlled comparison)
 4. Fixes an old hazard along the way: sending while a run executes no longer silently starts a second parallel run — you explicitly choose inject or queue
@@ -233,26 +233,3 @@ Search for plain-language explanations of these four concepts — entropy, photo
 ## Act 19 (closing line)
 
 > "Other agent demos show 'what the model can do'. CORAL shows 'how the runtime makes sure the model does it right — and gets better with use' — blind edits refused, rhetoric bounced, oversized results archived, teams under a budget watchdog, mid-budget runs told to converge, wrong memories caught by the offline audit, stalls get broken up, restarts leave no zombies, model-written code cannot leave its sandbox. None of it depends on model discipline; all of it is deterministic code, event-logged, and time-replayable. And every task it runs feeds three flywheels: skills revised through use, complex experience crystallizing into new skills, and the entire conversation history becoming full-text searchable — the agent proposes, the human decides."
-
----
-
-## Appendix: tech highlights cheat sheet (one page for quick reference)
-
-| Dimension | Mechanisms |
-|---|---|
-| Tool contract | Effect bits (writes fs / process / network / idempotent) → approval-tier derivation, fail-closed sealing; MCP annotation mapping |
-| Context | clip → shelve → summarize, three tiers + 4-level usage warning + failure cooldown ladder (60/300/900s) + deterministic fallback summary + compression signposts (recall pointers) |
-| Result management | Oversized results → immutable evidence records (summary-first + paged retrieval); `data`/`display` dual channel (model sees JSON, UI sees human summary) |
-| Deterministic discipline | Fact Gate (read-before-write), Wrap-up Gate (rhetoric audit), external command guards (8-event hooks + visual management page), progressive budget reminders (70%/85% tiered convergence guidance) |
-| Multi-agent | team_spawn background teammates (shared safety invariants), step-boundary messages (never lost, never interrupting), acyclic task board (CAS), team-token watchdog |
-| Self-evolution | Post-run distillation pipeline (skill revision / new-skill draft / profile additions, ≤1 distillation per run) → human-approved landing (.history backup + hot reload); structured experience entries (situation/lesson/evidence/confidence); in-task memory nudges |
-| Learning | Long-term memory trust tiers, habit learning (confidence → skill promotion), full-text session search session_search (experience recall) |
-| Memory lifecycle | Usage tracking (hit / possibly-misleading / stale badges), offline audit (memory ↔ run-trail cross-check; rewrites human-gated with .history backup) |
-| Replayability | Every checkpoint carries system prompt + model config (exact replay); trajectory JSONL export (training-data format); recovery note (side-effect verification on fork/continuation) |
-| Human-agent collaboration | Runtime follow-ups (inject-now = step-boundary injection / queue = continue next turn), ask_user clarifications (choice + recommended + free text, ≤3 per task, configurable timeout), content-addressed checkpoint messages (per-run O(steps²)→O(n); measured 2.1GB→223MB) |
-| Quality | Double-blind review, five-axis self-eval (low scores must cite evidence), skill quality gate, config self-cleanup |
-| Ops | coral doctor 8 channels, ESTOP sentinel, approval session memory, triggers continuing existing sessions (persistent inbox) |
-| Runtime reliability | Stall breaker (same signature 15 consecutive / 30 cumulative), truncation continuation, end-of-run drain (terminal paths never drop messages), cancel checkpoints, startup reconciliation (in-flight runs + dangling interactions closed out), unattended runs (no questions / approvals settle immediately), rotating offline audit across the whole library, checklist verdicts aligned by line number, full cleanup when deleting large sessions, batched legacy-checkpoint migration in compact (450 rows: 13+ seconds → under half a second) |
-| Visible waiting | Thinking timer with live reasoning (broadcast only), "Ask for interim findings", failed-fetch note, plain-language failures; readable-page extraction and evidence search (by field / keyword / outline) |
-| Execution boundaries | code-exec restricted interpreter (audit hooks + import finder + minimal environment + fail-closed self-check), skill contract (accepts_code / sandboxed), event-channel origin check before the handshake |
-| Extensibility | Skill / named-sub-agent / slash-command user directories + hooks open interface + `coral install` packages (npm/git/local) + `@coral/sdk` library embedding — all hot-reloading; bilingual UI |

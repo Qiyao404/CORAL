@@ -3,7 +3,7 @@ import type { RunEngine } from '../kernel/run-engine.js';
 import { buildTrajectoryLines } from '../kernel/trajectory.js';
 
 /**
- * 创新点④：Run 一键导出 Markdown 报告（时间线 + 结论）— 演示利器。
+ * 创新点④：Run 一键导出 Markdown 报告（时间线 + 结论）。
  * GET /api/runs/:id/export.md → text/markdown 附件下载。
  * GET /api/runs/:id/export.trajectory.jsonl → 训练数据口径轨迹（元信息 + 消息流，
  *   含模型配置与系统提示 — 精确重放同源数据）。

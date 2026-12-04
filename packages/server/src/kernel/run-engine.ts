@@ -865,10 +865,13 @@ export class RunEngine {
             };
           },
         } : {}),
-        // M1-10：工作区存在时启用审批流（ask/auto 的 approval 工具 + shell）
-        approveTool: workspace
-          ? (tool, inp, callId) => this.requestApproval(runId, tool, inp, callId, workspace)
-          : undefined,
+        // M1-10：审批流。工作区存在时：ask/auto 的 approval 工具 + shell；
+        // 没有工作区时只有"必须人工确认"的工具（alwaysConfirm，如 memory_review）走审批通道 —
+        // 其余审批工具维持安全默认拒绝（行为与此前"未接审批通道"一致）
+        approveTool: (tool, inp, callId) =>
+          (workspace || tool.alwaysConfirm)
+            ? this.requestApproval(runId, tool, inp, callId, workspace)
+            : Promise.resolve(false),
         summarize: async transcript => this.summarizeTranscript(transcript),
       });
 
@@ -1423,7 +1426,8 @@ export class RunEngine {
 
   // ─── M1-10：审批流（waiting_human → 人工决定 → 恢复）──────────────────
 
-  private pendingApprovals = new Map<string, { runId: string; tool: string; resolve: (v: boolean) => void }>();
+  /** alwaysAsk = "必须人工确认"的工具：不吃会话级放行规则，现场没人时即时落定 */
+  private pendingApprovals = new Map<string, { runId: string; tool: string; resolve: (v: boolean) => void; alwaysAsk: boolean }>();
   /** 审批选择记忆（会话级 always）：key = workspaceId:toolName，命中即自动放行 */
   private sessionApprovalRules = new Set<string>();
 
@@ -1461,17 +1465,18 @@ export class RunEngine {
   }
 
   /** 审批请求：emit tool.approval_required（带 diff 预览）→ 挂起等待 → 状态机 waiting_human。
-   *  会话级 always 规则命中时跳过人工（自动放行 + 留痕事件）。 */
+   *  会话级 always 规则命中时跳过人工（自动放行 + 留痕事件）。
+   *  workspace 为 null = 没绑定工作区：只有 alwaysConfirm 工具会走到这里（见主循环的 approveTool 装配）。 */
   private async requestApproval(
     runId: string,
     tool: Tool,
     input: any,
     callId: string | undefined,
-    workspace: Workspace
+    workspace: Workspace | null
   ): Promise<boolean> {
-    // 审批选择记忆：本服务会话内用户曾对同工作区同工具选过"总是允许" → 直接放行
-    const ruleKey = `${workspace.id}:${tool.name}`;
-    if (this.sessionApprovalRules.has(ruleKey)) {
+    // 审批选择记忆：本服务会话内用户曾对同工作区同工具选过"总是允许" → 直接放行。
+    // "必须人工确认"的工具不吃这条规则 — 它每一次都要人点头
+    if (workspace && !tool.alwaysConfirm && this.sessionApprovalRules.has(`${workspace.id}:${tool.name}`)) {
       this.emitRunEvent(runId, 'tool.approval_auto', {
         tool: tool.name,
         ...(callId ? { callId } : {}),
@@ -1481,9 +1486,10 @@ export class RunEngine {
       return true;
     }
 
-    if (this.unattendedRuns.has(runId)) {
-      // REG-26：无人值守时审批请求没有人会来回应 — 挂起就是永久悬挂（与反问同一个病根）。
-      // fail-closed：按"未获批准"即时落定并留痕；需要写权限的定时任务应使用 auto 档工作区
+    // 现场没有人：无人值守运行，或"必须人工确认"的工具遇上了评测 / 自动化会话
+    // （REG-26：挂起就是永久悬挂 — fail-closed，按"未获批准"即时落定并留痕；
+    // 需要写权限的定时任务应使用 auto 档工作区）
+    if (this.unattendedRuns.has(runId) || (tool.alwaysConfirm && this.isAutomationSession(this.deps.runStore.get(runId)?.session_id ?? undefined))) {
       const approvalId = nanoid(10);
       this.emitRunEvent(runId, 'tool.approval_resolved', {
         approvalId, approved: false, tool: tool.name, unattended: true,
@@ -1494,7 +1500,7 @@ export class RunEngine {
     }
 
     const approvalId = nanoid(10);
-    const diff = this.previewDiff(tool.name, input, workspace.dir);
+    const diff = workspace ? this.previewDiff(tool.name, input, workspace.dir) : null;
 
     // P1: 只在 run 非终态时置 waiting_human（防止取消后的审批把状态复活）
     const runNow = this.deps.runStore.get(runId);
@@ -1507,11 +1513,12 @@ export class RunEngine {
       ...(callId ? { callId } : {}),
       input,
       diff,
-      workspace: { id: workspace.id, name: workspace.name },
+      ...(workspace ? { workspace: { id: workspace.id, name: workspace.name } } : {}),
+      ...(tool.alwaysConfirm ? { alwaysConfirm: true } : {}),
     });
 
     const approved = await new Promise<boolean>(resolve => {
-      this.pendingApprovals.set(approvalId, { runId, tool: tool.name, resolve });
+      this.pendingApprovals.set(approvalId, { runId, tool: tool.name, resolve, alwaysAsk: Boolean(tool.alwaysConfirm) });
     });
 
     // 恢复（若已被取消等改写终态则保持终态）
@@ -1524,12 +1531,12 @@ export class RunEngine {
   }
 
   /** API 调用：解决一个待审批（approved=true 放行 / false 拒绝；
-   *  scope='session' 额外记住"本服务会话内同工作区同工具总是允许"） */
+   *  scope='session' 额外记住"本服务会话内同工作区同工具总是允许" — 对"必须人工确认"的工具不记） */
   resolveApproval(runId: string, approvalId: string, approved: boolean, scope?: 'once' | 'session'): boolean {
     const pending = this.pendingApprovals.get(approvalId);
     if (!pending || pending.runId !== runId) return false;
     this.pendingApprovals.delete(approvalId);
-    if (approved && scope === 'session') {
+    if (approved && scope === 'session' && !pending.alwaysAsk) {
       const run = this.deps.runStore.get(runId);
       if (run?.workspace_id) this.sessionApprovalRules.add(`${run.workspace_id}:${pending.tool}`);
     }

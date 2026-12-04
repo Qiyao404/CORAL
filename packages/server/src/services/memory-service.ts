@@ -56,6 +56,8 @@ export interface MemoryFileMeta {
   modifiedAt: string;
   /** 信任级别（读文件头标记得出；无标记 = reviewed） */
   trust: MemoryTrust;
+  /** 文件头部是否真有信任标记。无标记的旧文件按已审对待，但并不是人审过的 — 界面据此不冒充"已审" */
+  trustMarked?: boolean;
   /** 外部读到的内容带来源标记 */
   source?: 'external';
 }
@@ -132,7 +134,7 @@ export class MemoryService {
       try {
         const st = statSync(abs);
         const head = readHead(abs);
-        out.push({ name: f, size: st.size, modifiedAt: st.mtime.toISOString(), trust: trustOf(head), ...(sourceOf(head) ? { source: 'external' as const } : {}) });
+        out.push({ name: f, size: st.size, modifiedAt: st.mtime.toISOString(), trust: trustOf(head), trustMarked: TRUST_MARKER.test(head), ...(sourceOf(head) ? { source: 'external' as const } : {}) });
       } catch { /* 并发删除竞态，跳过 */ }
       if (out.length >= MAX_FILES) break;
     }

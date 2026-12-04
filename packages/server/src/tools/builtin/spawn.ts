@@ -1,7 +1,7 @@
 import { nanoid } from 'nanoid';
 import { AgentLoop, type LoopLLM } from '../../kernel/agent-loop.js';
 import type { EvidenceStore } from '../../kernel/evidence.js';
-import type { TeamService } from '../../kernel/team-service.js';
+import type { TeamMessage, TeamService } from '../../kernel/team-service.js';
 import type { Tool, ToolResult } from '../types.js';
 import { toolOk, toolError } from '../types.js';
 import { makeTeamSendTool, makeTeamTasksTool, makeTeamWaitTool } from './team.js';
@@ -417,7 +417,24 @@ export function makeTeamSpawnTool(deps: TeamSpawnDeps): Tool {
         ctx.signal.removeEventListener('abort', forwardAbort);
         deps.unregisterBackground?.(scope);
       };
+      /**
+       * 收尾漏窗口（2026-12-04）：循环在给出最终回答前会"最后看一眼邮箱"（REG-23），但那一眼之后
+       * 还有写存档等收尾动作（实测 5 秒到 1 分钟），这期间到达的消息此前既不送达也不留痕
+       * （历史数据：73 条消息里 3 条是这样没的）。循环一结束就把它们取出来：正常收工的附在
+       * 最终回答里带给主循环，失败 / 取消的只留事件。取邮箱与下面的落定在同一个同步段里完成 —
+       * 落定之后再来的消息由 send 直接拒绝，所以不存在"取完又来"的第三种下场。
+       */
+      const takeOverlooked = (): TeamMessage[] => {
+        try { return deps.team.drain(subId) ?? []; } catch { return []; }
+      };
+      const noteOverlooked = (leftover: TeamMessage[]) => {
+        for (const m of leftover) {
+          ctx.emit({ type: 'team.message_undelivered', payload: { name, agentId: subId, from: m.from, chars: m.content.length, reason: 'teammate_finished' } });
+        }
+      };
       void loop.run().then(result => {
+        const leftover = takeOverlooked();
+        noteOverlooked(leftover);
         // 消耗上报先行（三条落定分支都要计入 run 总账）
         deps.onTeammateSettled?.({ tokensIn: result.tokensIn, tokensOut: result.tokensOut });
         if (result.status === 'cancelled' || scope.signal.aborted) {
@@ -432,7 +449,7 @@ export function makeTeamSpawnTool(deps: TeamSpawnDeps): Tool {
         }
         deps.team.settleTeammate(name, 'completed', {
           status: result.status,
-          finalContent: result.finalContent,
+          finalContent: appendOverlooked(result.finalContent ?? '', leftover),
           steps: result.steps,
           tokensIn: result.tokensIn,
           tokensOut: result.tokensOut,
@@ -442,6 +459,8 @@ export function makeTeamSpawnTool(deps: TeamSpawnDeps): Tool {
           payload: { name, agentId: subId, status: result.status, steps: result.steps, tokensIn: result.tokensIn, tokensOut: result.tokensOut },
         });
       }).catch(err => {
+        const leftover = takeOverlooked();
+        noteOverlooked(leftover);
         deps.team.settleTeammate(name, 'failed', { status: 'crashed', finalContent: String(err?.message ?? err) });
         ctx.emit({ type: 'team.teammate_failed', payload: { name, agentId: subId, status: 'crashed', error: String(err?.message ?? err) } });
       }).finally(settle);
@@ -452,4 +471,14 @@ export function makeTeamSpawnTool(deps: TeamSpawnDeps): Tool {
       );
     },
   };
+}
+
+/**
+ * 队友收工时还没读到的消息：如实附在它的最终回答末尾（与主循环收尾的 REG-23 同一做法）—
+ * 主循环经 team_wait 就能看到，不必去事件流里翻。单条截断到 500 字符，与主循环一致。
+ */
+function appendOverlooked(finalContent: string, leftover: TeamMessage[]): string {
+  if (leftover.length === 0) return finalContent;
+  const list = leftover.map(m => `- [来自 ${m.from}] ${m.content.slice(0, 500)}`).join('\n');
+  return `${finalContent}\n\n---\n[未处理的消息 — 以下内容在队友收工时才到达，已来不及处理；请主代理据此决定下一步]\n${list}`;
 }

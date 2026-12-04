@@ -118,6 +118,7 @@ export const zh: Record<string, string> = {
 
   // 直播视图
   'chat.approvalNeeded': '需要你的批准：{tool}',
+  'chat.approvalHumanOnly': '这项操作等同于你亲自确认：每次都需要你批准，不会自动放行。只在你确实核对过时批准。',
   'chat.reject': '拒绝',
   'chat.approveExecution': '批准执行',
   'chat.budgetExceeded': '⚠ 预算达到上限，以上为部分成果总结',

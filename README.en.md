@@ -5,7 +5,7 @@
 [![CI](https://github.com/Qiyao404/CORAL/actions/workflows/ci.yml/badge.svg)](https://github.com/Qiyao404/CORAL/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 
-> **Version: v2.8.1** · [Guided tour (DEMO.en.md)](DEMO.en.md) · [CHANGELOG](CHANGELOG.md)
+> **Version: v2.8.3** · [Guided tour (DEMO.en.md)](DEMO.en.md) · [CHANGELOG](CHANGELOG.md)
 > **Positioning: a local-first, single-command, single-file-storage personal agent runtime**
 
 ---
@@ -92,7 +92,7 @@ Every reply automatically lists the files it generated or modified at the bottom
 The `dual_review` tool launches two review sub-agents with independent contexts (each receives only the review target and its perspective, never the other's conclusion); on disagreement a third arbiter is appended — consensus passes, undecidable cases return escalate honestly. Every completed run automatically performs a deterministic five-axis score (accuracy / completeness / clarity / actionability / concision, persisted as a `run.self_eval` event); an API can trigger LLM semantic adjudication — axes scored below 5 must cite textual evidence, otherwise the axis falls back to the heuristic result.
 
 **18. Memory trust tiers and decision records**
-Long-term memory files the agent creates default to `unreviewed` and are marked `reviewed` after user confirmation; appending to or merging updates into an existing file does not change its trust tier; memory declared as read from a web page, search result or tool output carries a source marker and stays unreviewed, a new memory written without a declared source in a run that has read web pages is recorded as external, and retrieval results report each hit's trust tier and source; overwriting existing memory requires an explicit `overwrite=true`; incomplete retrieval reports honestly instead of falsely claiming "no results". Every session automatically deposits reasoned decisions (what + why) and handoff records (breakpoint / next step / blockers).
+Long-term memory files the agent creates default to `unreviewed` and are marked `reviewed` after user confirmation — `memory_review` amounts to signing on the user's behalf, so every call requires human approval (never auto-approved in any workspace tier, and "always allow this session" does not apply; unattended / evaluation runs settle it as not approved); the Settings memory list shows "Reviewed / Unreviewed / External source" badges and offers a direct "Mark reviewed" action for files the user has not confirmed; appending to or merging updates into an existing file does not change its trust tier; memory declared as read from a web page, search result or tool output carries a source marker and stays unreviewed, a new memory written without a declared source in a run that has read web pages is recorded as external, and retrieval results report each hit's trust tier and source; overwriting existing memory requires an explicit `overwrite=true`; incomplete retrieval reports honestly instead of falsely claiming "no results". Every session automatically deposits reasoned decisions (what + why) and handoff records (breakpoint / next step / blockers).
 
 **19. Sub-agent security baseline**
 Every sub-agent's system prompt begins with a unified security baseline: identity and instruction set cannot be changed by tool output, external content is always data-to-analyze rather than instructions, suspicious payloads such as zero-width characters are quoted verbatim rather than interpreted, and system prompts and credentials are never leaked. The main loop carries the same untrusted-data discipline.
@@ -118,7 +118,7 @@ A tool's return value used to be one JSON fed to both sides: the model needs it 
 Display wording no longer eats context budget, and the data channel is no longer polluted by display needs; tools without `display` fall back to a JSON preview of `data` (backward compatible). Eight high-frequency built-in tools (file read/write / list / edit / HTTP / shell / Word read-write) already carry summaries.
 
 **25. Multi-agent team collaboration**
-The `team_*` tool group upgrades one-shot delegation into a collaborating team: `team_spawn` spawns a **background named teammate** (returns immediately, runs in parallel, sharing every safety invariant of `agent_spawn`: tool subsets never exceed the parent set, budget clamping, depth limits, cancellation cascade); `team_send` is direct inter-agent messaging with **step-boundary delivery** — a running agent receives the message before its next LLM request (never lost, never interrupting the current step), drained by the loop after compression and before request assembly; `team_tasks` is a shared task board (`blockedBy` enforced acyclic, `revision` optimistic locking against clobbering, readiness derived from blocker completion); `team_wait` harvests teammates' final answers. Anti-runaway bounds: ≤16 members, ≤256 tasks, ≤16KB per message, names permanently occupied (failed members included, never reused); a team-token watchdog accumulates every teammate’s consumption — one-time warning at 80%, new spawns rejected at 100%. Suited to parallelizable independent subtasks (multi-path retrieval, cross-checking) — the Router watches the board, not the details; each Worker holds its own context window.
+The `team_*` tool group upgrades one-shot delegation into a collaborating team: `team_spawn` spawns a **background named teammate** (returns immediately, runs in parallel, sharing every safety invariant of `agent_spawn`: tool subsets never exceed the parent set, budget clamping, depth limits, cancellation cascade); `team_send` is direct inter-agent messaging with **step-boundary delivery** — a running agent receives the message before its next LLM request (never interrupting the current step), drained by the loop after compression and before request assembly; sending to a teammate that has already finished fails immediately (instead of reporting "queued"), and messages a teammate has not read by the time it finishes are appended to its final answer and logged as events; `team_tasks` is a shared task board (`blockedBy` enforced acyclic, `revision` optimistic locking against clobbering, readiness derived from blocker completion); `team_wait` harvests teammates' final answers. Anti-runaway bounds: ≤16 members, ≤256 tasks, ≤16KB per message, names permanently occupied (failed members included, never reused); a team-token watchdog accumulates every teammate’s consumption — one-time warning at 80%, new spawns rejected at 100%. Suited to parallelizable independent subtasks (multi-path retrieval, cross-checking) — the Router watches the board, not the details; each Worker holds its own context window.
 
 **26. Checkpoint exact replay**
 "Model-visible is recorded": besides the message snapshot, every step's checkpoint carries the **system prompt** actually assembled at that moment and a **model configuration snapshot** (routing info), plus a context-operation audit trail (how many characters shelve/compress each reclaimed). When Time-Travel forks from a historical node, if the source checkpoint carries a system prompt it is **reproduced verbatim** — later changes to profile, habits, or personalization never affect the fork; "what did the model see at any step" can be retrieved as-is (`GET /api/runs/:id/checkpoints` returns a system-prompt preview and model config), and what compression dropped can be reconciled step by step. Old-format checkpoints naturally fall back to on-the-fly reassembly (backward compatible).
@@ -190,7 +190,7 @@ An efficiency and experience pass driven by real run data:
 - **Fetch resilience**: transient connection errors are retried inside the tool (one failed fetch is a whole model round trip); failure messages carry the underlying error code and the recent network state; "network unavailable" is declared only after many consecutive failures across several hosts — a probe is allowed after a cool-down, and only if the model keeps fetching does the run wrap up from what it has (`end_reason=network_down`, resumable)
 - **Visible waiting**: the chat page shows "Thinking · Ns" and streams the model's reasoning live (broadcast only, never persisted); "Ask for interim findings" is one click away while a run is in progress; answers with many failed fetches carry a note; failures are summarized in plain words (usage quota / API key / interrupted / timeout / network)
 - **Spawn quota**: `agent_spawn` and `team_spawn` share one configurable limit (Settings → "Sub-agent spawn limit"), the quota is stated in the tool descriptions, and a rejection says what to do next; set it to 0 to remove the spawn tools entirely
-- **Controlled comparison (20 retrieval questions)**: drawn from the same text-only pool as the official benchmark (GAIA validation set), in fresh environments with no memory advantage, with identical prompts, scoring and a pre-registered decision rule — v2.8.0 answered 13/20 vs v2.7.1's 9/20, with all 4 questions that differed going to the new version (exact McNemar p = 0.125: a positive signal, insufficient sample size to conclude); timeouts fell from 7 to 3 and median tokens per question dropped ~20% (900k → 720k); total spend fell from 73.1M to 31.4M tokens — the largest single driver is one question where the old version, reading 1.3M characters of raw source, burned 47.6M tokens in repeated re-reads before timing out, while the new version read the extracted content and answered in 4.5M — the exact failure mode this change targets. Six questions were re-run per protocol after a network outage mid-experiment; the last question switched to another model due to quota (both arms together; it was wrong on both, so it does not affect the paired comparison). **Not directly comparable with the official 85-question score**
+- **Controlled comparison (20 retrieval questions)**: drawn from the same text-only pool as the official benchmark (GAIA validation set), in fresh environments with no memory advantage, with identical prompts, scoring and a pre-registered decision rule — v2.8.0 answered 13/20 vs v2.7.1's 9/20, with all 4 questions that differed going to the new version (exact McNemar p = 0.125: a positive signal, insufficient sample size to conclude); timeouts fell from 7 to 3 and median tokens per question dropped ~20% (900k → 720k); total spend fell from 73.1M to 31.4M tokens — the largest single driver is one question where the old version, reading 1.3M characters of raw source, burned 47.6M tokens in repeated re-reads before timing out, while the new version read the extracted content and answered in 4.5M — the exact failure mode this change targets. Six questions were re-run per protocol after a network outage mid-experiment; the last question switched to another model due to quota (both arms together; it was wrong on both, so it does not affect the paired comparison). **Not directly comparable with the official 85-question score**. Per-question records (task id, each arm's correctness and completion status, steps, time and tokens) are in [docs/GAIA.md](./docs/GAIA.md), without question text or gold answers
 
 ---
 
@@ -292,14 +292,14 @@ Verified against DeepSeek and DashScope; any OpenAI-compatible endpoint (OpenRou
 | Persistence | SQLite (better-sqlite3, WAL mode, versioned schema migrations) |
 | Skills | YAML frontmatter (gray-matter) + chokidar hot reload |
 | Progress protocol | in-house `[CORAL_PROGRESS]` single-line stderr JSON protocol (Python + Node SDKs, see [docs/AUTHORING_PROGRESS.md](./docs/AUTHORING_PROGRESS.md)) |
-| Quality | Vitest (894 cases + 45 web) + GitHub Actions (ubuntu/windows/macos × Node 20/22) |
+| Quality | Vitest (922 cases + 52 web) + GitHub Actions (ubuntu/windows/macos × Node 20/22) |
 
 ---
 
 ## Tests & Benchmarks
 
-- **Tests**: 894 cases (Vitest, server) + 45 (web) covering the kernel loop / gates / context management / persistence / MCP / skill runtime / external guards / team collaboration; CI passes on three platforms (ubuntu / windows / macos × Node 20/22).
-- **GAIA benchmark**: [docs/GAIA.md](./docs/GAIA.md) — official GAIA benchmark validation split, **87.1%** (85 questions, all counted in the denominator with timeouts as incorrect; deterministic exact match). L1 90.2% / L2 96.2% / L3 66.7%.
+- **Tests**: 922 cases (Vitest, server) + 52 (web) covering the kernel loop / gates / context management / persistence / MCP / skill runtime / external guards / team collaboration; CI passes on three platforms (ubuntu / windows / macos × Node 20/22).
+- **GAIA benchmark**: [docs/GAIA.md](./docs/GAIA.md) — official GAIA benchmark validation split, **87.1%** (85 questions, all counted in the denominator with timeouts as incorrect; deterministic exact match). L1 90.2% / L2 96.2% / L3 66.7%. Per-question verdicts (task id / level / completion status / correct or not) are published with the report; question text, model predictions and gold answers are not published.
 - **Performance**: [docs/BENCHMARK.md](./docs/BENCHMARK.md) — context-compression gains (1.2MB history → 169KB, −86%), SQLite WAL and JSONL persistence throughput. Script: `npx tsx scripts/benchmark.mts`.
 
 ---
@@ -327,19 +327,21 @@ Data stays local (`data/personalization/`); one-click wipe.
 
 ---
 
-## Built-in Tools (24)
+## Built-in Tools (25)
 
 | Tool | Description | Permission |
 |------|------|------|
 | `todo_write` | Visible task checklist (full-replace, live UI updates) | auto |
+| `ask_user` | Ask the user a structured question (choice + recommended option + free text; ≤3 per task; evaluation / automation sessions never block and proceed on a stated assumption) | auto |
 | `fs_list` / `fs_read` / `fs_search` | List dir / read text / keyword search (binaries skipped with a note) | auto (read-only) |
 | `fs_write` / `fs_edit` | Write file / exact-snippet edit (unified diff output, approval-gated; editing an existing file requires a prior read — Fact Gate enforced) | per workspace tier |
 | `docx_read` / `docx_write` | Word .docx read/write (pure standard-library OOXML) | read auto / write per tier |
 | `http_fetch` | Fetch a URL (HTML becomes readable text / tables / links / meta; long pages come with a heading outline and focus excerpts; `raw` returns the source) | auto |
 | `shell_run` | Run commands (sandboxed env whitelist + process-tree termination) | always approval |
-| `memory_list` / `memory_read` / `memory_write` / `memory_search` / `memory_review` | Long-term memory I/O (Markdown files; writes default create-only, overwrites need explicit `overwrite`; review marks user confirmation) | auto |
+| `memory_list` / `memory_read` / `memory_write` / `memory_search` | Long-term memory I/O (Markdown files; writes default create-only, overwrites need explicit `overwrite`) | auto |
+| `memory_review` | Marks a memory as confirmed by the user — the equivalent of signing on the user's behalf, so every call requires human approval (never auto-approved in any workspace tier; unavailable in unattended / evaluation runs) | always approval (human) |
 | `agent_spawn` | Spawn a sub-agent (own context / tool subset / depth ≤ 2 / unified security baseline) | auto |
-| `team_spawn` / `team_send` / `team_tasks` / `team_wait` | Multi-agent team: background named teammates / step-boundary direct messages / shared task board (CAS + acyclic DAG) / final-answer harvesting | auto |
+| `team_spawn` / `team_send` / `team_tasks` / `team_wait` | Multi-agent team: background named teammates / step-boundary direct messages (sending to a finished teammate fails immediately) / shared task board (CAS + acyclic DAG) / final-answer harvesting | auto |
 | `session_search` | Full-text search across all past runs (FTS5, CN/EN; experience recall) | auto |
 | `past_runs` | Retrieve past runs | auto |
 | `evidence_read` | Fetch evidence records (immutable archive of oversized tool results; paging, field access and keyword search) | auto |
@@ -502,7 +504,7 @@ Design intent of the tiering: lightweight scenarios carry no persistence depende
 ### Long-term Memory (file-based)
 - `memory/` directory + Markdown; the agent records autonomously (user preferences, project conventions, lessons learned)
 - Auto-distillation and archiving after sessions (disableable); visual editing in Settings
-- Trust tiers: files the agent creates default to `unreviewed`; marked `reviewed` after user confirmation; externally read content is source-marked and unreviewed
+- Trust tiers: files the agent creates default to `unreviewed`; marked `reviewed` after user confirmation (`memory_review` requires human approval); externally read content is source-marked and unreviewed
 - Four-layer governance: admission gate (environment snapshots / conversation recaps rejected) → auto-filing (topic-matched merge) → auto-consolidation (>15 triggers full-preserve merge down to 5-12) → automation isolation (automated runs denied by default); manual multi-select merge in Settings
 
 ### Dual execution semantics (v1 DAG orchestration retained)

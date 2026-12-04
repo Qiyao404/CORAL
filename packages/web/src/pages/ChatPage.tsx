@@ -1546,6 +1546,8 @@ function RunLiveView({
           <h3 className="text-sm font-semibold text-status-warn mb-2 flex items-center gap-1.5">
             <ShieldAlert className="w-4 h-4" /> {t('chat.approvalNeeded', { tool: a.tool })}
           </h3>
+          {/* 必须人工确认的审批（如把记忆标成"你已确认"）：写明它每次都要本人批准，不会自动放行 */}
+          {a.alwaysConfirm && <p className="text-[11px] text-fg-muted mb-2">{t('chat.approvalHumanOnly')}</p>}
           {a.diff ? (
             <pre className="bg-bg-panel/60 rounded-lg p-3 text-[11px] font-mono overflow-auto max-h-64 whitespace-pre-wrap break-all border border-glass-border">
               {a.diff.split('\n').map((line, i) => (

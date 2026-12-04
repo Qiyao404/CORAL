@@ -108,7 +108,8 @@ export default function SettingsPage() {
   const [wsForm, setWsForm] = useState({ name: '', dir: '', permission: 'ask' });
   const [wsMessage, setWsMessage] = useState('');
   // 创新③：长期记忆
-  const [memoryFiles, setMemoryFiles] = useState<Array<{ name: string; size: number; modifiedAt: string }>>([]);
+  // trustMarked：文件头部是否真有信任标记。没有标记的旧文件按已审对待，但并不是人审过的 — 界面不冒充"已审"
+  const [memoryFiles, setMemoryFiles] = useState<Array<{ name: string; size: number; modifiedAt: string; trust?: 'unreviewed' | 'reviewed'; trustMarked?: boolean; source?: 'external' }>>([]);
   // 使用统计（命中/疑似误导/陈旧 — 只标记不处置，处置权留给人）
   const [memoryUsage, setMemoryUsage] = useState<Record<string, { useCount: number; misleads: number; idleDays: number | null; flagged: boolean; stale: boolean }>>({});
   const [memoryName, setMemoryName] = useState('');
@@ -265,6 +266,15 @@ export default function SettingsPage() {
     if (!confirm(t('settings.memory.deleteConfirm', { name }))) return;
     try { await api.deleteMemory(name); if (memoryName === name) { setMemoryName(''); setMemoryContent(''); } await reloadMemoryFiles(); }
     catch (err: any) { alert(err.message); }
+  };
+  // 人工盖章：把一条记忆标为"用户已确认"（模型侧的 memory_review 必须经人工审批；这是人不经过模型的直接入口）
+  const reviewMemoryFile = async (name: string) => {
+    if (!confirm(t('settings.memory.reviewConfirm', { name }))) return;
+    try {
+      await api.reviewMemory(name);
+      await reloadMemoryFiles();
+      setMergeMsg(t('settings.memory.reviewDone', { name }));
+    } catch (err: any) { setMergeMsg('✗ ' + err.message); }
   };
 
   useEffect(() => {
@@ -864,6 +874,17 @@ export default function SettingsPage() {
             {memoryFiles.length === 0 && <p className="text-xs text-fg-muted">{t('settings.memory.empty')}</p>}
             {memoryFiles.map(f => {
               const u = memoryUsage[f.name];
+              // 信任徽标如实显示：带"未审"标记的显示未审、带"已审"标记的显示已审；
+              // 没有标记的旧文件不显示"已审"（它只是默认可信，并没有人审过）
+              const certified = f.trustMarked === true && f.trust === 'reviewed';
+              const trustBadge = f.trustMarked
+                ? (f.trust === 'unreviewed'
+                    ? <span className="text-[10px] px-1.5 py-px rounded bg-amber-500/10 text-amber-400">{t('settings.memory.unreviewed')}</span>
+                    : <span className="text-[10px] px-1.5 py-px rounded bg-status-success/10 text-status-success">{t('settings.memory.reviewed')}</span>)
+                : null;
+              const sourceBadge = f.source === 'external'
+                ? <span className="text-[10px] px-1.5 py-px rounded bg-brand-soft text-brand">{t('settings.memory.externalSource')}</span>
+                : null;
               return (
               <div key={f.name} className={`p-2 rounded-lg cursor-pointer text-xs ${memoryName === f.name ? 'bg-brand-soft text-brand' : 'hover:bg-bg-elev/40 text-fg-secondary'}`} onClick={() => openMemoryFile(f.name)}>
                 <div className="flex items-center gap-1">
@@ -885,12 +906,26 @@ export default function SettingsPage() {
                   <span className="truncate flex-1">{f.name}</span>
                   <button className="text-fg-disabled hover:text-status-danger" onClick={e => { e.stopPropagation(); deleteMemoryFile(f.name); }}>×</button>
                 </div>
-                {/* 使用统计徽标：命中 N 次 / 疑似误导 / 久未使用（只标记 — 处置权在人） */}
-                {(u?.useCount > 0 || u?.flagged || u?.stale) && (
+                {/* 第二行：信任与来源徽标、"标为已审"入口、使用统计徽标（命中 N 次 / 疑似误导 / 久未使用 — 只标记，处置权在人）。
+                    "标为已审"放在这一行而不是文件名那一行：这一栏本来就窄，不能再挤占文件名 */}
+                {(u?.useCount > 0 || u?.flagged || u?.stale || trustBadge || sourceBadge || !certified) && (
                   <div className="flex items-center gap-1 mt-1 ml-5 flex-wrap">
-                    {u.useCount > 0 && <span className="text-[10px] px-1.5 py-px rounded bg-bg-elev/60 text-fg-muted">{t('settings.memory.usedTimes', { n: u.useCount })}</span>}
-                    {u.flagged && <span className="text-[10px] px-1.5 py-px rounded bg-red-500/10 text-red-400">{t('settings.memory.flagged')}</span>}
-                    {u.stale && <span className="text-[10px] px-1.5 py-px rounded bg-amber-500/10 text-amber-400">{t('settings.memory.stale', { d: u.idleDays ?? 0 })}</span>}
+                    {trustBadge}
+                    {sourceBadge}
+                    {/* 这一行会因为有徽标 / 按钮而渲染（此时可能没有使用记录），所以读取都带 ?. */}
+                    {u?.useCount > 0 && <span className="text-[10px] px-1.5 py-px rounded bg-bg-elev/60 text-fg-muted">{t('settings.memory.usedTimes', { n: u.useCount })}</span>}
+                    {u?.flagged && <span className="text-[10px] px-1.5 py-px rounded bg-red-500/10 text-red-400">{t('settings.memory.flagged')}</span>}
+                    {u?.stale && <span className="text-[10px] px-1.5 py-px rounded bg-amber-500/10 text-amber-400">{t('settings.memory.stale', { d: u.idleDays ?? 0 })}</span>}
+                    {/* 还没有被用户确认过的文件，给一条正式的盖章入口（已审的不再显示） */}
+                    {!certified && (
+                      <button
+                        className="text-[10px] px-1.5 py-px rounded bg-brand-soft text-brand"
+                        title={t('settings.memory.reviewButtonTitle')}
+                        onClick={e => { e.stopPropagation(); reviewMemoryFile(f.name); }}
+                      >
+                        {t('settings.memory.reviewButton')}
+                      </button>
+                    )}
                   </div>
                 )}
               </div>
@@ -900,19 +935,22 @@ export default function SettingsPage() {
                 撤销最近一次合并（手动合并与自动整理都算）——合并后文件数可能降到 1，所以这一区不以"≥2 个文件"为显示条件 */}
             {memoryFiles.length >= 1 && (
               <div className="pt-2 mt-1 border-t border-glass-border space-y-1.5">
-                <div className="flex gap-1.5 items-center">
+                {/* 这一行栏宽有限：输入框有最小宽度，按钮不参与压缩、文字不折行，放不下就整体换行
+                    （此前两个按钮被挤成一个字一行） */}
+                <div className="flex flex-wrap gap-1.5 items-center">
                   {memoryFiles.length >= 2 && (
                     <input
                       value={mergeTarget}
                       onChange={e => setMergeTarget(e.target.value)}
                       placeholder={t('settings.memory.mergeTargetPlaceholder', { n: mergeSel.size })}
-                      className="flex-1 bg-bg-panel/50 border border-glass-border rounded-lg px-2 py-1 text-[11px] font-mono text-fg-primary"
+                      className="flex-1 min-w-[150px] bg-bg-panel/50 border border-glass-border rounded-lg px-2 py-1 text-[11px] font-mono text-fg-primary"
                     />
                   )}
                   {memoryFiles.length >= 2 && (
                     <Button
                       size="sm"
                       variant="secondary"
+                      className="shrink-0 whitespace-nowrap"
                       disabled={mergeSel.size < 2 || merging || undoing}
                       loading={merging}
                       onClick={doMergeMemory}
@@ -923,6 +961,7 @@ export default function SettingsPage() {
                   <Button
                     size="sm"
                     variant="secondary"
+                    className="shrink-0 whitespace-nowrap"
                     disabled={merging}
                     loading={undoing}
                     onClick={doUndoMerge}

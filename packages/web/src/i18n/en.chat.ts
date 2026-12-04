@@ -118,6 +118,7 @@ export const en: Record<string, string> = {
 
   // Live view
   'chat.approvalNeeded': 'Approval needed: {tool}',
+  'chat.approvalHumanOnly': 'This action counts as your own confirmation: it needs your approval every time and is never auto-approved. Approve only if you have actually checked it.',
   'chat.reject': 'Reject',
   'chat.approveExecution': 'Approve execution',
   'chat.budgetExceeded': '⚠ Budget limit reached; the above is a partial summary',

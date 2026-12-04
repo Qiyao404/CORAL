@@ -13,7 +13,7 @@ input_schema:
   properties:
     purpose:
       type: string
-      description: "邮件目的（如：跟进项目进度、感谢交流机会、邀约会议）"
+      description: "邮件目的（如：跟进项目进度、感谢对方的支持、邀约会议）"
     recipient_role:
       type: string
       description: "收件人身份（如：直属领导、客户、同事、教授）"

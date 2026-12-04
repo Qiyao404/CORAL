@@ -115,8 +115,11 @@ export function createDefaultToolRegistry(options: DefaultRegistryOptions): Tool
   return registry;
 }
 
-/** 效果契约封缄：声明档位松于效果推导下限时，按推导下限收紧 */
+/** 效果契约封缄：声明档位松于效果推导下限时，按推导下限收紧；"必须人工确认"的工具一律按审批落档 */
 function sealPermission(tool: Tool): Tool {
+  if (tool.alwaysConfirm && tool.permission !== 'approval') {
+    return { ...tool, permission: 'approval' };
+  }
   const derived = derivePermission(tool.effects);
   if (derived === 'approval' && tool.permission === 'auto') {
     return { ...tool, permission: 'approval' };

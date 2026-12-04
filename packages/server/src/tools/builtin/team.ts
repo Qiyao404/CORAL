@@ -19,7 +19,9 @@ export function makeTeamSendTool(team: TeamService, selfName: string): Tool {
     name: 'team_send',
     description:
       `Send a direct message to a teammate or to the lead agent ("main"). ` +
-      `Delivery happens at the target's next step boundary (queued, never lost, never interrupts a running step). ` +
+      `A running target receives it at its next step boundary (queued; never interrupts a running step). ` +
+      `Sending to a teammate that has already finished fails with TEAM_RECIPIENT_FINISHED — ` +
+      `use team_wait for its result, or team_spawn to re-dispatch. ` +
       `Use it to hand off findings, ask for a computation, or report a blocker.`,
     inputSchema: {
       type: 'object',
@@ -35,7 +37,8 @@ export function makeTeamSendTool(team: TeamService, selfName: string): Tool {
 
     async invoke(input: any, ctx: ToolContext): Promise<ToolResult> {
       const r = team.send(selfName, String(input?.to ?? ''), String(input?.content ?? ''));
-      if (!r.ok) return toolError('TEAM_SEND_FAILED', r.error, false);
+      // 收件人已收工 → 带专用错误码：模型据此改走 team_wait / team_spawn，而不是以为已经送达
+      if (!r.ok) return toolError(r.code ?? 'TEAM_SEND_FAILED', r.error, false);
       return toolOk(
         { queued: true, to: String(input?.to).trim().toLowerCase(), note: '消息已入队 — 目标代理在下一个步边界收到' },
         `→ ${String(input?.to).trim().toLowerCase()}：消息已入队（步边界投递）`

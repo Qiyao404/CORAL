@@ -5,8 +5,9 @@
  *  · 任务板（task board）：带 revision 乐观锁的共享任务 DAG（blockedBy 无环校验），
  *    writeScopes 概念以"重叠警告"呈现（提示性，不锁）
  *  · 邮箱（mailbox）：代理间直接消息；投递语义 = 步边界（Step-boundary Steer）—
- *    运行中的代理在下一轮请求前收到（不丢、不打断当前步骤），由 AgentLoop 的
- *    pollInbox 钩子在压缩之后、请求组装之前排空
+ *    运行中的代理在下一轮请求前收到（不打断当前步骤），由 AgentLoop 的 pollInbox 钩子在
+ *    压缩之后、请求组装之前排空。两个边界如实处理，不静默丢：发给已收工的队友直接报错；
+ *    队友收工时还没读到的消息，由 spawn.ts 取出来附在它的最终回答里带给主循环并留事件
  *  · 运行注册表（roster）：teammate 名字永久占用（含失败的，不复用），
  *    后台执行句柄与终态结果可查询（wait 用）
  *
@@ -146,7 +147,7 @@ export class TeamService {
   // ─── 邮箱（步边界投递） ─────────────────────────────────────
 
   /** 发送：目标为 teammate 名或 'main'（主循环）。存入目标 agentId 的收件箱。 */
-  send(from: string, to: string, content: string): { ok: true; queued: true } | { ok: false; error: string } {
+  send(from: string, to: string, content: string): { ok: true; queued: true } | { ok: false; error: string; code?: 'TEAM_RECIPIENT_FINISHED' } {
     const text = String(content ?? '').trim();
     if (!text) return { ok: false, error: 'content 不能为空' };
     if (text.length > TEAM_LIMITS.maxMessageChars) {
@@ -161,6 +162,16 @@ export class TeamService {
       if (!t) {
         const known = ['main', ...this.teammates.keys()].join(', ');
         return { ok: false, error: `目标 "${to}" 不存在（当前成员: ${known}）` };
+      }
+      // 已收工的队友不会再读邮箱。此前照常入队并回"已入队"——发送方以为送达了，
+      // 消息却永远没人取（历史数据：73 条消息里 8 条是这样没的）
+      if (t.status !== 'running') {
+        const detail = t.result?.status && t.result.status !== t.status ? `：${t.result.status}` : '';
+        return {
+          ok: false,
+          code: 'TEAM_RECIPIENT_FINISHED',
+          error: `目标 "${targetName}" 已收工（${t.status}${detail}），不会再读取消息 — 要它的结论用 team_wait，需要它继续做用 team_spawn 重新派出`,
+        };
       }
       agentId = t.agentId;
     }

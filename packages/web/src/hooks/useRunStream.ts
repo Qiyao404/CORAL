@@ -186,7 +186,8 @@ export function deriveRunView(events: RunEventItem[]) {
     resultPreview?: string;
     error?: string;
   }> = [];
-  const pendingApprovals: Array<{ approvalId: string; tool: string; diff: string | null; input: any }> = [];
+  /** alwaysConfirm = 必须人工确认的审批（每次都要用户本人批准，不吃"总是允许"） */
+  const pendingApprovals: Array<{ approvalId: string; tool: string; diff: string | null; input: any; alwaysConfirm?: boolean }> = [];
   let finalContent: string | null = null;
   let runStatus: string | null = null;
   let endReason: string | null = null;
@@ -230,7 +231,7 @@ export function deriveRunView(events: RunEventItem[]) {
         break;
       }
       case 'tool.approval_required':
-        pendingApprovals.push({ approvalId: p.approvalId, tool: p.tool, diff: p.diff ?? null, input: p.input });
+        pendingApprovals.push({ approvalId: p.approvalId, tool: p.tool, diff: p.diff ?? null, input: p.input, ...(p.alwaysConfirm ? { alwaysConfirm: true } : {}) });
         break;
       case 'tool.approval_resolved': {
         const idx = pendingApprovals.findIndex(a => a.approvalId === p.approvalId);

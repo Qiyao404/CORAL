@@ -5,10 +5,13 @@
  *   npx tsx scripts/gaia-eval.mts --n 30            # 按层级比例抽样（text-only 优先）
  *   npx tsx scripts/gaia-eval.mts --all             # 全部 127 道 text-only 题
  *   npx tsx scripts/gaia-eval.mts --ids <task_id>   # 指定题
- *   npx tsx scripts/gaia-eval.mts --report-only <结果文件> [--with-details] [--run-config "<说明>"]
+ *   npx tsx scripts/gaia-eval.mts --report-only <结果文件> [--with-verdicts] [--comparison <对比逐题记录.json>] [--run-config "<说明>"]
  *                                                  # 只从结果文件重新生成 docs/GAIA.md，不跑评测、不联网
+ *                                                  # 公开报告只收录题号 / 层级 / 完成状态 / 是否答对（--with-verdicts）；
+ *                                                  # 题面、模型预测、标准答案不进公开文档（--with-details 会被拒绝）
  * 报告口径：accuracy 以全部抽样题为分母（未正常完成计为未答对），与 README 一致；
- * 跑评测只写 data/gaia-report-latest.md，docs/GAIA.md 只经 --report-only 从选定的结果快照生成。
+ * 跑评测只写 data/gaia-report-latest.md（可带 --with-details 的含答案逐题表，本地私有），
+ * docs/GAIA.md 只经 --report-only 从选定的结果快照生成。
  *
  * 数据：官方 validation 165 题（L1 53 / L2 86 / L3 26）；首跑聚焦 text-only 127 题
  * （CORAL 无音频/图像通道，38 道附件题中 mp3/jpg/png 必定无法处理；csv/txt/docx/pdf
@@ -22,7 +25,10 @@ import { join, resolve, dirname } from 'path';
 import { fileURLToPath } from 'url';
 import { tmpdir } from 'os';
 import { spawnSync } from 'child_process';
-import { summarizeGaia, formatGaiaReport, type GaiaRow } from './gaia-report.mts';
+import {
+  summarizeGaia, formatGaiaReport, toVerdicts, parsePublicReportArgs, leaksPrivateContent,
+  type GaiaComparison, type GaiaRow,
+} from './gaia-report.mts';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(HERE, '..');
@@ -47,9 +53,18 @@ const CORAL_VERSION: string = JSON.parse(readFileSync(join(REPO_ROOT, 'package.j
 // ── 只出报告：不跑评测、不联网、不读题目文件 ──────────────────────────────
 const REPORT_ONLY = argOf('--report-only');
 if (REPORT_ONLY) {
+  // 公开文档的边界先于一切：带答案的逐题内容不许进 docs/GAIA.md
+  const publicArgs = parsePublicReportArgs(args);
+  if (!publicArgs.ok) {
+    console.error(publicArgs.error);
+    process.exit(2);
+  }
   const file = resolve(REPO_ROOT, REPORT_ONLY);
   const parsed = JSON.parse(readFileSync(file, 'utf-8'));
   const rows: GaiaRow[] = Object.values(parsed);
+  const comparison = publicArgs.comparisonFile
+    ? (JSON.parse(readFileSync(resolve(REPO_ROOT, publicArgs.comparisonFile), 'utf-8')) as GaiaComparison)
+    : undefined;
   const scope = `text-only 题（无附件）· 结果文件快照 ${rows.length} 题`;
   const runConfig = argOf('--run-config') ?? '结果文件未记录运行配置（版本 / 预算 / 限时以当时运行参数为准）';
   const report = formatGaiaReport(summarizeGaia(rows), {
@@ -57,10 +72,17 @@ if (REPORT_ONLY) {
     scope,
     runConfig,
     source: `${REPORT_ONLY}（不随仓库发布）`,
-    details: args.includes('--with-details') ? rows : undefined,
+    verdicts: publicArgs.withVerdicts ? toVerdicts(rows) : undefined,
+    comparison,
   });
+  // 结构性保险：即使上面的白名单字段写错了，也不让题面 / 预测 / 标准答案落到公开文档里
+  const leak = leaksPrivateContent(report, rows);
+  if (leak) {
+    console.error(`拒绝写入 docs/GAIA.md：生成的报告里出现了题目的${leak}`);
+    process.exit(2);
+  }
   writeFileSync(join(REPO_ROOT, 'docs', 'GAIA.md'), report, 'utf-8');
-  console.log(`报告已从 ${REPORT_ONLY} 重新生成 → docs/GAIA.md（${rows.length} 题，答对 ${rows.filter(r => r.correct).length} 题）`);
+  console.log(`报告已从 ${REPORT_ONLY} 重新生成 → docs/GAIA.md（${rows.length} 题，答对 ${rows.filter(r => r.correct).length} 题${publicArgs.withVerdicts ? '，含逐题对错' : ''}${comparison ? `，含受控对比 ${comparison.rows.length} 对` : ''}）`);
   process.exit(0);
 }
 
@@ -292,7 +314,7 @@ async function main() {
   });
   writeFileSync(latest, report, 'utf-8');
   console.log(`\n=== GAIA accuracy ${(summary.accuracy * 100).toFixed(1)}%（${summary.total} 题，答对 ${summary.correct} 题；未完成 ${summary.notCompleted} 题）=== 报告已写 data/gaia-report-latest.md`);
-  console.log("要更新公开的 docs/GAIA.md：npx tsx scripts/gaia-eval.mts --report-only <结果文件>");
+  console.log('要更新公开的 docs/GAIA.md：npx tsx scripts/gaia-eval.mts --report-only <结果文件> --with-verdicts（只发对错，不发题面与答案）');
 }
 
 await main();

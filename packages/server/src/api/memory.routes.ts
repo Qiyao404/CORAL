@@ -145,6 +145,18 @@ export function registerMemoryRoutes(
     }
   });
 
+  // 人工盖章通道：把一条记忆标为"用户已确认"（只动头部标记，正文不变）。
+  // 模型侧的 memory_review 必须经人工审批才能生效；这里是人不经过模型、直接确认的入口
+  app.post('/api/memory/review', async (request, reply) => {
+    const body = (request.body || {}) as { name?: string };
+    const name = typeof body.name === 'string' ? body.name.trim() : '';
+    if (!name) return reply.status(400).send({ error: '缺少 name' });
+    const svc = service();
+    if (!svc.exists(name)) return reply.status(404).send({ error: `记忆文件不存在: ${name}` });
+    if (!svc.setTrust(name, 'reviewed')) return reply.status(400).send({ error: `无法标记: ${name}` });
+    return { reviewed: svc.sanitizeName(name), trust: 'reviewed' };
+  });
+
   app.get('/api/memory/:name', async (request, reply) => {
     const { name } = request.params as any;
     const r = service().read(name);
