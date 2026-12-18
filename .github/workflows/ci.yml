@@ -48,3 +48,28 @@ jobs:
 
       - name: Build (web, tsc + vite)
         run: npm run build:web
+
+  # 真实入口路径冒烟：把真实构建出来的服务以演示模式起起来（临时数据目录、随机端口；不连真模型、不花额度），
+  # 照新用户首装的路径走一遍。单测全绿、服务却起不来的事出过两回——都是把真服务起起来才发现的。
+  smoke:
+    name: smoke (real server, demo mode)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build (server, web, sdk)
+        run: npm run build
+
+      - name: Start the real server and walk the first-run path
+        run: node scripts/smoke.mjs

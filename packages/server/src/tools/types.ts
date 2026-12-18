@@ -66,6 +66,11 @@ export interface Tool {
    * 现场没有人（无人值守 / 评测会话）时按未获批准即时落定。注册期强制 permission = approval。
    */
   alwaysConfirm?: boolean;
+  /**
+   * 追溯信息（可选）：随每次调用的 tool.call_* 事件记录"这一下用的到底是哪一版"。
+   * 技能工具用它报出名字、版本号和内容哈希——调用当时现取，技能热重载之后跟着变。
+   */
+  traceInfo?: () => Record<string, unknown>;
   /** 并发安全：可与其他安全工具并行执行（默认 false = 保守串行）。供调度与审计使用 */
   isConcurrencySafe?: boolean;
   /** 结果预算（字符）：超出后完整结果转存证据记录，上下文只留摘要（默认见 kernel/evidence） */

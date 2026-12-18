@@ -14,6 +14,7 @@ export const zh: Record<string, string> = {
   'approvals.approve': '通过',
   'approvals.choicesApprove': '＝按原参数放行；',
   'approvals.deny': '拒绝',
+  'approvals.rejectReasonPlaceholder': '拒绝理由（可选）——会告诉模型为什么被拒、该怎么改',
   'approvals.choicesDeny': '＝该操作/节点失败（Graph 里其后代节点会级联跳过）；',
   'approvals.approveEdited': '改参数后通过',
   'approvals.choicesApproveEdited': '＝只在节点审批出现 — 编辑参数 JSON 再点通过，改后的参数就是节点实际使用的输入（比如改采集的站点、摘要的字数）。',

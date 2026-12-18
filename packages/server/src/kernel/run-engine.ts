@@ -1,4 +1,4 @@
-import { AgentLoop, type LoopEvent, type LoopCheckpoint } from './agent-loop.js';
+import { AgentLoop, type ApprovalDecision, type LoopEvent, type LoopCheckpoint } from './agent-loop.js';
 import type { ChatRequest, ChatResponse } from '../providers/types.js';
 import { RunStore, newRunId, type Run } from '../store/run-store.js';
 import { RunEventStore } from '../store/run-event-store.js';
@@ -598,19 +598,29 @@ export class RunEngine {
     return { runId, sessionId };
   }
 
-  /** 取消 run（幂等：终态不回退；事件由本方法统一发出） */
-  cancelRun(runId: string): { ok: boolean; message: string } {
+  /**
+   * 取消 run（幂等：终态不回退；事件由本方法统一发出）。
+   * opts：取消的原因——不传 = 用户取消；触发器的单轮时限到期也走这里，
+   * 结束原因（endReason）和取消事件里都标明是时限。cancelled：这一次是否真的执行了取消。
+   */
+  cancelRun(runId: string, opts?: { endReason?: string; eventReason?: string; note?: string }): { ok: boolean; message: string; cancelled: boolean } {
     const run = this.deps.runStore.get(runId);
-    if (!run) return { ok: false, message: 'run 不存在' };
+    if (!run) return { ok: false, message: 'run 不存在', cancelled: false };
     if (['completed', 'failed', 'cancelled'].includes(run.status)) {
-      return { ok: true, message: `run 已处于终态（${run.status}）` };
+      return { ok: true, message: `run 已处于终态（${run.status}）`, cancelled: false };
     }
     abortTask(runId); // 立即中止 loop / 工具 / LLM
     this.rejectAllApprovals(runId); // 挂起的审批直接拒绝（loop 不悬挂）
     this.resolveAllQuestions(runId); // 挂起的反问一并作废（防悬挂）
-    this.deps.runStore.update(runId, { status: 'cancelled', endReason: 'cancelled' });
-    this.emitRunEvent(runId, 'run.cancelled', { reason: 'user_cancelled' });
-    return { ok: true, message: 'run 已取消' };
+    this.deps.runStore.update(runId, { status: 'cancelled', endReason: opts?.endReason ?? 'cancelled' });
+    this.emitRunEvent(runId, 'run.cancelled', { reason: opts?.eventReason ?? 'user_cancelled', ...(opts?.note ? { note: opts.note } : {}) });
+    return { ok: true, message: 'run 已取消', cancelled: true };
+  }
+
+  /** 这个 run 还在跑吗（没有终态就是还在跑：含等审批 / 等回答）——触发器的防重叠、单轮时限都看它 */
+  isRunActive(runId: string): boolean {
+    const run = this.deps.runStore.get(runId);
+    return Boolean(run) && !['completed', 'failed', 'cancelled'].includes(run!.status);
   }
 
   /** 删除 run（运行中先取消；事件/检查点/证据记录级联清除） */
@@ -801,6 +811,16 @@ export class RunEngine {
           modelInfo = { model: routedModel ?? 'unknown' };
         }
       }
+      // 运行启动快照（只追加事件，不改行为）：这一跑用的哪一版模型、哪一版技能（全部已注册技能的总指纹）。
+      // 技能热重载很快，跑到一半技能可能换了——事后对比两个 run 时先看这里
+      this.emitRunEvent(runId, 'run.startup_snapshot', {
+        model: {
+          model: modelInfo.model,
+          ...(modelInfo.provider ? { provider: modelInfo.provider } : {}),
+          ...(modelInfo.profileId ? { profileId: modelInfo.profileId } : {}),
+        },
+        skills: { fingerprint: this.deps.skillRegistry.fingerprint(), count: this.deps.skillRegistry.listAll().length },
+      });
       const loop = new AgentLoop(runLlm, {
         runId,
         agentId: 'main',
@@ -1424,7 +1444,7 @@ export class RunEngine {
   // ─── M1-10：审批流（waiting_human → 人工决定 → 恢复）──────────────────
 
   /** alwaysAsk = "必须人工确认"的工具：不吃会话级放行规则，现场没人时即时落定 */
-  private pendingApprovals = new Map<string, { runId: string; tool: string; resolve: (v: boolean) => void; alwaysAsk: boolean }>();
+  private pendingApprovals = new Map<string, { runId: string; tool: string; resolve: (v: ApprovalDecision) => void; alwaysAsk: boolean }>();
   /** 审批选择记忆（会话级 always）：key = workspaceId:toolName，命中即自动放行 */
   private sessionApprovalRules = new Set<string>();
 
@@ -1470,7 +1490,7 @@ export class RunEngine {
     input: any,
     callId: string | undefined,
     workspace: Workspace | null
-  ): Promise<boolean> {
+  ): Promise<ApprovalDecision> {
     // 审批选择记忆：本服务会话内用户曾对同工作区同工具选过"总是允许" → 直接放行。
     // "必须人工确认"的工具不吃这条规则 — 它每一次都要人点头
     if (workspace && !tool.alwaysConfirm && this.sessionApprovalRules.has(`${workspace.id}:${tool.name}`)) {
@@ -1480,7 +1500,7 @@ export class RunEngine {
         rule: 'session_always',
         workspace: { id: workspace.id, name: workspace.name },
       });
-      return true;
+      return { approved: true };
     }
 
     // 现场没有人：无人值守运行，或"必须人工确认"的工具遇上了评测 / 自动化会话
@@ -1493,7 +1513,7 @@ export class RunEngine {
         ...(callId ? { callId } : {}),
         reason: '无人值守任务：需要人工审批的操作已跳过',
       });
-      return false;
+      return { approved: false };
     }
 
     const approvalId = nanoid(10);
@@ -1514,7 +1534,7 @@ export class RunEngine {
       ...(tool.alwaysConfirm ? { alwaysConfirm: true } : {}),
     });
 
-    const approved = await new Promise<boolean>(resolve => {
+    const decision = await new Promise<ApprovalDecision>(resolve => {
       this.pendingApprovals.set(approvalId, { runId, tool: tool.name, resolve, alwaysAsk: Boolean(tool.alwaysConfirm) });
     });
 
@@ -1523,13 +1543,13 @@ export class RunEngine {
     if (run?.status === 'waiting_human') {
       this.deps.runStore.update(runId, { status: 'running' });
     }
-    this.emitRunEvent(runId, 'tool.approval_resolved', { approvalId, approved, tool: tool.name });
-    return approved;
+    this.emitRunEvent(runId, 'tool.approval_resolved', { approvalId, approved: decision.approved, tool: tool.name, ...(decision.reason ? { reason: decision.reason } : {}) });
+    return decision;
   }
 
-  /** API 调用：解决一个待审批（approved=true 放行 / false 拒绝；
+  /** API 调用：解决一个待审批（approved=true 放行 / false 拒绝，可带用户的说明；
    *  scope='session' 额外记住"本服务会话内同工作区同工具总是允许" — 对"必须人工确认"的工具不记） */
-  resolveApproval(runId: string, approvalId: string, approved: boolean, scope?: 'once' | 'session'): boolean {
+  resolveApproval(runId: string, approvalId: string, approved: boolean, scope?: 'once' | 'session', reason?: string): boolean {
     const pending = this.pendingApprovals.get(approvalId);
     if (!pending || pending.runId !== runId) return false;
     this.pendingApprovals.delete(approvalId);
@@ -1537,7 +1557,7 @@ export class RunEngine {
       const run = this.deps.runStore.get(runId);
       if (run?.workspace_id) this.sessionApprovalRules.add(`${run.workspace_id}:${pending.tool}`);
     }
-    pending.resolve(approved);
+    pending.resolve({ approved, ...(reason ? { reason } : {}) });
     return true;
   }
 
@@ -1559,7 +1579,7 @@ export class RunEngine {
     for (const [approvalId, pending] of [...this.pendingApprovals.entries()]) {
       if (pending.runId === runId) {
         this.pendingApprovals.delete(approvalId);
-        pending.resolve(false);
+        pending.resolve({ approved: false });
       }
     }
   }

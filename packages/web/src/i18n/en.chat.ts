@@ -120,6 +120,8 @@ export const en: Record<string, string> = {
   'chat.approvalNeeded': 'Approval needed: {tool}',
   'chat.approvalHumanOnly': 'This action counts as your own confirmation: it needs your approval every time and is never auto-approved. Approve only if you have actually checked it.',
   'chat.reject': 'Reject',
+  'chat.timeLimitExceeded': 'This run exceeded the time limit set on its trigger and was cancelled. Raise the trigger’s time limit if it needs longer.',
+  'chat.rejectReasonPlaceholder': 'Reason for rejecting (optional) — it tells the model why, and what to change',
   'chat.approveExecution': 'Approve execution',
   'chat.budgetExceeded': '⚠ Budget limit reached; the above is a partial summary',
   'chat.continueRun': 'Continue',

@@ -14,6 +14,7 @@ export const en: Record<string, string> = {
   'approvals.approve': 'Approve',
   'approvals.choicesApprove': ' = proceed with the original parameters; ',
   'approvals.deny': 'Deny',
+  'approvals.rejectReasonPlaceholder': 'Reason for rejecting (optional) — it tells the model why, and what to change',
   'approvals.choicesDeny': ' = the action/node fails (in Graph, its downstream nodes are skipped); ',
   'approvals.approveEdited': 'Approve with edits',
   'approvals.choicesApproveEdited': ' = appears only for node approvals — edit the parameter JSON, then click approve; the edited parameters become the node\'s actual input (e.g. change the sites to crawl or the summary length).',

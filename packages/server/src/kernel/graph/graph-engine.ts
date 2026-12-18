@@ -78,11 +78,11 @@ export interface GraphEngineOptions {
   onEvent: (e: GraphEngineEvent) => void;
   /** 节点终态迁移后的全图快照（M2-5 resume 依据） */
   onCheckpoint?: (seq: number, state: GraphRunState) => void;
-  /** 节点级审批（M2-4）：返回 { approved, input? } — 拒绝则节点 failed */
+  /** 节点级审批（M2-4）：返回 { approved, input? , reason? } — 拒绝则节点 failed（原因里带上用户留的说明） */
   approveNode?: (
     def: GraphNodeDefinition,
     input: Record<string, any>
-  ) => Promise<{ approved: boolean; input?: Record<string, any> }>;
+  ) => Promise<{ approved: boolean; input?: Record<string, any>; reason?: string }>;
   /** resume：从快照恢复（未完成节点重跑，已完成节点产出直接复用） */
   resumeFrom?: GraphRunState;
 }
@@ -228,7 +228,7 @@ export class GraphEngine {
           this.transition(id, {
             status: 'failed',
             endedAt: nowIso(),
-            error: '节点审批被拒绝',
+            error: decision.reason ? `节点审批被拒绝：${decision.reason}` : '节点审批被拒绝',
           });
           return;
         }

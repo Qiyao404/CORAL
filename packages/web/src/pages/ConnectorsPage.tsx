@@ -23,6 +23,8 @@ interface TriggerItem {
   id: string; name: string; enabled: number; kind: 'interval' | 'cron' | 'webhook'; spec: string;
   action_json: string; last_fired_at: string | null; next_fire_at: string | null;
   fire_count: number; last_error: string | null;
+  /** 单轮时限（分钟）；null = 不限 */
+  max_duration_min?: number | null;
 }
 
 /** 使用指引（用户实测反馈"看不懂怎么操作"） */
@@ -227,11 +229,61 @@ export default function ConnectorsPage() {
                   {tr.next_fire_at && tr.kind !== 'webhook' && <span>{t('connectors.nextFire')}{new Date(tr.next_fire_at).toLocaleString()}</span>}
                   {tr.last_error && <span className="text-status-danger"><XCircle className="w-3 h-3 inline" /> {tr.last_error.slice(0, 80)}</span>}
                 </div>
+                <TriggerGuards tr={tr} act={act} />
               </div>
             );
           })}
         </div>
       )}
+    </div>
+  );
+}
+
+/**
+ * 触发器的护栏在界面上的入口（2026-12-18）：单轮时限（可改）+ 最近几次执行记录（发射 / 跳过 / 失败 / 超时）。
+ * 防重叠是自动的——上一轮没跑完就不再开一轮，这里只把"因重叠跳过"如实列出来。
+ */
+function TriggerGuards({ tr, act }: { tr: TriggerItem; act: (fn: () => Promise<any>) => Promise<any> }) {
+  const { t } = useI18n();
+  const [minutes, setMinutes] = useState(String(tr.max_duration_min ?? ''));
+  const [executions, setExecutions] = useState<Array<{ firedAt: string; runId: string | null; status: string; detail: string | null }> | null>(null);
+  const toggleHistory = async () => {
+    if (executions) { setExecutions(null); return; }
+    const r = await api.listTriggerExecutions(tr.id, 5);
+    setExecutions(r.items ?? []);
+  };
+  const digitsOnly = /^\d*$/.test(minutes.trim());
+  const statusLabel: Record<string, string> = {
+    started: t('connectors.execStarted'), skipped: t('connectors.execSkipped'), failed: t('connectors.execFailed'), timed_out: t('connectors.execTimedOut'),
+  };
+  const statusClass: Record<string, string> = {
+    started: 'text-status-success', skipped: 'text-status-warn', failed: 'text-status-danger', timed_out: 'text-status-danger',
+  };
+  return (
+    <div className="text-[11px] space-y-1">
+      <div className="flex items-center gap-2 flex-wrap">
+        <span className="text-fg-muted">{t('connectors.maxDurationLabel')}</span>
+        <input type="number" min={1} max={1440} value={minutes} onChange={e => setMinutes(e.target.value)}
+          placeholder={t('connectors.maxDurationPlaceholder')} title={t('connectors.maxDurationHint')}
+          className="w-24 glass border border-glass-border rounded-lg px-2 py-1 outline-none focus:border-brand/40" />
+        <button disabled={!digitsOnly} onClick={() => act(() => api.setTriggerLimit(tr.id, minutes.trim() ? Number(minutes) : null))}
+          className="text-brand cursor-pointer hover:underline disabled:opacity-50">{t('connectors.maxDurationSave')}</button>
+        <button onClick={toggleHistory} className="text-brand cursor-pointer hover:underline ml-auto">{t('connectors.execHistory')}</button>
+      </div>
+      {executions && (executions.length === 0 ? (
+        <div className="text-fg-muted">{t('connectors.execEmpty')}</div>
+      ) : (
+        <div className="space-y-0.5">
+          {executions.map((e, i) => (
+            <div key={i} className="flex gap-2 flex-wrap">
+              <span className="font-mono">{new Date(e.firedAt).toLocaleString()}</span>
+              <span className={statusClass[e.status] ?? ''}>{statusLabel[e.status] ?? e.status}</span>
+              {e.runId && <span className="font-mono text-fg-secondary">{e.runId}</span>}
+              {e.detail && <span className="text-fg-muted break-all">{e.detail}</span>}
+            </div>
+          ))}
+        </div>
+      ))}
     </div>
   );
 }
@@ -280,6 +332,7 @@ function AddTriggerForm({ onAdd }: { onAdd: (payload: any) => void }) {
   const [spec, setSpec] = useState('');
   const [goal, setGoal] = useState('');
   const [sessionId, setSessionId] = useState('');
+  const [maxDuration, setMaxDuration] = useState('');
 
   return (
     <div className="glass rounded-xl border border-glass-border p-3 space-y-2 text-xs">
@@ -304,7 +357,10 @@ function AddTriggerForm({ onAdd }: { onAdd: (payload: any) => void }) {
         placeholder={t('connectors.sessionIdPlaceholder')}
         title={t('connectors.sessionIdHint')}
         className="w-full glass border border-glass-border rounded-lg px-2 py-1.5 font-mono outline-none focus:border-brand/40" />
-      <button onClick={() => onAdd({ name, kind, spec: spec || '', action: { mode: 'free', goal, ...(sessionId.trim() ? { sessionId: sessionId.trim() } : {}) } })}
+      <input type="number" min={1} max={1440} value={maxDuration} onChange={e => setMaxDuration(e.target.value)}
+        placeholder={t('connectors.maxDurationPlaceholder')} title={t('connectors.maxDurationHint')}
+        className="w-full glass border border-glass-border rounded-lg px-2 py-1.5 outline-none focus:border-brand/40" />
+      <button onClick={() => onAdd({ name, kind, spec: spec || '', action: { mode: 'free', goal, ...(sessionId.trim() ? { sessionId: sessionId.trim() } : {}) }, maxDurationMin: maxDuration.trim() ? Number(maxDuration) : null })}
         className="px-3 py-1.5 rounded-lg bg-brand text-white cursor-pointer hover:bg-brand-hover">{t('connectors.create')}</button>
     </div>
   );

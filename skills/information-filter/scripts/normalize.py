@@ -130,7 +130,8 @@ def fetch_url_meta(url: str, timeout: int = 8) -> dict[str, str]:
     try:
         import requests
         from bs4 import BeautifulSoup
-        resp = requests.get(url, timeout=timeout, verify=False)
+        # 证书校验照常进行：不关闭它（关了等于对任何中间人敞开）；证书有问题的站点会走下面的失败分支
+        resp = requests.get(url, timeout=timeout)
         resp.encoding = resp.apparent_encoding or 'utf-8'
         soup = BeautifulSoup(resp.text, 'html.parser')
         title = soup.find('title').get_text(strip=True) if soup.find('title') else url

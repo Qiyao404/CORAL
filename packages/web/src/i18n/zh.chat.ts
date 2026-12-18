@@ -120,6 +120,8 @@ export const zh: Record<string, string> = {
   'chat.approvalNeeded': '需要你的批准：{tool}',
   'chat.approvalHumanOnly': '这项操作等同于你亲自确认：每次都需要你批准，不会自动放行。只在你确实核对过时批准。',
   'chat.reject': '拒绝',
+  'chat.timeLimitExceeded': '这一轮超过了触发器设定的单轮时限，已被取消。需要更长时间，就调大该触发器的「单轮时限」。',
+  'chat.rejectReasonPlaceholder': '拒绝理由（可选）——会告诉模型为什么被拒、该怎么改',
   'chat.approveExecution': '批准执行',
   'chat.budgetExceeded': '⚠ 预算达到上限，以上为部分成果总结',
   'chat.continueRun': '继续执行',

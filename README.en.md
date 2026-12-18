@@ -295,14 +295,15 @@ Verified against DeepSeek and DashScope; any OpenAI-compatible endpoint (OpenRou
 | Persistence | SQLite (better-sqlite3, WAL mode, versioned schema migrations) |
 | Skills | YAML frontmatter (gray-matter) + chokidar hot reload |
 | Progress protocol | in-house `[CORAL_PROGRESS]` single-line stderr JSON protocol (Python + Node SDKs, see [docs/AUTHORING_PROGRESS.md](./docs/AUTHORING_PROGRESS.md)) |
-| Quality | Vitest (1140 cases + 76 web) + GitHub Actions (ubuntu/windows/macos × Node 20/22) + docs reconcile & public-content check |
+| Quality | Vitest (1205 cases + 95 web) + GitHub Actions (ubuntu/windows/macos × Node 20/22, plus a job that starts the real server for a smoke test) + docs reconcile & public-content check |
 
 ---
 
 ## Tests & Benchmarks
 
-- **Tests**: 1140 cases (Vitest, server) + 76 (web) covering the kernel loop / gates / context management / persistence / MCP / skill runtime / external guards / team collaboration; CI passes on three platforms (ubuntu / windows / macos × Node 20/22).
-- **Reconcile & hygiene**: a dedicated CI step, `npx tsx scripts/reconcile.mts`, checks version numbers, the built-in tool list, the skill count and the zh/en document structure against the source, and scans the files that would be committed (secret shapes, private local paths, words that must not appear, paths that must not be committed). Tests keep the zh/en UI dictionaries aligned in keys and placeholders. Working rules for contributors and agents live in [AGENTS.md](./AGENTS.md).
+- **Tests**: 1205 cases (Vitest, server) + 95 (web) covering the kernel loop / gates / context management / persistence / MCP / skill runtime / external guards / team collaboration; CI passes on three platforms (ubuntu / windows / macos × Node 20/22).
+- **Reconcile & hygiene**: a dedicated CI step, `npx tsx scripts/reconcile.mts`, checks version numbers, the built-in tool list, the skill count and the zh/en document structure against the source, and scans the files that would be committed (secret shapes, private local paths, words that must not appear, paths that must not be committed). Tests keep the zh/en UI dictionaries aligned in keys and placeholders. Working rules for contributors and agents live in [AGENTS.md](./AGENTS.md); the contributing flow and the pre-commit checklist are in [CONTRIBUTING.md](./CONTRIBUTING.md).
+- **Real-entry smoke test**: a separate CI job starts the real built server in demo mode (temporary data directory, no real model, no quota) and walks the first-run path — home page and assets, creating a workspace, running a task, the event sequence, the write-request guard. It is the only step that catches "all unit tests green, yet the server does not come up". Script: `node scripts/smoke.mjs`.
 - **GAIA benchmark**: [docs/GAIA.md](./docs/GAIA.md) — official GAIA benchmark validation split, **87.1%** (85 questions, all counted in the denominator with timeouts as incorrect; deterministic exact match). L1 90.2% / L2 96.2% / L3 66.7%. Per-question verdicts (task id / level / completion status / correct or not) are published with the report; question text, model predictions and gold answers are not published.
 - **Performance**: [docs/BENCHMARK.md](./docs/BENCHMARK.md) — context-compression gains (1.2MB history → 169KB, −86%), SQLite WAL and JSONL persistence throughput. Script: `npx tsx scripts/benchmark.mts`.
 
@@ -576,6 +577,30 @@ CORAL/
 └── skills/                     ← skill directory (filesystem as registry, hot reload)
     └── _lib/                   ← progress-protocol helpers (Python + Node) + readability
 ```
+
+## Security Boundary & Trust Model
+
+CORAL is a **single-machine, single-user** runtime. This section answers three questions: how far the model can get through its web tools, what is equivalent to the local user's full privileges, and what it is not for.
+
+**The model cannot reach the "change something" paths through its web tools**
+
+- Every network request the runtime issues itself carries a **process-random self-stamp**; the local API rejects stamped write requests. The guard sits at the application layer — newly added write routes are protected automatically, and a test checks every one of them.
+- Web tools do not reach loopback / private / link-local / cloud-metadata addresses by default, and every redirect hop is checked; to reach a local service, allow that host under Settings → Web access.
+- The model cannot "confirm" on your behalf: marking a memory as "confirmed by the user" always needs the human, and the memory write API cannot raise a trust level.
+- Editing or deleting a built-in skill needs a one-time token issued by the server (bound to the skill and the action, void after one use); the runtime cannot obtain one.
+
+**Equivalent to the local user's full privileges**
+
+- **The data directory** (including model API keys stored in plain text): whoever can read it can take the keys and change memories and skills. It is not defended, and it should not be shared.
+- **`code-exec` and external MCP servers**: the former is a restricted interpreter (it limits importable modules and actions; it is not an OS-level container), the latter are local subprocesses whose boundary is defined by their own implementation.
+- **The event channel and cross-origin requests**: the WebSocket origin is checked before the handshake, using the same allow-list as HTTP CORS.
+
+**Not for**
+
+- Multi-tenant or untrusted workloads — or anything after moving the listener to an untrusted network (the default is `127.0.0.1` only).
+- Defending against "the person at the keyboard" or other programs of the same user: the local API has no accounts, and that is not its goal.
+
+Tests keep the words and the code in agreement: every route is registered as read / write, every write route must reject stamped requests, every place that can send a request is registered, and none may turn certificate verification off. What this release verified — and did not — is in [docs/VERIFICATION.md](./docs/VERIFICATION.md); how to report a security problem privately is in [SECURITY.md](./SECURITY.md); finer boundaries (the DNS window, limits behind a proxy, what the sandbox can and cannot do) are under Limitations below.
 
 ---
 

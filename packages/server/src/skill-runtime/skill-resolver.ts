@@ -1,4 +1,4 @@
-import { readFileSync, existsSync } from 'fs';
+import { readFileSync, existsSync, readdirSync } from 'fs';
 import { resolve, join } from 'path';
 import { createHash } from 'crypto';
 import matter from 'gray-matter';
@@ -10,6 +10,35 @@ import type { ParsedSkillManifest, SkillSource } from '../types/index.js';
  *         consumes_company_profile / empty_when / default / input_keys 字段。
  * 缺省 source 视为 builtin（兼容 v1.0.0 无 source 字段的 SKILL.md）。
  */
+/**
+ * 技能目录的内容哈希：按相对路径排序，把每个文件的"路径 + 内容"喂给 sha256。
+ * 不算内容的目录：.history（版本备份）、node_modules（依赖）、__pycache__ / .git / *.pyc（缓存）。
+ */
+export function hashSkillDir(skillDir: string): string {
+  const IGNORED_DIRS = new Set(['.history', 'node_modules', '__pycache__', '.git']);
+  const files: string[] = [];
+  const walk = (dir: string, rel: string) => {
+    let entries;
+    try { entries = readdirSync(dir, { withFileTypes: true }); } catch { return; }
+    for (const entry of entries) {
+      if (entry.name.startsWith('.') && entry.isDirectory() && IGNORED_DIRS.has(entry.name)) continue;
+      if (IGNORED_DIRS.has(entry.name)) continue;
+      const relPath = rel ? `${rel}/${entry.name}` : entry.name;
+      if (entry.isDirectory()) walk(join(dir, entry.name), relPath);
+      else if (!entry.name.endsWith('.pyc')) files.push(relPath);
+    }
+  };
+  walk(skillDir, '');
+  files.sort();
+  const h = createHash('sha256');
+  for (const rel of files) {
+    h.update(rel).update('\0');
+    try { h.update(readFileSync(join(skillDir, rel))); } catch { /* 读不了的文件跳过 */ }
+    h.update('\0');
+  }
+  return h.digest('hex');
+}
+
 export function parseSkillMd(skillDir: string, proposedContent?: string): ParsedSkillManifest | null {
   const skillMdPath = join(skillDir, 'SKILL.md');
   if (proposedContent === undefined && !existsSync(skillMdPath)) return null;
@@ -24,6 +53,8 @@ export function parseSkillMd(skillDir: string, proposedContent?: string): Parsed
     }
 
     const fileHash = createHash('sha256').update(raw).digest('hex');
+    // 整包哈希按磁盘上的目录算（校验「提议稿」时也不例外：提议稿还没落盘，没有整包可言）
+    const contentHash = hashSkillDir(skillDir);
 
     let referenceContent: string | undefined;
     const refPath = join(skillDir, 'reference.md');
@@ -59,6 +90,7 @@ export function parseSkillMd(skillDir: string, proposedContent?: string): Parsed
       referenceContent,
       loadedAt: new Date().toISOString(),
       fileHash,
+      contentHash,
       source,
       createdBy: fm.created_by,
       creatorSessionId: fm.creator_session_id,

@@ -1,4 +1,5 @@
 import { readdirSync, existsSync, statSync } from 'fs';
+import { createHash } from 'crypto';
 import { join, resolve } from 'path';
 import type { ParsedSkillManifest } from '../types/index.js';
 import { parseSkillMd } from './skill-resolver.js';
@@ -86,6 +87,14 @@ export class FilesystemSkillRegistry {
 
   listAvailable(): ParsedSkillManifest[] {
     return Array.from(this.cache.values()).filter(s => s.status !== 'deprecated');
+  }
+
+  /** 全部已注册技能的总指纹：每个技能的"名字@版本:内容哈希"排序后再哈希——任何一个技能变了，它就变 */
+  fingerprint(): string {
+    const lines = Array.from(this.cache.values())
+      .map(s => `${s.name}@${s.version}:${s.contentHash ?? s.fileHash}`)
+      .sort();
+    return createHash('sha256').update(lines.join('\n')).digest('hex');
   }
 
   listAll(): ParsedSkillManifest[] {

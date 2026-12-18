@@ -11,7 +11,10 @@ import ChatPage from '../ChatPage';
  * 而不是只显示一个工具名和一段参数。
  */
 
-const { createRun } = vi.hoisted(() => ({ createRun: vi.fn(async () => ({ runId: 'new-run' })) }));
+const { createRun, resolveApproval } = vi.hoisted(() => ({
+  createRun: vi.fn(async () => ({ runId: 'new-run' })),
+  resolveApproval: vi.fn(async () => ({ success: true })),
+}));
 
 vi.mock('../../api/client', () => {
   const rows = [{ id: 'a', session_id: 'session-a', status: 'running' }].map(row => ({ ...row, goal: row.id, automation_session: false, created_at: '2026-12-04' }));
@@ -24,6 +27,7 @@ vi.mock('../../api/client', () => {
     sessionArtifacts: async () => ({ byRun: {} }),
     getSessionContextUsage: async () => ({}),
     createRun,
+    resolveApproval,
   } };
 });
 vi.mock('../../i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }));
@@ -81,4 +85,43 @@ it('普通审批不显示这句话（只在"必须人工确认"的审批上出�
   const text = mount.textContent ?? '';
   expect(text).toContain('chat.approvalNeeded');
   expect(text).not.toContain('chat.approvalHumanOnly');
+});
+
+// ─── 拒绝并说明（2026-12-18）：拒绝时留的话随请求发出去；批准不看理由框 ───
+
+const reasonBox = () => mount.querySelector<HTMLInputElement>('input[placeholder="chat.rejectReasonPlaceholder"]')!;
+const buttonNamed = (label: string) => [...mount.querySelectorAll('button')].find(b => b.textContent?.trim() === label)!;
+async function typeInto(el: HTMLInputElement, value: string) {
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(el, value);
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+}
+
+it('拒绝并说明：写了理由再点拒绝 → 理由随请求发出去（工具与审批编号都对得上）', async () => {
+  resolveApproval.mockClear();
+  await openRunningSession();
+  await pushApproval({ approvalId: 'ap3', tool: 'fs_write', input: { path: 'a.md' }, diff: '+ x' });
+  expect(reasonBox()).toBeTruthy(); // 前提：卡片上有理由框
+  await typeInto(reasonBox(), '换个文件名，别覆盖原文件');
+  await act(async () => buttonNamed('chat.reject').click());
+  expect(resolveApproval).toHaveBeenCalledTimes(1);
+  expect(resolveApproval).toHaveBeenCalledWith('a', 'ap3', false, undefined, '换个文件名，别覆盖原文件');
+});
+
+it('没写理由直接拒绝 → 照常发请求，理由是空串（服务端当作没写，文案与原来一样）', async () => {
+  resolveApproval.mockClear();
+  await openRunningSession();
+  await pushApproval({ approvalId: 'ap4', tool: 'fs_write', input: { path: 'b.md' }, diff: '+ y' });
+  await act(async () => buttonNamed('chat.reject').click());
+  expect(resolveApproval).toHaveBeenCalledWith('a', 'ap4', false, undefined, '');
+});
+
+it('批准不看理由框：即使写了字，也不随"批准"发出去', async () => {
+  resolveApproval.mockClear();
+  await openRunningSession();
+  await pushApproval({ approvalId: 'ap5', tool: 'fs_write', input: { path: 'c.md' }, diff: '+ z' });
+  await typeInto(reasonBox(), '随便写的');
+  await act(async () => buttonNamed('chat.approveExecution').click());
+  expect(resolveApproval).toHaveBeenCalledWith('a', 'ap5', true, undefined, undefined);
 });

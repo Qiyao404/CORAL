@@ -6,6 +6,7 @@ import { EvidenceStore, summarizeForEvidence, evidenceThreshold } from './eviden
 import { detectRationalization, shouldGate, gatePushback, endsWithFutureWorkPromise, pendingTodoItems, todoGatePushback } from './quality-gate.js';
 import { FactGate, factsRequiredError } from './fact-gate.js';
 import { timeContextNote, shouldRefreshTimeContext, localTimeZone } from './time-context.js';
+import { createHash } from 'node:crypto';
 import { FetchHealth } from '../tools/builtin/fetch-health.js';
 import { platformConfig } from '../services/config.js';
 import { resolveToolName } from '../tools/alias.js';
@@ -51,6 +52,27 @@ export interface LoopBudget {
   maxCostUsd?: number;
 }
 
+/** 一次人工审批的结果：通过 / 拒绝，拒绝时可带用户留的说明（"拒绝并说明"，2026-12-18） */
+export interface ApprovalDecision {
+  approved: boolean;
+  reason?: string;
+}
+
+/** 审批回调的两种返回形态归一：布尔值 = 没留说明 */
+export function normalizeApprovalDecision(result: boolean | ApprovalDecision | null | undefined): ApprovalDecision {
+  if (result && typeof result === 'object') return { approved: Boolean(result.approved), ...(result.reason ? { reason: String(result.reason) } : {}) };
+  return { approved: Boolean(result) };
+}
+
+/**
+ * 审批没通过时回给模型的文案。用户留了说明就带上——模型据此改做法，而不是硬失败或放弃；
+ * 没留说明时与原来的文案逐字相同。
+ */
+export function approvalDeniedMessage(toolName: string, decision: ApprovalDecision, base: string): string {
+  const head = `工具 ${toolName} ${base}`;
+  return decision.reason ? `${head}。用户拒绝了这次调用，说明：${decision.reason}` : head;
+}
+
 export interface AgentLoopOptions {
   runId: string;
   agentId: string;
@@ -94,8 +116,9 @@ export interface AgentLoopOptions {
    * 审批回调（permission='approval' 的工具执行前询问）。
    * 未注入时安全默认：拒绝执行（M2-4 审批中心接管前的保守策略）。
    * callId：本轮工具调用的 id（审批事件关联用，M1-10）。
+   * 返回布尔值或 ApprovalDecision——拒绝时带上用户的说明，模型才看得到"为什么被拒、该怎么改"。
    */
-  approveTool?: (tool: Tool, input: any, callId?: string) => Promise<boolean>;
+  approveTool?: (tool: Tool, input: any, callId?: string) => Promise<boolean | ApprovalDecision>;
   /** 上下文压缩阈值（字符）与保留条数；summarize 由 run-engine 注入 llmClient */
   maxTotalChars?: number;
   keepRecent?: number;
@@ -223,6 +246,8 @@ export class AgentLoop {
 
     const system = this.buildSystemPrompt();
     this.systemPrompt = system; // 精确重放：checkpoint 随步携带
+    // 运行启动快照：这一跑用的哪一版系统提示（只记哈希；正文随 checkpoint 走）
+    this.emit('loop.system_prompt', { systemPromptHash: createHash('sha256').update(system).digest('hex') });
     // 多轮续接：先种入历史（合法性过滤），再追加本轮 goal
     const seed = (this.options.initialHistory ?? []).filter(
       m => m && typeof m.content === 'string' && ['user', 'assistant', 'tool'].includes(m.role)
@@ -842,6 +867,7 @@ export class AgentLoop {
             tool: call.name,
             callId: call.id,
             inputPreview: preview(call.input),
+            ...(tool?.traceInfo?.() ?? {}), // 技能调用：名字 / 版本号 / 内容哈希（用的哪一版）
           });
 
           const result = await this.executeTool(tool, call, messages);
@@ -914,6 +940,7 @@ export class AgentLoop {
             callId: call.id,
             ok: result.ok,
             error: result.ok ? undefined : result.error,
+            ...(tool?.traceInfo?.() ?? {}),
           });
         }
 
@@ -1263,9 +1290,9 @@ export class AgentLoop {
           }
           // REG-24：与审批位入口同样先确认 run 未被取消（否则已取消的 run 被拉回 waiting_human）
           this.options.signal.throwIfAborted?.();
-          const hookApproved = await this.options.approveTool(resolvedTool, call.input, call.id);
-          if (!hookApproved) {
-            return { ok: false, error: { code: 'APPROVAL_DENIED', message: `工具 ${resolvedTool.name} 被守卫升级为人工审批，未获批准`, retryable: false } };
+          const hookDecision = normalizeApprovalDecision(await this.options.approveTool(resolvedTool, call.input, call.id));
+          if (!hookDecision.approved) {
+            return { ok: false, error: { code: 'APPROVAL_DENIED', message: approvalDeniedMessage(resolvedTool.name, hookDecision, '被守卫升级为人工审批，未获批准'), retryable: false } };
           }
         }
       }
@@ -1274,11 +1301,13 @@ export class AgentLoop {
         // P1: 审批入口 abort 检查（终审发现：取消后同块第二个审批工具会把已 cancelled
         // 的 run 改回 waiting_human 并永久挂起 — 在进入审批前先确认 run 未被取消）
         this.options.signal.throwIfAborted?.();
-        const approved = this.options.approveTool
-          ? await this.options.approveTool(resolvedTool, call.input, call.id)
-          : false; // 安全默认：未接审批通道时拒绝
-        if (!approved) {
-          return { ok: false, error: { code: 'APPROVAL_DENIED', message: `工具 ${resolvedTool.name} 需要人工审批，当前未获批准`, retryable: false } };
+        const decision = normalizeApprovalDecision(
+          this.options.approveTool
+            ? await this.options.approveTool(resolvedTool, call.input, call.id)
+            : false, // 安全默认：未接审批通道时拒绝
+        );
+        if (!decision.approved) {
+          return { ok: false, error: { code: 'APPROVAL_DENIED', message: approvalDeniedMessage(resolvedTool.name, decision, '需要人工审批，当前未获批准'), retryable: false } };
         }
         // 审查 P2：审批等待期间 run 可能已被取消 — 复查后再执行（防取消后落盘）
         this.options.signal.throwIfAborted?.();

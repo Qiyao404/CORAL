@@ -71,13 +71,15 @@ afterAll(() => {
   rmSync(tmp, { recursive: true, force: true });
 });
 
-/** 脚本工厂：每次 newEngine 都拿全新脚本 */
+/** 脚本工厂：每次 newEngine 都拿全新脚本；reqs 记下每一次模型调用收到的消息（看模型到底看到了什么） */
 let script: Array<Partial<import('../../providers/types.js').ChatResponse>> = [];
 function makeLLMFactory() {
   return {
     calls: 0,
-    async chat(): Promise<import('../../providers/types.js').ChatResponse> {
+    reqs: [] as Array<{ messages: Array<{ role: string; content: unknown }> }>,
+    async chat(req: { messages: Array<{ role: string; content: unknown }> }): Promise<import('../../providers/types.js').ChatResponse> {
       this.calls++;
+      this.reqs.push({ messages: req.messages.map(m => ({ ...m })) });
       const item = script[this.calls - 1] ?? { content: '默认', stopReason: 'end' };
       return {
         content: item.content ?? '',
@@ -284,5 +286,66 @@ describe('ESTOP 急停哨兵 + 审批选择记忆（E5/E6）', () => {
     expect(created.payload.expandedFrom).toContain('research');
     expect(created.payload.goal).toContain('智能体安全');
     expect(String(created.payload.goal).startsWith('/research')).toBe(false);
+  });
+});
+
+describe('审批"拒绝并说明"：拒绝时留的话，模型要看得见', () => {
+  /** 模型在各步收到的工具结果文字 */
+  const toolResultTexts = () =>
+    ((engine.deps.llm as any).reqs as Array<{ messages: Array<{ role: string; content: unknown }> }>)
+      .flatMap(r => r.messages.filter(m => m.role === 'tool').map(m => (typeof m.content === 'string' ? m.content : JSON.stringify(m.content))));
+  const resetScript = (rounds: Array<Partial<import('../../providers/types.js').ChatResponse>>) => {
+    script = rounds;
+    (engine.deps.llm as any).calls = 0;
+    (engine.deps.llm as any).reqs = [];
+  };
+  const OLD_TEXT = '工具 fs_write 需要人工审批，当前未获批准';
+
+  it('带说明拒绝 → 模型在下一步的工具结果里看到这句说明；审批事件记下原因；文件不落盘', async () => {
+    resetScript([fsWriteRound('with-reason.md', '不该写入'), { stopReason: 'end', content: '好的，换个文件名再写' }]);
+    const { runId } = engine.startRun({ goal: '写文件', workspaceId: wsAsk });
+    await waitStatus(runId, 'waiting_human');
+    const [req] = eventStore.listByRun(runId).filter(e => e.type === 'tool.approval_required').slice(-1);
+    expect(engine.resolveApproval(runId, req.payload.approvalId, false, 'once', '换个文件名，别新建这个')).toBe(true);
+    await waitTerminal(runId);
+
+    const texts = toolResultTexts();
+    expect(texts).toHaveLength(1); // 前提：模型确实收到了这次工具调用的结果
+    expect(texts[0]).toContain('APPROVAL_DENIED');
+    expect(texts[0]).toContain('用户拒绝了这次调用');
+    expect(texts[0]).toContain('换个文件名，别新建这个');
+    const resolved = eventStore.listByRun(runId).find(e => e.type === 'tool.approval_resolved')!;
+    expect(resolved.payload.approved).toBe(false);
+    expect(resolved.payload.reason).toBe('换个文件名，别新建这个');
+    expect(existsSync(join(askDir, 'with-reason.md'))).toBe(false);
+    expect(runStore.get(runId)!.status).toBe('completed');
+  });
+
+  it('不带说明拒绝 → 回给模型的文案与原来逐字相同；事件里不带原因（回归）', async () => {
+    resetScript([fsWriteRound('no-reason.md', '不该写入'), { stopReason: 'end', content: '知道了' }]);
+    const { runId } = engine.startRun({ goal: '写文件', workspaceId: wsAsk });
+    await waitStatus(runId, 'waiting_human');
+    const [req] = eventStore.listByRun(runId).filter(e => e.type === 'tool.approval_required').slice(-1);
+    engine.resolveApproval(runId, req.payload.approvalId, false);
+    await waitTerminal(runId);
+
+    const texts = toolResultTexts();
+    expect(texts).toHaveLength(1);
+    expect(texts[0]).toContain(OLD_TEXT);
+    expect(texts[0]).not.toContain('用户拒绝');
+    const resolved = eventStore.listByRun(runId).find(e => e.type === 'tool.approval_resolved')!;
+    expect(resolved.payload).not.toHaveProperty('reason');
+  });
+
+  it('无人值守：审批不等人，文案照旧、不带说明', async () => {
+    resetScript([fsWriteRound('unattended.md', '不该写入'), { stopReason: 'end', content: '知道了' }]);
+    const { runId } = engine.startRun({ goal: '写文件', workspaceId: wsAsk, unattended: true });
+    await waitTerminal(runId);
+    expect(runStore.get(runId)!.status).toBe('completed');
+    const texts = toolResultTexts();
+    expect(texts).toHaveLength(1);
+    expect(texts[0]).toContain(OLD_TEXT);
+    expect(texts[0]).not.toContain('用户拒绝');
+    expect(existsSync(join(askDir, 'unattended.md'))).toBe(false);
   });
 });

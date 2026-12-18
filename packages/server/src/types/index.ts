@@ -160,6 +160,8 @@ export interface ParsedSkillManifest {
   /** M2-3：x-planning 扩展（graph-compiler 用：站点别名/适用场景等规划提示，内核不解释语义） */
   xPlanning?: Record<string, any>;
   fileHash: string;
+  /** 整个技能目录的内容哈希（清单 + 脚本 + 参考资料；不含历史备份 / 依赖 / 缓存）——技能的版本不只在清单里 */
+  contentHash: string;
   /** v1.1.0 新增 */
   source: SkillSource;
   createdBy?: string;

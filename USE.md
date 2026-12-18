@@ -157,7 +157,7 @@ coral install npm:coral-skill-pack --overwrite   # 同名覆盖（旧版备份�
 ## 7. 编辑 / 删除技能
 
 - 列表中每个卡片有 `测试 / 编辑 / 删除` 三个按钮
-- **内置 Skill** 编辑或删除时弹窗要求输入完整名称二次确认
+- **内置 Skill** 编辑或删除时弹窗要求输入完整名称二次确认；界面随后向服务端取一枚**一次性令牌**随请求带上。自己拼请求调这两个接口时同理：先 `POST /api/skills/:name/confirm-token`（body `{"action":"edit"}` 或 `{"action":"delete"}`），再把返回的 `token` 放进请求头 `x-confirm-token`——令牌绑定技能与动作、5 分钟有效、用一次就作废
 - 默认删除仅取消注册（保留物理文件），勾选「物理删除」会移到 `skills/.trash/`
 
 ---
@@ -251,6 +251,12 @@ Agent 的工具调用被自动观察（`data/habits/observations.jsonl`），攒
 
 **续写既有会话（触发器的高级用法）**：创建触发器时填可选的"续写会话 ID"（`sess_…`，对话页会话列表可见）——触发不再每次开新对话，而是把任务作为新消息投递到该会话，从最近 checkpoint 续接上下文。适合周期任务形成连续记录：每日价格巡检（配 price-watch 技能）写进同一价格日志、每周复盘（weekly-review-planning）落在同一条周报线上。
 
+**触发器的三条护栏（默认开）**：
+
+- **防重叠**：上一轮的 run 还没跑完（含等审批、等回答）时，到期的这一次不发射，记为"因重叠跳过"；webhook 此时回 409，错误码 `TRIGGER_OVERLAP_SKIPPED`（稍后再试即可）。需要叠着跑的用法目前没有开关。
+- **逐次执行记录**：每个触发器保留最近 200 条（时间、对应的 run、发射 / 跳过 / 失败 / 超时、原因）。「连接器 → 触发器」卡片上点「最近执行」可查；接口 `GET /api/triggers/:id/executions?limit=20`。
+- **单轮时限（可选）**：创建时填"单轮时限（分钟）"，或之后在卡片上改（接口 `PATCH /api/triggers/:id`，body `{"maxDurationMin": 30}`；`null` = 不限）。到了时限这一轮还没跑完，就按取消收尾：结束原因记为 `time_limit`，对话页会说明这不是你手动取消的。需要写权限的定时任务建议配上它。
+
 ### 9.5 斜杠命令（用户快捷指令）
 
 `data/commands/*.md`（首启自动播种 `/research` `/plan` `/review` `/brief` 四条）。聊天输入 `/research 量子计算` 会把命令模板展开成完整任务再执行（事件流 `run.created` 带 `expandedFrom` 留痕）。模板支持 `$ARGUMENTS`（全部参数）与 `$1..$9`（按词取参）。`GET /api/commands` 列出全部命令。
@@ -263,6 +269,7 @@ Agent 的工具调用被自动观察（`data/habits/observations.jsonl`），攒
 
 - **`coral pause [原因]`** 拉闸：所有新任务（含触发器/cron）被拒，运行中的不受影响；**`coral resume`** 解除。doctor 会提示当前是否拉闸中。
 - 审批时传 `scope: "session"`（`POST /api/runs/:id/approvals/:aid` body `{approved:true, scope:"session"}`）= 本服务会话内同工作区同工具自动放行（事件 `tool.approval_auto` 留痕）；`DELETE /api/approvals/session-rules` 清空记忆。
+- **拒绝并说明**：拒绝时可以留一句说明（body `{approved:false, reason:"换个文件名，别覆盖原文件"}`）。说明会出现在模型看到的工具结果里——模型据此改做法，而不是硬失败或放弃。对话页、审批中心、Workflow 页的审批卡片上都有理由框；不填时文案与原来一样。
 
 ### 9.8 运维 API
 

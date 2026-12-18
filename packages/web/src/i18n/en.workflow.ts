@@ -78,6 +78,7 @@ edges:
   'workflow.approvalWaiting': ' is waiting for approval — you may edit its parameters and approve (you can also handle it in Approval Center)',
   'workflow.approve': 'Approve and continue',
   'workflow.reject': 'Reject',
+  'workflow.rejectReasonPlaceholder': 'Reason for rejecting (optional) — it tells the model why, and what to change',
   // Error messages (in-page error box)
   'workflow.errGoalRequired': 'Fill in the goal description in the run panel first',
   'workflow.errCompileFailed': 'AI Compose failed: {msg}',

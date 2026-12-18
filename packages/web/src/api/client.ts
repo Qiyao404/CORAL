@@ -1,7 +1,10 @@
 const BASE_URL = '/api';
 
 interface RequestOptions extends RequestInit {
-  /** 自动附加 X-Confirm-Builtin 头（仅删除/编辑内置 Skill 时） */
+  /**
+   * 编辑 / 删除内置 Skill 时传技能名：先取一枚服务端签发的一次性令牌（绑定技能与动作、用一次就作废），
+   * 再随请求带上。用户自己的技能不传。
+   */
   confirmBuiltin?: string;
   /** raw response（不解析 JSON） */
   raw?: boolean;
@@ -20,7 +23,15 @@ async function request<T>(url: string, options?: RequestOptions): Promise<T> {
     headers['Content-Type'] = headers['Content-Type'] || 'application/json';
   }
   if (options?.confirmBuiltin) {
-    headers['X-Confirm-Builtin'] = options.confirmBuiltin;
+    // 先取令牌再发真正的请求；取不到（服务端拒绝、网络失败）就直接抛出去，后面的请求不发
+    const action = String(options.method ?? 'GET').toUpperCase() === 'DELETE' ? 'delete' : 'edit';
+    const issued = await request<{ token: string }>(`/skills/${encodeURIComponent(options.confirmBuiltin)}/confirm-token`, {
+      method: 'POST',
+      body: JSON.stringify({ action }),
+      ...(options.signal ? { signal: options.signal } : {}),
+      ...(options.timeoutMs ? { timeoutMs: options.timeoutMs } : {}),
+    });
+    headers['X-Confirm-Token'] = issued.token;
   }
   const res = await fetch(`${BASE_URL}${url}`, {
     ...options,
@@ -296,10 +307,11 @@ export const api = {
     request<any>(`/runs/${runId}`, { method: 'DELETE' }),
   deleteSession: (sessionId: string) =>
     request<any>(`/sessions/${sessionId}`, { method: 'DELETE' }),
-  resolveApproval: (runId: string, approvalId: string, approved: boolean, input?: Record<string, any>) =>
+  // reason = 拒绝时留的说明（"拒绝并说明"）：原样交给服务端，由它回给模型
+  resolveApproval: (runId: string, approvalId: string, approved: boolean, input?: Record<string, any>, reason?: string) =>
     request<any>(`/runs/${runId}/approvals/${approvalId}`, {
       method: 'POST',
-      body: JSON.stringify({ approved, ...(input ? { input } : {}) }),
+      body: JSON.stringify({ approved, ...(input ? { input } : {}), ...(!approved && reason && reason.trim() ? { reason: reason.trim() } : {}) }),
     }),
 
   // ─── M2：Graph 模式 ───────────────────────────────────────
@@ -343,8 +355,13 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ fromSeq, ...(instruction ? { instruction } : {}) }),
     }),
-  createTrigger: (payload: { name: string; kind: string; spec: string; action: { mode: string; goal: string } }) =>
+  // 触发器（2026-12-18 三条护栏）：创建时可带单轮时限；可改时限；可查逐次执行记录（发射 / 跳过 / 失败 / 超时）
+  createTrigger: (payload: { name: string; kind: string; spec: string; action: { mode: string; goal: string; sessionId?: string }; maxDurationMin?: number | null }) =>
     request<any>('/triggers', { method: 'POST', body: JSON.stringify(payload) }),
+  setTriggerLimit: (id: string, maxDurationMin: number | null) =>
+    request<any>(`/triggers/${id}`, { method: 'PATCH', body: JSON.stringify({ maxDurationMin }) }),
+  listTriggerExecutions: (id: string, limit = 20) =>
+    request<{ items: Array<{ firedAt: string; runId: string | null; status: string; detail: string | null }> }>(`/triggers/${id}/executions?limit=${limit}`),
   toggleTrigger: (id: string, enabled: boolean) =>
     request<any>(`/triggers/${id}`, { method: 'PATCH', body: JSON.stringify({ enabled }) }),
   deleteTrigger: (id: string) =>

@@ -70,4 +70,9 @@ describe('deriveRunView · 终态与派生字段', () => {
   it('取消：状态为 cancelled', () => {
     expect(deriveRunView([ev(1, 'run.cancelled')]).runStatus).toBe('cancelled');
   });
+
+  it('触发器单轮时限到期的取消：endReason = time_limit（界面据此说明不是用户手动取消的）；用户取消不带这个原因', () => {
+    expect(deriveRunView([ev(1, 'run.cancelled', { reason: 'trigger_time_limit' })])).toMatchObject({ runStatus: 'cancelled', endReason: 'time_limit' });
+    expect(deriveRunView([ev(1, 'run.cancelled', { reason: 'user_cancelled' })]).endReason).toBeNull();
+  });
 });

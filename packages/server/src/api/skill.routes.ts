@@ -13,8 +13,12 @@ import {
   PathTraversalError,
   manifestToFrontmatter,
 } from '../skill-runtime/skill-writer.js';
-
-const CONFIRM_HEADER = 'x-confirm-builtin';
+import {
+  SKILL_CONFIRM_TOKEN_HEADER as CONFIRM_HEADER,
+  issueSkillConfirmToken,
+  verifySkillConfirmToken,
+  type SkillConfirmAction,
+} from '../security/skill-confirm-token.js';
 
 export function registerSkillRoutes(
   app: FastifyInstance,
@@ -101,6 +105,37 @@ export function registerSkillRoutes(
 
   // ─── v1.1.0 CRUD ────────────────────────────────────────
 
+  /**
+   * 内置技能的二次确认：编辑 / 删除必须带为本技能、本动作签发的一次性令牌（security/skill-confirm-token.ts）。
+   * 原先是"在请求头里写上技能名"——名字谁都能写，拦不住任何自己拼请求的调用方。
+   */
+  const builtinGuard = (token: string | undefined, name: string, action: SkillConfirmAction, verb: string) => {
+    const why = token ? verifySkillConfirmToken(token, name, action) : `缺少令牌（请求头 ${CONFIRM_HEADER}）`;
+    if (!why) return null;
+    return {
+      error: `内置 Skill ${verb}需要二次确认：先取一枚一次性令牌（POST /api/skills/${name}/confirm-token，action 填 "${action}"），再在请求头 ${CONFIRM_HEADER} 里带上。本次被拒的原因：${why}`,
+      code: 'BUILTIN_GUARD',
+    };
+  };
+
+  // 取二次确认用的一次性令牌（界面在用户点了确认之后现取一枚）。这是写接口：运行时自己发的请求取不到
+  app.post('/api/skills/:name/confirm-token', async (request, reply) => {
+    const { name } = request.params as any;
+    const body = (request.body || {}) as { action?: string };
+    try {
+      validateSkillName(name);
+    } catch (err: any) {
+      return reply.status(400).send({ error: err.message, code: err.code });
+    }
+    if (body.action !== 'edit' && body.action !== 'delete') {
+      return reply.status(400).send({ error: 'action 必须是 "edit" 或 "delete"', code: 'BAD_ACTION' });
+    }
+    if (!registry.getByName(name)) {
+      return reply.status(404).send({ error: `Skill "${name}" 不存在` });
+    }
+    return issueSkillConfirmToken(name, body.action);
+  });
+
   // PUT 编辑（含 builtin 二次确认守卫）
   app.put('/api/skills/:name', async (request, reply) => {
     const { name } = request.params as any;
@@ -118,13 +153,8 @@ export function registerSkillRoutes(
     }
 
     if (existing.source === 'builtin') {
-      const headerVal = (request.headers[CONFIRM_HEADER] as string) || '';
-      if (headerVal !== name) {
-        return reply.status(403).send({
-          error: `内置 Skill 编辑需要二次确认，请在请求头 ${CONFIRM_HEADER} 写入 "${name}"`,
-          code: 'BUILTIN_GUARD',
-        });
-      }
+      const denied = builtinGuard(request.headers[CONFIRM_HEADER] as string | undefined, name, 'edit', '编辑');
+      if (denied) return reply.status(403).send(denied);
     }
 
     if (!body.frontmatter || typeof body.frontmatter !== 'object') {
@@ -181,13 +211,8 @@ export function registerSkillRoutes(
     }
 
     if (existing.source === 'builtin') {
-      const headerVal = (request.headers[CONFIRM_HEADER] as string) || '';
-      if (headerVal !== name) {
-        return reply.status(403).send({
-          error: `内置 Skill 删除需要二次确认，请在请求头 ${CONFIRM_HEADER} 写入 "${name}"`,
-          code: 'BUILTIN_GUARD',
-        });
-      }
+      const denied = builtinGuard(request.headers[CONFIRM_HEADER] as string | undefined, name, 'delete', '删除');
+      if (denied) return reply.status(403).send(denied);
     }
 
     try {

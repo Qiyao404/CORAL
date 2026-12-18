@@ -256,6 +256,8 @@ export function deriveRunView(events: RunEventItem[]) {
       }
       case 'run.cancelled':
         runStatus = 'cancelled';
+        // 触发器的单轮时限到期（2026-12-18）：取消事件里带专门的原因——界面据此说明不是用户手动取消的
+        if (p.reason === 'trigger_time_limit') endReason = 'time_limit';
         break;
       default:
         break;

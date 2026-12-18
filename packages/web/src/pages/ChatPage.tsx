@@ -619,10 +619,11 @@ export default function ChatPage() {
     setPending(null);
   };
 
-  const decide = async (approvalId: string, approved: boolean) => {
+  // 拒绝时可以留一句说明：模型据此改做法，而不是硬失败或放弃
+  const decide = async (approvalId: string, approved: boolean, reason?: string) => {
     if (!activeRunId) return;
     try {
-      await api.resolveApproval(activeRunId, approvalId, approved);
+      await api.resolveApproval(activeRunId, approvalId, approved, undefined, reason);
     } catch (err: any) {
       alert(t('chat.approvalFailed', { message: err.message }));
     }
@@ -1465,6 +1466,48 @@ function statusLabel(s: string): string {
 }
 
 /** 单个 run 的直播视图（goal + todo + 工具卡 + 审批 + 最终回答） */
+/** 待审批卡片：拒绝时可以留一句说明——模型据此改做法，而不是硬失败或放弃（"拒绝并说明"） */
+function PendingApprovalCard({ a, onDecide }: {
+  a: { approvalId: string; tool: string; input: unknown; diff?: string | null; alwaysConfirm?: boolean };
+  onDecide: (approvalId: string, approved: boolean, reason?: string) => void;
+}) {
+  const { t } = useI18n();
+  const [reason, setReason] = useState('');
+  return (
+    <Card className="!p-4 border-status-warn/40">
+      <h3 className="text-sm font-semibold text-status-warn mb-2 flex items-center gap-1.5">
+        <ShieldAlert className="w-4 h-4" /> {t('chat.approvalNeeded', { tool: a.tool })}
+      </h3>
+      {/* 必须人工确认的审批（如把记忆标成"你已确认"）：写明它每次都要本人批准，不会自动放行 */}
+      {a.alwaysConfirm && <p className="text-[11px] text-fg-muted mb-2">{t('chat.approvalHumanOnly')}</p>}
+      {a.diff ? (
+        <pre className="bg-bg-panel/60 rounded-lg p-3 text-[11px] font-mono overflow-auto max-h-64 whitespace-pre-wrap break-all border border-glass-border">
+          {a.diff.split('\n').map((line, i) => (
+            <div key={i} className={
+              line.startsWith('+') ? 'text-status-success bg-status-success/5' :
+              line.startsWith('-') ? 'text-status-danger bg-status-danger/5' : 'text-fg-secondary'
+            }>{line || ' '}</div>
+          ))}
+        </pre>
+      ) : (
+        <pre className="bg-bg-panel/60 rounded-lg p-3 text-[11px] font-mono text-fg-secondary overflow-auto max-h-40 whitespace-pre-wrap break-all">
+          {JSON.stringify(a.input, null, 2)}
+        </pre>
+      )}
+      <input
+        value={reason}
+        onChange={e => setReason(e.target.value)}
+        placeholder={t('chat.rejectReasonPlaceholder')}
+        className="w-full glass border border-glass-border rounded-lg px-2 py-1.5 text-xs text-fg-primary outline-none focus:border-brand/40"
+      />
+      <div className="flex gap-2 mt-3 justify-end">
+        <Button size="sm" variant="ghost" onClick={() => onDecide(a.approvalId, false, reason)}>{t('chat.reject')}</Button>
+        <Button size="sm" onClick={() => onDecide(a.approvalId, true)}>{t('chat.approveExecution')}</Button>
+      </div>
+    </Card>
+  );
+}
+
 function RunLiveView({
   goal,
   attachments,
@@ -1491,7 +1534,7 @@ function RunLiveView({
   /** 当前这一步的思考过程直播；没有（模型不输出思考过程）或不是同一步时为 null */
   reasoning?: ReasoningLive | null;
   onReportNow?: () => void;
-  onDecide: (approvalId: string, approved: boolean) => void;
+  onDecide: (approvalId: string, approved: boolean, reason?: string) => void;
   onContinue?: () => void;
 }) {
   const [openCards, setOpenCards] = useState<Set<string>>(new Set());
@@ -1542,31 +1585,7 @@ function RunLiveView({
       {thinking && !view.runStatus && <ThinkingIndicator since={thinking.since} reasoning={reasoning ?? null} />}
 {/* 审批卡片 */}
       {view.pendingApprovals.map(a => (
-        <Card key={a.approvalId} className="!p-4 border-status-warn/40">
-          <h3 className="text-sm font-semibold text-status-warn mb-2 flex items-center gap-1.5">
-            <ShieldAlert className="w-4 h-4" /> {t('chat.approvalNeeded', { tool: a.tool })}
-          </h3>
-          {/* 必须人工确认的审批（如把记忆标成"你已确认"）：写明它每次都要本人批准，不会自动放行 */}
-          {a.alwaysConfirm && <p className="text-[11px] text-fg-muted mb-2">{t('chat.approvalHumanOnly')}</p>}
-          {a.diff ? (
-            <pre className="bg-bg-panel/60 rounded-lg p-3 text-[11px] font-mono overflow-auto max-h-64 whitespace-pre-wrap break-all border border-glass-border">
-              {a.diff.split('\n').map((line, i) => (
-                <div key={i} className={
-                  line.startsWith('+') ? 'text-status-success bg-status-success/5' :
-                  line.startsWith('-') ? 'text-status-danger bg-status-danger/5' : 'text-fg-secondary'
-                }>{line || ' '}</div>
-              ))}
-            </pre>
-          ) : (
-            <pre className="bg-bg-panel/60 rounded-lg p-3 text-[11px] font-mono text-fg-secondary overflow-auto max-h-40 whitespace-pre-wrap break-all">
-              {JSON.stringify(a.input, null, 2)}
-            </pre>
-          )}
-          <div className="flex gap-2 mt-3 justify-end">
-            <Button size="sm" variant="ghost" onClick={() => onDecide(a.approvalId, false)}>{t('chat.reject')}</Button>
-            <Button size="sm" onClick={() => onDecide(a.approvalId, true)}>{t('chat.approveExecution')}</Button>
-          </div>
-        </Card>
+        <PendingApprovalCard key={a.approvalId} a={a} onDecide={onDecide} />
       ))}
 
       {/* 创新①：流式直播中的回答 */}
@@ -1606,6 +1625,9 @@ function RunLiveView({
                   <Button size="sm" variant="secondary" onClick={onContinue}>{t('chat.continueRun')}</Button>
                 )}
               </div>
+            )}
+            {view.endReason === 'time_limit' && (
+              <p className="mt-2 text-xs text-status-warn">{t('chat.timeLimitExceeded')}</p>
             )}
             {/* 结果可信度：抓取失败较多时在回答旁提醒（网络层失败 ≥5 次的评测题正确率比零失败的低约 10 个百分点） */}
             {view.runStatus === 'completed' && view.endReason === 'final_answer' && view.fetchFailures.total >= FETCH_FAILURE_WARN_AT && (

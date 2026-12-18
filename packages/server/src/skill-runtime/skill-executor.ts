@@ -140,6 +140,11 @@ export class SkillExecutor {
   }
 
   /** 入参里的网址（一层字段里的字符串 / 字符串数组）有没有被出站策略拒绝的；有则返回给模型的话，没有返回空 */
+  /** 某技能此刻在注册表里的那一版（技能热重载后就是新版；没注册返回 null）——工具事件记"用的哪一版"时现取 */
+  currentManifest(skillName: string) {
+    return this.registry.getByName(skillName);
+  }
+
   private async blockedInputUrl(input: unknown): Promise<string | null> {
     for (const url of extractHttpUrls(input)) {
       const verdict = await guardDestination(url);

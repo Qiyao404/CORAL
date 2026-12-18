@@ -78,6 +78,7 @@ edges:
   'workflow.approvalWaiting': ' 等待审批 — 可修改参数后通过（也可到「审批中心」处理）',
   'workflow.approve': '通过并继续',
   'workflow.reject': '拒绝',
+  'workflow.rejectReasonPlaceholder': '拒绝理由（可选）——会告诉模型为什么被拒、该怎么改',
   // 错误提示（页面内错误框）
   'workflow.errGoalRequired': '请先在运行面板填写目标描述',
   'workflow.errCompileFailed': 'AI 编排失败: {msg}',

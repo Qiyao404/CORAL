@@ -38,6 +38,11 @@ export function makeSkillTool(manifest: ParsedSkillManifest, executor: SkillExec
       ? manifest.inputSchema
       : { type: 'object', properties: {} },
     source: 'skill',
+    // 调用当时现取注册表里的那一版（技能热重载很快，建工具时的那份可能已经旧了）
+    traceInfo: () => {
+      const current = executor.currentManifest(manifest.name) ?? manifest;
+      return { skill: { name: current.name, version: current.version, contentHash: current.contentHash } };
+    },
     // 接收模型代码却未声明沙箱：恒审批（且下方 invoke 仍会拒绝 — 审批不是沙箱的替代品）
     permission: manifest.humanGate || unsandboxedCode ? 'approval' : 'auto',
     ...(Object.keys(toolEffects).length ? { effects: toolEffects } : {}),

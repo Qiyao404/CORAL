@@ -39,15 +39,52 @@ export interface ScheduleRow {
   last_error: string | null;
   created_at: string;
   updated_at: string;
+  /** 最近一次真正发射出来的 run（防重叠：它还活着就跳过下一次） */
+  last_run_id?: string | null;
+  /** 单轮时限（分钟）；NULL = 不限 */
+  max_duration_min?: number | null;
 }
+
+export type TriggerExecutionStatus = 'started' | 'skipped' | 'failed' | 'timed_out';
+
+/** 逐次执行记录：这一次是发射了、跳过了、失败了，还是超时被取消 */
+export interface TriggerExecution {
+  id: string;
+  scheduleId: string;
+  firedAt: string;
+  runId: string | null;
+  status: TriggerExecutionStatus;
+  detail: string | null;
+  /** 只在超时被取消时有值：时限是多少毫秒 */
+  durationMs: number | null;
+}
+
+/** 超过单轮时限被取消时，写进 run 取消事件的原因标识 */
+export const TRIGGER_TIME_LIMIT_REASON = 'trigger_time_limit';
+/** 单轮时限的合法范围（分钟） */
+export const MAX_DURATION_MIN_LIMIT = 1440;
+/** 每个触发器保留多少条执行记录 */
+const EXECUTIONS_KEPT = 200;
 
 export interface FireContext {
   /** RunEngine.startRun（free）与 GraphRunService.startGraphRun（graph） */
   startRun: (action: TriggerAction, vars: Record<string, any>) => Promise<{ runId: string }>;
+  /** 上一轮的 run 还在跑吗（防重叠）。不提供 = 不做重叠检查 */
+  isRunActive?: (runId: string) => boolean;
+  /**
+   * 超过单轮时限：按取消收尾并标明原因。返回 true = 这次确实取消了（run 当时还活着）；
+   * 已经结束的 run 返回 false。不提供 = 时限不起作用。
+   */
+  cancelRun?: (runId: string, reason: string) => boolean;
 }
 
 function nowIso() { return new Date().toISOString(); }
 function stmt(sql: string) { return getDb().prepare(sql); }
+/** 单轮时限的合法取值：不填 / null = 不限；填了必须是 1–1440 的整数分钟 */
+function isValidMaxDuration(minutes: number | null | undefined): boolean {
+  if (minutes === undefined || minutes === null) return true;
+  return Number.isInteger(minutes) && minutes >= 1 && minutes <= MAX_DURATION_MIN_LIMIT;
+}
 
 /** cron 5 段（分 时 日 月 周）→ 下一触发时间；支持 * / 数字 , - （够用的子集，无 L W 等扩展） */
 export function nextCronTime(expr: string, from = new Date()): Date | null {
@@ -104,6 +141,8 @@ function parseField(field: string, [lo, hi]: [number, number]): Set<number> | nu
 export class TriggerService {
   private ctx: FireContext | null = null;
   private timer: NodeJS.Timeout | null = null;
+  /** 单轮时限的定时器（服务停掉时一并清掉） */
+  private deadlines = new Set<NodeJS.Timeout>();
 
   /** 注入 run 启动器（index.ts 接线时调用 — 服务不依赖具体引擎） */
   bind(ctx: FireContext): void {
@@ -125,6 +164,8 @@ export class TriggerService {
   stopLoop(): void {
     if (this.timer) clearInterval(this.timer);
     this.timer = null;
+    for (const t of this.deadlines) clearTimeout(t);
+    this.deadlines.clear();
   }
 
   // ─── CRUD ───
@@ -142,8 +183,13 @@ export class TriggerService {
     kind: TriggerKind;
     spec: string;
     action: TriggerAction;
+    /** 单轮时限（分钟，1–1440）；不填 = 不限 */
+    maxDurationMin?: number | null;
   }): { ok: boolean; message: string; schedule?: ScheduleRow } {
     if (!input.name?.trim()) return { ok: false, message: '名称必填' };
+    if (!isValidMaxDuration(input.maxDurationMin)) {
+      return { ok: false, message: `单轮时限须为 1–${MAX_DURATION_MIN_LIMIT} 的整数分钟（留空 = 不限）` };
+    }
     // 校验 spec
     if (input.kind === 'interval') {
       const sec = parseInt(input.spec, 10);
@@ -165,14 +211,36 @@ export class TriggerService {
     const id = input.kind === 'webhook' ? `hook_${nanoid(12)}` : `sch_${nanoid(10)}`;
     const ts = nowIso();
     const next = this.computeNext(input.kind, input.spec);
-    stmt(`INSERT INTO schedules (id, name, enabled, kind, spec, action_json, next_fire_at, created_at, updated_at)
-          VALUES (?, ?, 1, ?, ?, ?, ?, ?, ?)`).run(
+    stmt(`INSERT INTO schedules (id, name, enabled, kind, spec, action_json, next_fire_at, created_at, updated_at, max_duration_min)
+          VALUES (?, ?, 1, ?, ?, ?, ?, ?, ?, ?)`).run(
       id, input.name.trim(), input.kind,
       input.kind === 'webhook' ? '' : input.spec,
       JSON.stringify(input.action),
-      next ? next.toISOString() : null, ts, ts
+      next ? next.toISOString() : null, ts, ts,
+      input.maxDurationMin ?? null
     );
     return { ok: true, message: `已创建 ${id}`, schedule: this.get(id)! };
+  }
+
+  /** 改单轮时限：分钟数；null = 不限 */
+  setMaxDuration(id: string, minutes: number | null): { ok: boolean; message: string } {
+    const row = this.get(id);
+    if (!row) return { ok: false, message: '触发器不存在' };
+    if (!isValidMaxDuration(minutes)) {
+      return { ok: false, message: `单轮时限须为 1–${MAX_DURATION_MIN_LIMIT} 的整数分钟（留空 = 不限）` };
+    }
+    stmt(`UPDATE schedules SET max_duration_min = ?, updated_at = ? WHERE id = ?`).run(minutes ?? null, nowIso(), id);
+    return { ok: true, message: minutes ? `单轮时限已设为 ${minutes} 分钟` : '已取消单轮时限' };
+  }
+
+  /** 某个触发器的逐次执行记录（新的在前；默认 20 条，最多保留数） */
+  listExecutions(scheduleId: string, limit = 20): TriggerExecution[] {
+    const rows = stmt(`SELECT * FROM trigger_executions WHERE schedule_id = ? ORDER BY fired_at DESC, rowid DESC LIMIT ?`)
+      .all(scheduleId, Math.max(1, Math.min(Math.trunc(limit) || 20, EXECUTIONS_KEPT))) as Array<any>;
+    return rows.map(r => ({
+      id: r.id, scheduleId: r.schedule_id, firedAt: r.fired_at, runId: r.run_id ?? null,
+      status: r.status, detail: r.detail ?? null, durationMs: r.duration_ms ?? null,
+    }));
   }
 
   setEnabled(id: string, enabled: boolean): { ok: boolean; message: string } {
@@ -198,8 +266,8 @@ export class TriggerService {
       .all(now.toISOString()) as ScheduleRow[]);
     let fired = 0;
     for (const row of due) {
-      const ok = await this.fire(row, {});
-      if (ok) fired++;
+      const result = await this.fire(row, {});
+      if (result.runId) fired++;
     }
     return fired;
   }
@@ -209,14 +277,32 @@ export class TriggerService {
     const row = this.get(id);
     if (!row || row.kind !== 'webhook') return { ok: false, message: 'webhook 不存在' };
     if (!row.enabled) return { ok: false, message: 'webhook 已停用' };
-    const runId = await this.fire(row, { body });
-    return runId
-      ? { ok: true, message: '已触发', runId }
-      : { ok: false, message: row.last_error ?? '触发失败' };
+    const result = await this.fire(row, { body });
+    return result.runId
+      ? { ok: true, message: '已触发', runId: result.runId }
+      : { ok: false, message: result.message };
   }
 
-  private async fire(row: ScheduleRow, vars: Record<string, any>): Promise<string | null> {
-    if (!this.ctx) return null;
+  /**
+   * 发射一次。三条护栏：
+   *  ① 上一轮的 run 还活着 → 跳过这一次（记一条"因重叠跳过"，下次时间照常推进）；
+   *  ② 每次发射（成功 / 跳过 / 失败）都记一条执行记录；
+   *  ③ 设了单轮时限 → 到点还在跑就取消，记录标为超时。
+   */
+  private async fire(row: ScheduleRow, vars: Record<string, any>): Promise<{ runId: string | null; skipped: boolean; message: string }> {
+    if (!this.ctx) return { runId: null, skipped: false, message: '触发器未接线' };
+
+    const previous = row.last_run_id ?? null;
+    if (previous && this.ctx.isRunActive?.(previous)) {
+      const message = `上一轮（${previous}）还在运行，本次跳过`;
+      this.recordExecution(row.id, { runId: previous, status: 'skipped', detail: message });
+      // 跳过的这一次：推进下次时间（不然每一拍都会再来试），不计入触发次数，不动 last_run_id
+      const nextAfterSkip = this.computeNext(row.kind, row.spec);
+      stmt(`UPDATE schedules SET next_fire_at = ?, updated_at = ? WHERE id = ?`)
+        .run(nextAfterSkip ? nextAfterSkip.toISOString() : null, nowIso(), row.id);
+      return { runId: null, skipped: true, message };
+    }
+
     try {
       const action = JSON.parse(row.action_json) as TriggerAction;
       // webhook body 变量：goal 里的 {{key}} 替换（浅层字符串替换即可）
@@ -226,16 +312,46 @@ export class TriggerService {
       }
       const { runId } = await this.ctx.startRun({ ...action, goal }, vars);
       const next = this.computeNext(row.kind, row.spec);
-      stmt(`UPDATE schedules SET last_fired_at = ?, next_fire_at = ?, fire_count = fire_count + 1, last_error = NULL, updated_at = ? WHERE id = ?`)
-        .run(nowIso(), next ? next.toISOString() : null, nowIso(), row.id);
-      return runId;
+      stmt(`UPDATE schedules SET last_run_id = ?, last_fired_at = ?, next_fire_at = ?, fire_count = fire_count + 1, last_error = NULL, updated_at = ? WHERE id = ?`)
+        .run(runId, nowIso(), next ? next.toISOString() : null, nowIso(), row.id);
+      this.recordExecution(row.id, { runId, status: 'started' });
+      if (row.max_duration_min) this.armDeadline(row.id, runId, row.max_duration_min);
+      return { runId, skipped: false, message: '已触发' };
     } catch (err: any) {
       // 终审 P2：失败也推进 next_fire_at（永久性错误不再每 60s 热循环重试）
+      const detail = String(err?.message ?? err).slice(0, 500);
       const nextAfterFail = this.computeNext(row.kind, row.spec);
       stmt(`UPDATE schedules SET last_error = ?, next_fire_at = ?, updated_at = ? WHERE id = ?`)
-        .run(String(err?.message ?? err).slice(0, 500), nextAfterFail ? nextAfterFail.toISOString() : null, nowIso(), row.id);
-      return null;
+        .run(detail, nextAfterFail ? nextAfterFail.toISOString() : null, nowIso(), row.id);
+      this.recordExecution(row.id, { status: 'failed', detail });
+      return { runId: null, skipped: false, message: detail };
     }
+  }
+
+  /** 记一条执行记录，并把这个触发器的记录裁到保留条数 */
+  private recordExecution(scheduleId: string, e: { runId?: string | null; status: TriggerExecutionStatus; detail?: string | null }): void {
+    stmt(`INSERT INTO trigger_executions (id, schedule_id, fired_at, run_id, status, detail) VALUES (?, ?, ?, ?, ?, ?)`)
+      .run(`tex_${nanoid(12)}`, scheduleId, nowIso(), e.runId ?? null, e.status, e.detail ?? null);
+    stmt(`DELETE FROM trigger_executions WHERE schedule_id = ? AND id NOT IN (
+            SELECT id FROM trigger_executions WHERE schedule_id = ? ORDER BY fired_at DESC, rowid DESC LIMIT ${EXECUTIONS_KEPT})`)
+      .run(scheduleId, scheduleId);
+  }
+
+  /** 单轮时限：到点还在跑 → 取消并标明原因；到点前已结束 → 什么都不做 */
+  private armDeadline(scheduleId: string, runId: string, minutes: number): void {
+    const limitMs = minutes * 60_000;
+    const timer = setTimeout(() => {
+      this.deadlines.delete(timer);
+      const ctx = this.ctx;
+      if (!ctx?.cancelRun) return;
+      // 没接"还在跑"的判断时无从得知 run 的状态：交给 cancelRun 自己判断（它对已结束的 run 返回 false）
+      if (ctx.isRunActive && !ctx.isRunActive(runId)) return;
+      if (!ctx.cancelRun(runId, TRIGGER_TIME_LIMIT_REASON)) return;
+      stmt(`UPDATE trigger_executions SET status = 'timed_out', detail = ?, duration_ms = ? WHERE schedule_id = ? AND run_id = ? AND status = 'started'`)
+        .run(`超过单轮时限（${minutes} 分钟），已取消`, limitMs, scheduleId, runId);
+    }, limitMs);
+    timer.unref?.();
+    this.deadlines.add(timer);
   }
 
   private computeNext(kind: TriggerKind, spec: string): Date | null {

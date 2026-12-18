@@ -15,32 +15,15 @@ import { SkillBuilderService } from './services/skill-builder-service.js';
 import { RunEngine } from './kernel/run-engine.js';
 import { GraphRunService } from './services/graph-run-service.js';
 import { McpClientService } from './services/mcp-client-service.js';
-import { registerMcpRoutes } from './api/mcp.routes.js';
 import { TriggerService } from './services/trigger-service.js';
-import { registerTriggerRoutes } from './api/trigger.routes.js';
 import { RunStore } from './store/run-store.js';
 import { RunEventStore } from './store/run-event-store.js';
 import { CheckpointStore } from './store/checkpoint-store.js';
-import { registerRunRoutes } from './api/run.routes.js';
-import { registerWorkspaceRoutes } from './api/workspace.routes.js';
-import { registerWorkspaceFileRoutes } from './api/workspace-file.routes.js';
-import { registerMemoryRoutes } from './api/memory.routes.js';
-import { registerRunExportRoutes } from './api/run-export.routes.js';
 import { makeWsOriginGuard } from './api/ws-origin.js';
 import { installSelfRequestGuard } from './security/self-stamp.js';
+import { registerApiRoutes } from './api/index.js';
 import { ensureLlmConfigsInitialized } from './services/llm-config-service.js';
 import { getCompanyProfile } from './services/company-profile-service.js';
-import { registerTaskRoutes } from './api/task.routes.js';
-import { registerSkillRoutes } from './api/skill.routes.js';
-import { registerEventRoutes } from './api/event.routes.js';
-import { registerSystemRoutes } from './api/system.routes.js';
-import { registerSkillBuilderRoutes } from './api/skill-builder.routes.js';
-import { registerSkillImportRoutes } from './api/skill-import.routes.js';
-import { registerCompanyProfileRoutes } from './api/company-profile.routes.js';
-import { registerUserProfileRoutes } from './api/company-profile.routes.js';
-import { registerOpsRoutes } from './api/ops.routes.js';
-import { registerHooksRoutes } from './api/hooks.routes.js';
-import { registerEvolutionRoutes } from './api/evolution.routes.js';
 import { seedAgentPresets } from './services/agent-presets.js';
 import { seedSlashCommands } from './services/slash-commands.js';
 import { closeDb } from './store/db.js';
@@ -205,21 +188,7 @@ async function main() {
     console.log(`[静态] 已托管 Web 构建产物: ${publicDir}`);
   }
 
-  // 注册 API 路由
-  registerTaskRoutes(app, planningEngine, dagScheduler, runEngine);
-  registerSkillRoutes(app, registry, executor);
-  registerEventRoutes(app);
-  registerSystemRoutes(app, registry);
-  registerSkillBuilderRoutes(app, skillBuilderService);
-  registerSkillImportRoutes(app, registry);
-  registerCompanyProfileRoutes(app);
-  registerUserProfileRoutes(app);
-  registerRunRoutes(app, runEngine, graphRunService);
-  registerOpsRoutes(app, runEngine, llmClient);
-  registerHooksRoutes(app, runEngine.hooks);
-  registerEvolutionRoutes(app, runEngine.evolutionService);
-  registerMcpRoutes(app, mcpClient);
-
+  // 全部 API 路由统一在这里注册（清单与分级由 api/__tests__/route-registry.test.ts 守着）
   // M3-5：触发器 — fire 即创建 run（free/graph 均可），60s 调度循环
   const triggerService = new TriggerService();
   triggerService.bind({
@@ -243,13 +212,30 @@ async function main() {
         ...(action.sessionId ? { sessionId: action.sessionId, continueSession: true } : {}),
       });
     },
+    // 防重叠：上一轮的 run 还活着（含等审批、等回答）就跳过这一次
+    isRunActive: runId => runEngine.isRunActive(runId) || graphRunService.isRunActive(runId),
+    // 单轮时限到期：按取消收尾，结束原因与取消事件里都标明是时限（图运行与普通运行各走各的取消入口）
+    cancelRun: (runId, reason) => {
+      const opts = { endReason: 'time_limit', eventReason: reason, note: '超过触发器设定的单轮时限' };
+      return runEngine.store.get(runId)?.mode === 'graph'
+        ? graphRunService.cancelGraphRun(runId, opts).cancelled
+        : runEngine.cancelRun(runId, opts).cancelled;
+    },
   });
   triggerService.startLoop();
-  registerTriggerRoutes(app, triggerService);
-  registerWorkspaceRoutes(app);
-  registerWorkspaceFileRoutes(app);
-  registerMemoryRoutes(app, { getSearch: () => runEngine.searchStore, getEvolution: () => runEngine.evolutionService });
-  registerRunExportRoutes(app, runEngine);
+
+  registerApiRoutes(app, {
+    registry,
+    executor,
+    planningEngine,
+    dagScheduler,
+    skillBuilderService,
+    runEngine,
+    graphRunService,
+    mcpClient,
+    llmClient,
+    triggerService,
+  });
 
   // WebSocket 事件推送。
   // Origin 校验在握手之前（路由级 preValidation — REG-31）：CORS 白名单管不到 WebSocket，

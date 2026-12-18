@@ -3,10 +3,12 @@ import type { TriggerService } from '../services/trigger-service.js';
 
 /**
  * M3-5：触发器 API。
- *  · GET/POST   /api/triggers             列表 / 创建（interval|cron|webhook）
- *  · PATCH      /api/triggers/:id         启停 { enabled }
- *  · DELETE     /api/triggers/:id         删除
- *  · POST       /api/hooks/:id            webhook 入站（body 变量注入 goal 的 {{key}}）
+ *  · GET/POST   /api/triggers                  列表 / 创建（interval|cron|webhook；可带单轮时限 maxDurationMin）
+ *  · PATCH      /api/triggers/:id              启停 { enabled } / 改单轮时限 { maxDurationMin }（null = 不限）
+ *  · GET        /api/triggers/:id/executions   逐次执行记录（发射 / 跳过 / 失败 / 超时）
+ *  · DELETE     /api/triggers/:id              删除
+ *  · POST       /api/hooks/:id                 webhook 入站（body 变量注入 goal 的 {{key}}）；
+ *                                              上一轮还没跑完时回 409（防重叠）
  */
 export function registerTriggerRoutes(app: FastifyInstance, triggers: TriggerService): void {
   app.get('/api/triggers', async () => ({ items: triggers.list() }));
@@ -17,6 +19,7 @@ export function registerTriggerRoutes(app: FastifyInstance, triggers: TriggerSer
       kind?: 'interval' | 'cron' | 'webhook';
       spec?: string;
       action?: { mode?: 'free' | 'graph'; goal?: string; graph?: string; workspaceId?: string; sessionId?: string };
+      maxDurationMin?: unknown;
     };
     if (typeof body.name !== 'string' || !['interval', 'cron', 'webhook'].includes(body.kind ?? '')) {
       return reply.status(400).send({ error: '需要 name 和 kind（interval/cron/webhook）' });
@@ -33,6 +36,7 @@ export function registerTriggerRoutes(app: FastifyInstance, triggers: TriggerSer
         // 续写既有会话（持久 inbox）：fire 不开新对话，投递到该会话续接上下文
         sessionId: body.action?.sessionId,
       },
+      maxDurationMin: readMaxDuration(body.maxDurationMin),
     });
     if (!r.ok) return reply.status(400).send({ error: r.message });
     return reply.status(201).send(r);
@@ -40,11 +44,28 @@ export function registerTriggerRoutes(app: FastifyInstance, triggers: TriggerSer
 
   app.patch('/api/triggers/:id', async (request, reply) => {
     const { id } = request.params as any;
-    const body = (request.body || {}) as { enabled?: boolean };
-    if (typeof body.enabled !== 'boolean') return reply.status(400).send({ error: '需要 enabled' });
-    const r = await triggers.setEnabled(id, body.enabled); // 审查 P1：漏 await 恒 404
-    if (!r.ok) return reply.status(404).send({ error: r.message });
-    return r;
+    const body = (request.body || {}) as { enabled?: unknown; maxDurationMin?: unknown };
+    const hasEnabled = 'enabled' in body;
+    const hasLimit = 'maxDurationMin' in body;
+    if (!hasEnabled && !hasLimit) return reply.status(400).send({ error: '需要 enabled 或 maxDurationMin' });
+    if (hasEnabled && typeof body.enabled !== 'boolean') return reply.status(400).send({ error: 'enabled 必须是布尔值' });
+    if (hasEnabled) {
+      const r = await triggers.setEnabled(id, body.enabled as boolean); // 审查 P1：漏 await 恒 404
+      if (!r.ok) return reply.status(404).send({ error: r.message });
+    }
+    if (hasLimit) {
+      const r = triggers.setMaxDuration(id, readMaxDuration(body.maxDurationMin));
+      if (!r.ok) return reply.status(r.message === '触发器不存在' ? 404 : 400).send({ error: r.message });
+    }
+    return { success: true, schedule: triggers.get(id) };
+  });
+
+  // 逐次执行记录：时间 / 对应的 run / 结果（发射、跳过、失败、超时）/ 说明
+  app.get('/api/triggers/:id/executions', async (request, reply) => {
+    const { id } = request.params as any;
+    if (!triggers.get(id)) return reply.status(404).send({ error: '触发器不存在' });
+    const limit = Number((request.query as any)?.limit);
+    return { items: triggers.listExecutions(id, Number.isFinite(limit) && limit > 0 ? limit : undefined) };
   });
 
   app.delete('/api/triggers/:id', async (request, reply) => {
@@ -59,7 +80,17 @@ export function registerTriggerRoutes(app: FastifyInstance, triggers: TriggerSer
     const { id } = request.params as any;
     const body = (request.body || {}) as Record<string, any>;
     const r = await triggers.fireWebhook(id, body); // 第二参就是 body 本体（服务内部再包 {body} 注入变量）
-    if (!r.ok) return reply.status(id.startsWith('hook_') ? 409 : 404).send({ error: r.message });
+    if (!r.ok) {
+      // 上一轮还在跑：这次没触发，但 webhook 本身没问题 → 409（调用方稍后再试）
+      const overlap = r.message.includes('还在运行');
+      return reply.status(id.startsWith('hook_') ? (overlap ? 409 : 400) : 404).send({ error: r.message, ...(overlap ? { code: 'TRIGGER_OVERLAP_SKIPPED' } : {}) });
+    }
     return { success: true, runId: r.runId };
   });
+}
+
+/** 单轮时限入参：只认数字或 null / 省略；别的类型一律判为不合法（交给服务层统一报错） */
+function readMaxDuration(value: unknown): number | null {
+  if (value === undefined || value === null || value === '') return null;
+  return typeof value === 'number' ? value : Number.NaN;
 }

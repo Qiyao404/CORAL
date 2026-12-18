@@ -50,10 +50,6 @@ except Exception:
 
 import requests
 from bs4 import BeautifulSoup
-import urllib3
-
-urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
-
 try:
     from selenium import webdriver
     from selenium.webdriver.common.by import By
@@ -428,7 +424,7 @@ def scrape_with_api(base_url, target_prefix, stop_prefix):
 
     proxies = _direct_proxies() if (FORCE_DIRECT and _is_no_proxy_url(base_url)) else None
     try:
-        resp = requests.get(base_url, headers=HEADERS, timeout=15, verify=False, proxies=proxies)
+        resp = requests.get(base_url, headers=HEADERS, timeout=15, proxies=proxies)
         resp.encoding = "utf-8"
         if resp.status_code != 200:
             return results
@@ -456,7 +452,7 @@ def scrape_with_api(base_url, target_prefix, stop_prefix):
         try:
             for page_num in range(1, 6):
                 payload = {"page": page_num, "size": 20, "order": "publish_time desc"}
-                api_resp = requests.post(api_url, json=payload, headers=HEADERS, timeout=8, verify=False, proxies=proxies)
+                api_resp = requests.post(api_url, json=payload, headers=HEADERS, timeout=8, proxies=proxies)
                 if api_resp.status_code != 200:
                     if page_num == 1:
                         break

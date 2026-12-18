@@ -24,6 +24,8 @@ export default function ApprovalsPage() {
   const [items, setItems] = useState<PendingItem[]>([]);
   const [loading, setLoading] = useState(false);
   const [edits, setEdits] = useState<Record<string, string>>({});
+  // 拒绝时留的说明（按审批各记一份）
+  const [reasons, setReasons] = useState<Record<string, string>>({});
 
   const refresh = useCallback(async () => {
     setLoading(true);
@@ -40,14 +42,14 @@ export default function ApprovalsPage() {
     return () => clearInterval(t);
   }, [refresh]);
 
-  const decide = async (runId: string, approvalId: string, approved: boolean) => {
+  const decide = async (runId: string, approvalId: string, approved: boolean, reason?: string) => {
     let input: any;
     const draft = edits[approvalId];
     if (approved && draft && draft.trim()) {
       try { input = JSON.parse(draft); } catch { alert(t('approvals.invalidJson')); return; }
     }
     try {
-      await api.resolveApproval(runId, approvalId, approved, input);
+      await api.resolveApproval(runId, approvalId, approved, input, reason);
       await refresh();
     } catch (err: any) {
       alert(t('approvals.failed', { msg: err.message }));
@@ -104,12 +106,18 @@ export default function ApprovalsPage() {
               />
             </>
           )}
+          <input
+            value={reasons[item.approvalId] ?? ''}
+            onChange={e => setReasons(prev => ({ ...prev, [item.approvalId]: e.target.value }))}
+            placeholder={t('approvals.rejectReasonPlaceholder')}
+            className="w-full glass border border-glass-border rounded-lg px-2 py-1.5 text-xs text-fg-primary outline-none focus:border-brand/40"
+          />
           <div className="flex gap-2">
             <button onClick={() => decide(item.runId, item.approvalId, true)}
               className="px-3 py-1.5 rounded-lg bg-status-success/90 text-white text-xs cursor-pointer hover:bg-status-success flex items-center gap-1">
               <CheckCircle2 className="w-3.5 h-3.5" /> {t('approvals.approve')}{item.kind === 'node' ? t('approvals.andContinue') : ''}
             </button>
-            <button onClick={() => decide(item.runId, item.approvalId, false)}
+            <button onClick={() => decide(item.runId, item.approvalId, false, reasons[item.approvalId])}
               className="px-3 py-1.5 rounded-lg bg-status-danger/90 text-white text-xs cursor-pointer hover:bg-status-danger flex items-center gap-1">
               <XCircle className="w-3.5 h-3.5" /> {t('approvals.deny')}
             </button>

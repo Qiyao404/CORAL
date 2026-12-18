@@ -77,7 +77,8 @@ interface PendingNodeApproval {
   input: Record<string, any>;
   /** run 目标（审批中心上下文） */
   goal: string;
-  resolve: (v: { approved: boolean; input?: Record<string, any> }) => void;
+  /** reason = 用户拒绝时留的说明（"拒绝并说明"） */
+  resolve: (v: { approved: boolean; input?: Record<string, any>; reason?: string }) => void;
 }
 
 const GRAPH_RUN_ACTIVE = new Set(['created', 'running', 'waiting_human']);
@@ -203,18 +204,25 @@ export class GraphRunService {
       .map(r => ({ runId: r.id, goal: r.goal, status: r.status, createdAt: r.created_at }));
   }
 
-  cancelGraphRun(runId: string): { ok: boolean; message: string } {
+  /** 取消图运行（幂等）。opts：取消的原因——不传 = 用户取消；触发器单轮时限到期时结束原因与事件里标明是时限 */
+  cancelGraphRun(runId: string, opts?: { endReason?: string; eventReason?: string; note?: string }): { ok: boolean; message: string; cancelled: boolean } {
     const run = this.deps.runStore.get(runId);
-    if (!run) return { ok: false, message: 'run 不存在' };
+    if (!run) return { ok: false, message: 'run 不存在', cancelled: false };
     if (!GRAPH_RUN_ACTIVE.has(run.status) && run.end_reason !== 'process_restarted') {
-      return { ok: true, message: `run 已处于终态（${run.status}）` };
+      return { ok: true, message: `run 已处于终态（${run.status}）`, cancelled: false };
     }
     abortTask(runId);
     this.rejectAllApprovals(runId, 'run 已取消');
     this.engines.get(runId)?.abortRunningNodes();
-    this.deps.runStore.update(runId, { status: 'cancelled', endReason: 'cancelled' });
-    this.emitRunEvent(runId, 'run.cancelled', { reason: 'user_cancelled' });
-    return { ok: true, message: 'run 已取消' };
+    this.deps.runStore.update(runId, { status: 'cancelled', endReason: opts?.endReason ?? 'cancelled' });
+    this.emitRunEvent(runId, 'run.cancelled', { reason: opts?.eventReason ?? 'user_cancelled', ...(opts?.note ? { note: opts.note } : {}) });
+    return { ok: true, message: 'run 已取消', cancelled: true };
+  }
+
+  /** 这个图运行还在跑吗（含等审批）——触发器的防重叠、单轮时限都看它 */
+  isRunActive(runId: string): boolean {
+    const run = this.deps.runStore.get(runId);
+    return Boolean(run) && GRAPH_RUN_ACTIVE.has(run!.status);
   }
 
   // ─── 审批中心（M2-4：跨 run 待审批列表 + 改参数续跑）─────────────
@@ -237,17 +245,18 @@ export class GraphRunService {
     }));
   }
 
-  /** 通过/拒绝；通过时可携带修改后的 input（改参数后继续） */
+  /** 通过/拒绝；通过时可携带修改后的 input（改参数后继续）；拒绝时可带用户的说明 */
   resolveApproval(
     runId: string,
     approvalId: string,
     approved: boolean,
-    input?: Record<string, any>
+    input?: Record<string, any>,
+    reason?: string
   ): boolean {
     const pending = this.pendingApprovals.get(approvalId);
     if (!pending || pending.runId !== runId) return false;
     this.pendingApprovals.delete(approvalId);
-    pending.resolve(approved ? { approved: true, input } : { approved: false });
+    pending.resolve(approved ? { approved: true, input } : { approved: false, ...(reason ? { reason } : {}) });
     return true;
   }
 
@@ -347,7 +356,7 @@ export class GraphRunService {
     def: GraphNodeDefinition,
     input: Record<string, any>,
     signal: AbortSignal
-  ): Promise<{ approved: boolean; input?: Record<string, any> }> {
+  ): Promise<{ approved: boolean; input?: Record<string, any>; reason?: string }> {
     const approvalId = nanoid(10);
     const run = this.deps.runStore.get(runId);
     this.deps.runStore.update(runId, { status: 'waiting_human' });
@@ -375,6 +384,7 @@ export class GraphRunService {
             node: def.id,
             approved: v.approved,
             ...(v.input ? { modifiedInput: true } : {}),
+            ...(v.reason ? { reason: v.reason } : {}),
           });
           resolve(v);
         },

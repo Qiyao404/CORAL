@@ -129,6 +129,7 @@ export default function WorkflowPage() {
   const [workspaces, setWorkspaces] = useState<Array<{ id: string; name: string }>>([]);
   const [workspaceId, setWorkspaceId] = useState<string>(() => localStorage.getItem('coral.graph.workspaceId') ?? '');
   const [inputDraft, setInputDraft] = useState(''); // 审批改参数的 JSON 草稿
+  const [rejectReason, setRejectReason] = useState(''); // 拒绝节点审批时留的说明
   const [openOutputs, setOpenOutputs] = useState<Set<string>>(new Set());
   const bottomRef = useRef<HTMLDivElement | null>(null);
 
@@ -245,21 +246,21 @@ export default function WorkflowPage() {
     }
   };
 
-  const decide = async (approvalId: string, approved: boolean) => {
+  const decide = async (approvalId: string, approved: boolean, reason?: string) => {
     if (!activeRunId) return;
     let input: any;
     if (approved && inputDraft.trim()) {
       try { input = JSON.parse(inputDraft); } catch { setError(t('workflow.errParamJson')); return; }
     }
     try {
-      await api.resolveApproval(activeRunId, approvalId, approved, input);
+      await api.resolveApproval(activeRunId, approvalId, approved, input, reason);
     } catch (err: any) {
       setError(err.message);
     }
   };
 
   // 审查 P2：审批对象切换时清空参数草稿（防把上一个审批的参数发给下一个）
-  useEffect(() => { setInputDraft(''); }, [(view as any).approval?.approvalId]);
+  useEffect(() => { setInputDraft(''); setRejectReason(''); }, [(view as any).approval?.approvalId]);
 
   const toggleOutput = (id: string) => setOpenOutputs(prev => {
     const next = new Set(prev);
@@ -477,12 +478,18 @@ export default function WorkflowPage() {
                     spellCheck={false}
                     className="w-full h-28 glass border border-glass-border rounded-lg p-2 font-mono text-xs text-fg-primary outline-none focus:border-brand/40 resize-none"
                   />
+                  <input
+                    value={rejectReason}
+                    onChange={e => setRejectReason(e.target.value)}
+                    placeholder={t('workflow.rejectReasonPlaceholder')}
+                    className="w-full glass border border-glass-border rounded-lg px-2 py-1.5 text-xs text-fg-primary outline-none focus:border-brand/40"
+                  />
                   <div className="flex gap-2">
                     <button onClick={() => decide(view.approval!.approvalId, true)}
                       className="px-3 py-1.5 rounded-lg bg-status-success/90 text-white text-xs cursor-pointer hover:bg-status-success flex items-center gap-1">
                       <CheckCircle2 className="w-3.5 h-3.5" /> {t('workflow.approve')}
                     </button>
-                    <button onClick={() => decide(view.approval!.approvalId, false)}
+                    <button onClick={() => decide(view.approval!.approvalId, false, rejectReason)}
                       className="px-3 py-1.5 rounded-lg bg-status-danger/90 text-white text-xs cursor-pointer hover:bg-status-danger flex items-center gap-1">
                       <XCircle className="w-3.5 h-3.5" /> {t('workflow.reject')}
                     </button>

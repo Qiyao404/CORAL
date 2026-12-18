@@ -265,7 +265,7 @@ def fetch_page_content(url: str) -> tuple:
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
     }
     try:
-        resp = requests.get(url, headers=headers, timeout=20, verify=False, proxies=_proxies_for(url))
+        resp = requests.get(url, headers=headers, timeout=20, proxies=_proxies_for(url))
         resp.encoding = resp.apparent_encoding or "utf-8"
         html = resp.text
     except Exception as e:
@@ -314,7 +314,7 @@ def find_attachment_links(html: str, base_url: str) -> list:
 
 def download_attachment(url: str) -> Optional[str]:
     try:
-        resp = requests.get(url, timeout=30, stream=True, verify=False, proxies=_proxies_for(url))
+        resp = requests.get(url, timeout=30, stream=True, proxies=_proxies_for(url))
         resp.raise_for_status()
         ext = ".pdf"
         if ".doc" in url.lower():
@@ -385,7 +385,6 @@ def call_llm(web_content: str, att_text: str, title: str, department: str, max_r
         proxy_url = _detect_http_proxy()
         http_client = httpx.Client(
             timeout=timeout_cfg,
-            verify=False,
             **({"proxy": proxy_url} if proxy_url else {}),
         )
     client = OpenAI(base_url=API_BASE_URL, api_key=API_KEY, timeout=timeout_cfg, http_client=http_client)
