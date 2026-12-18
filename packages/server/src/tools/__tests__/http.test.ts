@@ -48,6 +48,9 @@ describe('http_fetch 工具（M1-2）', () => {
   });
 
   it('超时 → HTTP_TIMEOUT（可重试标记）', async () => {
+    // 用假时钟拨到超时点：不依赖真实的一秒钟（CI 负载高时真实的 1 秒定时器可能迟到好几秒，
+    // 这条用例曾因此在某个作业里超时），也顺带确认超时信号在"到点"那一刻才触发
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     stubFetch((_url, init) => new Promise((_res, rej) => {
       // 模拟超时中止：直接用 init.signal 触发的 AbortError/TimeoutError
       init.signal?.addEventListener('abort', () => {
@@ -56,10 +59,15 @@ describe('http_fetch 工具（M1-2）', () => {
         rej(e);
       });
     }));
-    const r = await httpFetchTool.invoke(
+    const pending = httpFetchTool.invoke(
       { url: 'https://slow.example.com', timeout_ms: 1000 },
       makeToolContext()
     );
+    await vi.advanceTimersByTimeAsync(999);
+    const settledEarly = await Promise.race([pending.then(() => true), Promise.resolve(false)]);
+    expect(settledEarly).toBe(false); // 差 1 毫秒到点：还没有结果
+    await vi.advanceTimersByTimeAsync(1);
+    const r = await pending;
     expect(r.ok).toBe(false);
     expect(r.error?.code).toBe('HTTP_TIMEOUT');
     expect(r.error?.retryable).toBe(true);

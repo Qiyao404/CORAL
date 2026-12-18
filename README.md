@@ -290,13 +290,13 @@ npm run dev            # 后端 3001 + 前端 5173
 | 持久化 | SQLite（better-sqlite3，WAL 模式，schema 版本化迁移） |
 | Skill | YAML frontmatter（gray-matter）+ chokidar 热重载 |
 | 进度协议 | 自研 `[CORAL_PROGRESS]` stderr 单行 JSON 协议（Python + Node 双 SDK，见 [docs/AUTHORING_PROGRESS.md](./docs/AUTHORING_PROGRESS.md)） |
-| 质量 | Vitest（1135 用例 + 前端 76）+ GitHub Actions（ubuntu/windows/macos × Node 20/22）+ 文档对账与公开内容体检 |
+| 质量 | Vitest（1140 用例 + 前端 76）+ GitHub Actions（ubuntu/windows/macos × Node 20/22）+ 文档对账与公开内容体检 |
 
 ---
 
 ## 测试与基准
 
-- **测试**：1135 个用例（Vitest，服务端）+ 76 个（前端），覆盖内核循环 / 门禁 / 上下文管理 / 持久化 / MCP / 技能运行时 / 外部守卫 / 团队协作等模块；CI 在三平台（ubuntu / windows / macos × Node 20/22）全部通过。
+- **测试**：1140 个用例（Vitest，服务端）+ 76 个（前端），覆盖内核循环 / 门禁 / 上下文管理 / 持久化 / MCP / 技能运行时 / 外部守卫 / 团队协作等模块；CI 在三平台（ubuntu / windows / macos × Node 20/22）全部通过。
 - **对账与体检**：CI 里单独一步 `npx tsx scripts/reconcile.mts`——版本号、内置工具清单、技能数、中英文档结构与源码逐项对账；同时扫描将进入提交的文件（密钥形态、本机私人路径、不该出现的词、不该提交的路径）。界面文案的中英字典由测试守着键对齐与占位符一致。工作规矩见 [AGENTS.md](./AGENTS.md)。
 - **GAIA 基准**：[docs/GAIA.md](./docs/GAIA.md) —— 官方 GAIA benchmark validation split，**87.1%**（85 题全部计入分母，超时计为未答对；确定性 exact match）。L1 90.2% / L2 96.2% / L3 66.7%。逐题对错（题号 / 层级 / 完成状态 / 是否答对）随报告发布；题面、模型预测与标准答案不随仓库发布。
 - **性能基准**：[docs/BENCHMARK.md](./docs/BENCHMARK.md) —— 上下文压缩收益（1.2MB 历史 → 169KB，-86%）、SQLite WAL 与 JSONL 持久化吞吐。脚本：`npx tsx scripts/benchmark.mts`。

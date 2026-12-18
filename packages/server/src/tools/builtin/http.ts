@@ -220,8 +220,14 @@ export async function fetchWithRecovery(
   let finalUrl = parsed.toString();
   for (let attempt = 0; ; attempt++) {
     try {
-      const hop = await fetchFollowRedirects(parsed, { method, headers, body: opts.body },
-        AbortSignal.any([ctx.signal, AbortSignal.timeout(timeoutMs)]));
+      // 超时 + 外部取消的信号：自己拿定时器（见 withTimeout），用完立刻清掉
+      const guard = withTimeout(ctx.signal, timeoutMs);
+      let hop: HopOutcome;
+      try {
+        hop = await fetchFollowRedirects(parsed, { method, headers, body: opts.body }, guard.signal);
+      } finally {
+        guard.dispose();
+      }
       if (hop.kind === 'blocked') {
         // 策略拒绝不是网络故障：不计入网络状态，不可重试
         return { ok: false, result: toolError(PRIVATE_ADDRESS_BLOCKED_CODE, blockedMessage(hop.host, hop.category), false) };
@@ -301,6 +307,35 @@ type HopOutcome =
 function withoutHeaders(headers: Record<string, string>, names: readonly string[]): Record<string, string> {
   const drop = new Set(names);
   return Object.fromEntries(Object.entries(headers).filter(([k]) => !drop.has(k.toLowerCase())));
+}
+
+/**
+ * 给一次抓取配"外部取消 + 超时"的信号。
+ *
+ * 不用 `AbortSignal.any([外部, AbortSignal.timeout(ms)])`，自己拿定时器：
+ *  · 到点必触发，且能被测试的假时钟拨动（内置的超时信号只能等真实的一秒钟——CI 负载高时
+ *    "超时"用例曾因此超时，推送后抓出来的，见 docs/REGRESSIONS.md）；
+ *  · 用完 dispose()：清定时器、拆掉挂在外部信号上的监听，每次抓取不留东西。
+ */
+export function withTimeout(outer: AbortSignal | undefined, timeoutMs: number): { signal: AbortSignal; dispose: () => void } {
+  const controller = new AbortController();
+  const onOuterAbort = () => controller.abort(outer!.reason);
+  if (outer) {
+    if (outer.aborted) onOuterAbort();
+    else outer.addEventListener('abort', onOuterAbort);
+  }
+  const timer = setTimeout(() => {
+    const err = new Error(`timeout after ${timeoutMs}ms`);
+    err.name = 'TimeoutError';
+    controller.abort(err);
+  }, timeoutMs);
+  return {
+    signal: controller.signal,
+    dispose: () => {
+      clearTimeout(timer);
+      outer?.removeEventListener('abort', onOuterAbort);
+    },
+  };
 }
 
 /**
