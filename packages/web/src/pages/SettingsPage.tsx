@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Building2, Tag as TagIcon, Plus, X, Save, RefreshCw, AlertTriangle, Cpu, Sun, Moon, MoonStar, Monitor, Palette, Brain, FileText, FolderOpen, User, Type, Languages, Database } from 'lucide-react';
+import { Building2, Tag as TagIcon, Plus, X, Save, RefreshCw, AlertTriangle, Cpu, Sun, Moon, MoonStar, Monitor, Palette, Brain, Shield, FileText, FolderOpen, User, Type, Languages, Database } from 'lucide-react';
 import { api } from '../api/client';
 import { Card, Button, Input, Textarea, Tag, Select, Skeleton } from '../components/ui';
 import { useTheme, type ThemeMode } from '../contexts/ThemeContext';
@@ -15,6 +15,58 @@ interface LlmProfile {
   isActive: boolean;
   apiKeyMasked: string;
   hasApiKey: boolean;
+  /** 自建 / 私有部署端点（可选）：该端点自带的 CA 证书（PEM） */
+  caCert?: string | null;
+  /** 自建 / 私有部署端点（可选）：随请求带上的额外请求体字段（思考档位 / 思考预算……） */
+  extraBody?: Record<string, unknown> | null;
+}
+
+/** "思考档位"下拉的常用选项（'' = 不发送，用服务端默认）；配置里存了别的值时下拉里原样列出 */
+const REASONING_EFFORTS = ['', 'none', 'low', 'medium', 'xhigh'] as const;
+const REASONING_EFFORT_LABEL_KEYS: Record<string, string> = {
+  '': 'settings.llm.reasoningEffort.unset',
+  none: 'settings.llm.reasoningEffort.none',
+  low: 'settings.llm.reasoningEffort.low',
+  medium: 'settings.llm.reasoningEffort.medium',
+  xhigh: 'settings.llm.reasoningEffort.xhigh',
+};
+
+/** 配置的额外请求体字段 → 表单里的两项（只认这两个键；类型不对的当作没有） */
+function reasoningFromExtras(extra?: Record<string, unknown> | null): { reasoningEffort: string; reasoningBudget: string } {
+  return {
+    reasoningEffort: typeof extra?.reasoning_effort === 'string' ? extra.reasoning_effort : '',
+    reasoningBudget: typeof extra?.reasoning_budget_tokens === 'number' ? String(extra.reasoning_budget_tokens) : '',
+  };
+}
+
+/** 下拉的选项：常用几档 + （配置里存了别的档位时）原样列出那个值，不让它显示成别的档 */
+function effortOptions(current: string): string[] {
+  const known = REASONING_EFFORTS as readonly string[];
+  return current && !known.includes(current) ? [...known, current] : [...known];
+}
+
+/**
+ * 表单里的两项 → 配置的额外请求体字段。只管这两个键，配置里别的键原样保留（表单看不到它们，不能悄悄丢掉）。
+ * 预算不合法时抛错，由调用方提示（不发起保存）。
+ */
+function extrasFromForm(
+  form: { reasoningEffort: string; reasoningBudget: string },
+  existing?: Record<string, unknown> | null,
+): Record<string, unknown> | null {
+  const out: Record<string, unknown> = { ...(existing ?? {}) };
+  delete out.reasoning_effort;
+  delete out.reasoning_budget_tokens;
+  if (form.reasoningEffort) {
+    out.reasoning_effort = form.reasoningEffort;
+    const text = form.reasoningBudget.trim();
+    // 关闭思考时不带预算（带着没有意义，有的端点还会拒收）
+    if (form.reasoningEffort !== 'none' && text) {
+      const budget = Number(text);
+      if (!Number.isInteger(budget) || budget < 0) throw new Error('reasoning budget must be a non-negative integer');
+      out.reasoning_budget_tokens = budget;
+    }
+  }
+  return Object.keys(out).length > 0 ? out : null;
 }
 
 interface ConfigState {
@@ -52,6 +104,7 @@ export default function SettingsPage() {
   const [selectedProfileId, setSelectedProfileId] = useState<string>('');
   const [llmForm, setLlmForm] = useState({
     profileId: '', name: '', provider: 'openai-compat' as 'openai-compat' | 'anthropic', baseUrl: '', model: '', apiKey: '', setActive: true,
+    caCert: '', reasoningEffort: '', reasoningBudget: '',
   });
   const [llmMessage, setLlmMessage] = useState('');
   const [profile, setProfile] = useState<Record<string, any> | null>(null);
@@ -301,8 +354,13 @@ export default function SettingsPage() {
     }).catch(() => {});
   }, []);
 
+  const EMPTY_SELF_HOSTED = { caCert: '', reasoningEffort: '', reasoningBudget: '' };
+
   const fillFormFromProfile = (p: LlmProfile) => {
-    setLlmForm({ profileId: p.profileId, name: p.name, provider: p.provider ?? 'openai-compat', baseUrl: p.baseUrl, model: p.model, apiKey: '', setActive: p.isActive });
+    setLlmForm({
+      profileId: p.profileId, name: p.name, provider: p.provider ?? 'openai-compat', baseUrl: p.baseUrl, model: p.model, apiKey: '', setActive: p.isActive,
+      caCert: p.caCert ?? '', ...reasoningFromExtras(p.extraBody),
+    });
   };
 
   const handleSelectProfile = (id: string) => {
@@ -315,6 +373,7 @@ export default function SettingsPage() {
     setSelectedProfileId('');
     setLlmForm({
       profileId: '', name: '', provider: 'openai-compat', baseUrl: 'https://coding.dashscope.aliyuncs.com/v1', model: 'kimi-k2.5', apiKey: '', setActive: true,
+      ...EMPTY_SELF_HOSTED,
     });
     setLlmMessage(t('settings.llm.switchedToNew'));
   };
@@ -322,6 +381,13 @@ export default function SettingsPage() {
   const handleSaveLlm = async () => {
     if (!llmForm.name.trim() || !llmForm.baseUrl.trim() || !llmForm.model.trim()) {
       setLlmMessage(t('settings.llm.required'));
+      return;
+    }
+    let extraBody: Record<string, unknown> | null;
+    try {
+      extraBody = extrasFromForm(llmForm, profiles.find(p => p.profileId === llmForm.profileId)?.extraBody);
+    } catch {
+      setLlmMessage(t('settings.llm.budgetInvalid'));
       return;
     }
     setSaving(true); setLlmMessage('');
@@ -334,6 +400,9 @@ export default function SettingsPage() {
         model: llmForm.model.trim(),
         apiKey: llmForm.apiKey.trim() || undefined,
         setActive: llmForm.setActive,
+        // 自建 / 私有部署端点的三项：表单里是什么就传什么（清空 = 明确清掉）
+        caCert: llmForm.caCert.trim() || null,
+        extraBody,
       });
       setProfiles(res.items || []);
       const active = (res.items || []).find((p: LlmProfile) => p.profileId === res.activeProfileId);
@@ -582,6 +651,8 @@ export default function SettingsPage() {
         <p className="text-xs text-fg-muted mt-2">{t('settings.budget.desc')}</p>
       </Card>
 
+      <OutboundPolicyCard />
+
       <ThemeSettingsCard />
 
       <Card className="mb-6">
@@ -636,6 +707,48 @@ export default function SettingsPage() {
               onChange={e => setLlmForm(p => ({ ...p, apiKey: e.target.value }))}
               placeholder={profiles.find(p => p.profileId === llmForm.profileId)?.apiKeyMasked || 'sk-...'}
             />
+          </div>
+        </div>
+
+        {/* 自建 / 私有部署端点的三项：用公共云服务的配置不用管这里 */}
+        <div className="mt-4 rounded-lg border border-glass-border bg-bg-panel/30 p-4">
+          <p className="text-xs text-fg-primary mb-1">{t('settings.llm.selfHosted.title')}</p>
+          <p className="text-[11px] text-fg-muted mb-3">{t('settings.llm.selfHosted.hint')}</p>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div>
+              <label className="block text-xs text-fg-muted mb-1">{t('settings.llm.reasoningEffort')}</label>
+              <Select value={llmForm.reasoningEffort} onChange={e => setLlmForm(p => ({ ...p, reasoningEffort: e.target.value }))}>
+                {effortOptions(llmForm.reasoningEffort).map(value => (
+                  <option key={value} value={value}>
+                    {REASONING_EFFORT_LABEL_KEYS[value] ? t(REASONING_EFFORT_LABEL_KEYS[value]) : value}
+                  </option>
+                ))}
+              </Select>
+            </div>
+            <div>
+              <label className="block text-xs text-fg-muted mb-1">{t('settings.llm.reasoningBudget')}</label>
+              <Input
+                type="number"
+                min={0}
+                step={1}
+                value={llmForm.reasoningBudget}
+                disabled={llmForm.reasoningEffort === '' || llmForm.reasoningEffort === 'none'}
+                onChange={e => setLlmForm(p => ({ ...p, reasoningBudget: e.target.value }))}
+                placeholder="1024"
+              />
+            </div>
+          </div>
+          <div className="mt-4">
+            <label className="block text-xs text-fg-muted mb-1">{t('settings.llm.caCert')}</label>
+            <Textarea
+              rows={5}
+              className="font-mono"
+              value={llmForm.caCert}
+              onChange={e => setLlmForm(p => ({ ...p, caCert: e.target.value }))}
+              placeholder="-----BEGIN CERTIFICATE-----"
+              spellCheck={false}
+            />
+            <p className="text-[11px] text-fg-muted mt-1">{t('settings.llm.caCert.hint')}</p>
           </div>
         </div>
 
@@ -1101,5 +1214,83 @@ function KeywordInput({ label, values, onChange }: { label: string; values: stri
         <Button variant="secondary" onClick={add} icon={<Plus className="w-3 h-3" />}>{t('settings.keyword.add')}</Button>
       </div>
     </div>
+  );
+}
+
+interface HttpFetchPolicyState { allowPrivate: boolean; allowedHosts: string[] }
+
+/**
+ * 联网访问（2026-12-17）：模型的联网工具默认不访问本机 / 内网 / 云元数据地址——
+ * 防止网页里的内容指使模型去读本机或内网的服务。用户可以 ① 整类放开 ② 按主机加白名单。
+ * 自成一块、自己取数自己存，不碰页面其它部分的状态。
+ */
+function OutboundPolicyCard() {
+  const { t } = useI18n();
+  const [policy, setPolicy] = useState<HttpFetchPolicyState | null>(null);
+  const [draftHosts, setDraftHosts] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [saved, setSaved] = useState(false);
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    api.getHttpFetchPolicy()
+      .then(p => { setPolicy(p); setDraftHosts(p.allowedHosts.join('\n')); })
+      .catch((err: any) => setError(err?.message ?? String(err)));
+  }, []);
+
+  const save = async (patch: { allowPrivate?: boolean; allowedHosts?: string[] }) => {
+    setSaving(true); setSaved(false); setError('');
+    try {
+      const next = await api.saveHttpFetchPolicy(patch);
+      setPolicy(next);
+      setDraftHosts(next.allowedHosts.join('\n'));
+      setSaved(true);
+      setTimeout(() => setSaved(false), 2500);
+    } catch (err: any) {
+      setError(err?.message ?? t('settings.common.saveFailed'));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <Card className="mb-6">
+      <h2 className="font-heading font-semibold text-fg-primary mb-4 flex items-center gap-2">
+        <Shield className="w-5 h-5" /> {t('settings.outbound.title')}
+      </h2>
+      <label className="flex items-start gap-1.5 text-xs cursor-pointer">
+        <input
+          type="checkbox"
+          className="accent-brand cursor-pointer mt-0.5 shrink-0"
+          checked={policy?.allowPrivate === true}
+          disabled={!policy || saving}
+          onChange={e => { void save({ allowPrivate: e.target.checked }); }}
+        />
+        <span>{t('settings.outbound.allowLabel')}</span>
+      </label>
+      <p className="text-[11px] text-fg-muted mt-1">{t('settings.outbound.allowHint')}</p>
+      <div className="mt-3">
+        <label className="text-xs text-fg-muted mb-1 block">{t('settings.outbound.hostsLabel')}</label>
+        <Textarea
+          rows={3}
+          value={draftHosts}
+          disabled={saving}
+          onChange={e => setDraftHosts(e.target.value)}
+          placeholder={t('settings.outbound.hostsPlaceholder')}
+        />
+        <p className="text-[11px] text-fg-muted mt-1">{t('settings.outbound.hostsHint')}</p>
+      </div>
+      <div className="flex items-center gap-3 mt-3">
+        <Button
+          disabled={saving || !policy}
+          onClick={() => { void save({ allowedHosts: draftHosts.split(/\r?\n/).map(s => s.trim()).filter(Boolean) }); }}
+        >
+          {saving ? t('settings.outbound.saving') : t('settings.outbound.save')}
+        </Button>
+        {saved && <span className="text-xs text-status-success">{t('settings.outbound.saved')}</span>}
+        {error && <span className="text-xs text-status-danger">{error}</span>}
+      </div>
+      <p className="text-xs text-fg-muted mt-2">{t('settings.outbound.desc')}</p>
+    </Card>
   );
 }

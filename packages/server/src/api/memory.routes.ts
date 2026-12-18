@@ -164,6 +164,8 @@ export function registerMemoryRoutes(
     return { name: service().sanitizeName(name), content: r.content, truncated: r.truncated, size: r.size };
   });
 
+  // 写入接口不得抬高信任级别：正文头部自称"已审"无效，只有上面的人工确认通道能升。
+  // （实测：此前往头部写一句 trust: reviewed，一条没核实的内容就成了"已审"）
   app.put('/api/memory/:name', async (request, reply) => {
     const { name } = request.params as any;
     const body = (request.body || {}) as { content?: string };
@@ -171,7 +173,7 @@ export function registerMemoryRoutes(
       return reply.status(400).send({ error: '缺少 content' });
     }
     try {
-      const w = service().write(name, body.content);
+      const w = service().write(name, body.content, { noEscalation: true });
       return { written: w.name, bytes: w.bytes, truncated: w.truncated };
     } catch (err: any) {
       return reply.status(400).send({ error: err?.message ?? '写入失败' });

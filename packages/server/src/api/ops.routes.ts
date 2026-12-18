@@ -5,6 +5,7 @@ import type { LLMClient } from '../services/llm-client.js';
 import { platformConfig } from '../services/config.js';
 import { ConfigGcService } from '../services/config-gc-service.js';
 import { RunBudgetSettingsService } from '../services/run-budget-settings.js';
+import { HttpFetchPolicyService } from '../services/http-fetch-policy.js';
 import { PersonalizationService } from '../services/personalization-service.js';
 import { writeSkillAtomic } from '../skill-runtime/skill-writer.js';
 import { evaluateDeterministic, evaluateWithLlm } from '../kernel/self-eval.js';
@@ -105,6 +106,28 @@ export function registerOpsRoutes(app: FastifyInstance, runEngine: RunEngine, ll
     const svc = new RunBudgetSettingsService(dataDir);
     const saved = svc.set(body);
     return { ...saved, effective: svc.effective() };
+  });
+
+  // ─── 联网访问策略（联网工具能否访问本机 / 内网地址 — 设置页「联网访问」）──────────
+
+  app.get('/api/settings/http-fetch', async () => {
+    const svc = new HttpFetchPolicyService();
+    return svc.get();
+  });
+
+  app.put('/api/settings/http-fetch', async (request, reply) => {
+    const body = (request.body || {}) as { allowPrivate?: unknown; allowedHosts?: unknown };
+    if (body.allowPrivate !== undefined && typeof body.allowPrivate !== 'boolean') {
+      return reply.status(400).send({ error: 'allowPrivate 须为布尔值' });
+    }
+    if (body.allowedHosts !== undefined && !(Array.isArray(body.allowedHosts) && body.allowedHosts.every(h => typeof h === 'string'))) {
+      return reply.status(400).send({ error: 'allowedHosts 须为字符串数组（每项是 host 或 host:port）' });
+    }
+    const svc = new HttpFetchPolicyService();
+    return svc.set({
+      ...(typeof body.allowPrivate === 'boolean' ? { allowPrivate: body.allowPrivate } : {}),
+      ...(Array.isArray(body.allowedHosts) ? { allowedHosts: body.allowedHosts as string[] } : {}),
+    });
   });
 
   // ─── 个性化（6 维度"越用越懂你"，默认全关，设置页开关）──────────────────

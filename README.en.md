@@ -5,7 +5,7 @@
 [![CI](https://github.com/Qiyao404/CORAL/actions/workflows/ci.yml/badge.svg)](https://github.com/Qiyao404/CORAL/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 
-> **Version: v2.8.3** · [Guided tour (DEMO.en.md)](DEMO.en.md) · [CHANGELOG](CHANGELOG.md)
+> **Version: v2.8.4** · [Guided tour (DEMO.en.md)](DEMO.en.md) · [CHANGELOG](CHANGELOG.md)
 > **Positioning: a local-first, single-command, single-file-storage personal agent runtime**
 
 ---
@@ -192,6 +192,9 @@ An efficiency and experience pass driven by real run data:
 - **Spawn quota**: `agent_spawn` and `team_spawn` share one configurable limit (Settings → "Sub-agent spawn limit"), the quota is stated in the tool descriptions, and a rejection says what to do next; set it to 0 to remove the spawn tools entirely
 - **Controlled comparison (20 retrieval questions)**: drawn from the same text-only pool as the official benchmark (GAIA validation set), in fresh environments with no memory advantage, with identical prompts, scoring and a pre-registered decision rule — v2.8.0 answered 13/20 vs v2.7.1's 9/20, with all 4 questions that differed going to the new version (exact McNemar p = 0.125: a positive signal, insufficient sample size to conclude); timeouts fell from 7 to 3 and median tokens per question dropped ~20% (900k → 720k); total spend fell from 73.1M to 31.4M tokens — the largest single driver is one question where the old version, reading 1.3M characters of raw source, burned 47.6M tokens in repeated re-reads before timing out, while the new version read the extracted content and answered in 4.5M — the exact failure mode this change targets. Six questions were re-run per protocol after a network outage mid-experiment; the last question switched to another model due to quota (both arms together; it was wrong on both, so it does not affect the paired comparison). **Not directly comparable with the official 85-question score**. Per-question records (task id, each arm's correctness and completion status, steps, time and tokens) are in [docs/GAIA.md](./docs/GAIA.md), without question text or gold answers
 
+**36. Self-request guard & outbound destination check**
+The local admin API has no accounts and relies on listening on `127.0.0.1` — and the agent's own web tools (`http_fetch`, page-reading skills that take a URL) send requests from that same machine. Two deterministic layers keep them apart: ① **Self-stamp** — every request the runtime sends carries a per-process random header (the model cannot override it), and the server refuses stamped write requests; the guard sits at the application layer, so new write endpoints are protected automatically. ② **Destination check** — web tools refuse loopback, private-network, link-local and cloud-metadata addresses by default and every redirect hop is checked; URL arguments of script skills are checked before execution, and on a hit the script process is never started. To reach a local service, allowlist the host or flip the master switch in Settings → "Network access"; a refusal tells the model what to do. The memory write endpoint cannot raise a memory's trust level — a body claiming "reviewed" is ignored; only the human review action can.
+
 ---
 
 ## Feature Scope
@@ -292,13 +295,14 @@ Verified against DeepSeek and DashScope; any OpenAI-compatible endpoint (OpenRou
 | Persistence | SQLite (better-sqlite3, WAL mode, versioned schema migrations) |
 | Skills | YAML frontmatter (gray-matter) + chokidar hot reload |
 | Progress protocol | in-house `[CORAL_PROGRESS]` single-line stderr JSON protocol (Python + Node SDKs, see [docs/AUTHORING_PROGRESS.md](./docs/AUTHORING_PROGRESS.md)) |
-| Quality | Vitest (922 cases + 52 web) + GitHub Actions (ubuntu/windows/macos × Node 20/22) |
+| Quality | Vitest (1135 cases + 76 web) + GitHub Actions (ubuntu/windows/macos × Node 20/22) + docs reconcile & public-content check |
 
 ---
 
 ## Tests & Benchmarks
 
-- **Tests**: 922 cases (Vitest, server) + 52 (web) covering the kernel loop / gates / context management / persistence / MCP / skill runtime / external guards / team collaboration; CI passes on three platforms (ubuntu / windows / macos × Node 20/22).
+- **Tests**: 1135 cases (Vitest, server) + 76 (web) covering the kernel loop / gates / context management / persistence / MCP / skill runtime / external guards / team collaboration; CI passes on three platforms (ubuntu / windows / macos × Node 20/22).
+- **Reconcile & hygiene**: a dedicated CI step, `npx tsx scripts/reconcile.mts`, checks version numbers, the built-in tool list, the skill count and the zh/en document structure against the source, and scans the files that would be committed (secret shapes, private local paths, words that must not appear, paths that must not be committed). Tests keep the zh/en UI dictionaries aligned in keys and placeholders. Working rules for contributors and agents live in [AGENTS.md](./AGENTS.md).
 - **GAIA benchmark**: [docs/GAIA.md](./docs/GAIA.md) — official GAIA benchmark validation split, **87.1%** (85 questions, all counted in the denominator with timeouts as incorrect; deterministic exact match). L1 90.2% / L2 96.2% / L3 66.7%. Per-question verdicts (task id / level / completion status / correct or not) are published with the report; question text, model predictions and gold answers are not published.
 - **Performance**: [docs/BENCHMARK.md](./docs/BENCHMARK.md) — context-compression gains (1.2MB history → 169KB, −86%), SQLite WAL and JSONL persistence throughput. Script: `npx tsx scripts/benchmark.mts`.
 
@@ -307,6 +311,13 @@ Verified against DeepSeek and DashScope; any OpenAI-compatible endpoint (OpenRou
 ## Model Routing
 
 `POST /api/runs` accepts a `modelProfileId` — each run can independently select an LLM profile, for scenarios like "light model for simple tasks, strong model for hard ones". Routing applies at run level and never touches the global active configuration.
+
+Every profile can also carry two optional **self-hosted / private endpoint** settings (entered under Settings → LLM Profiles, stored per profile):
+
+- **Endpoint CA certificate** (PEM): private deployments usually use self-signed certificates. Only this one certificate is trusted on top of the usual checks, and hostname verification stays on — there is no "skip verification" switch. An invalid certificate is rejected when the profile is saved.
+- **Reasoning level / thinking budget**: sent with every request as top-level body fields (`reasoning_effort` / `reasoning_budget_tokens`). Empty means "not sent, use the server default"; with reasoning turned off no budget is sent. They are plain request fields — whether the endpoint understands them is up to the endpoint.
+
+Startup, save, activate, delete and per-run routing all rebuild the model client through one entry point, so neither setting can be dropped at one of them.
 
 ---
 
@@ -336,7 +347,7 @@ Data stays local (`data/personalization/`); one-click wipe.
 | `fs_list` / `fs_read` / `fs_search` | List dir / read text / keyword search (binaries skipped with a note) | auto (read-only) |
 | `fs_write` / `fs_edit` | Write file / exact-snippet edit (unified diff output, approval-gated; editing an existing file requires a prior read — Fact Gate enforced) | per workspace tier |
 | `docx_read` / `docx_write` | Word .docx read/write (pure standard-library OOXML) | read auto / write per tier |
-| `http_fetch` | Fetch a URL (HTML becomes readable text / tables / links / meta; long pages come with a heading outline and focus excerpts; `raw` returns the source) | auto |
+| `http_fetch` | Fetch a URL (HTML becomes readable text / tables / links / meta; long pages come with a heading outline and focus excerpts; `raw` returns the source); loopback / private-network destinations are refused unless allowlisted in Settings, and every request carries the runtime's self-stamp | auto |
 | `shell_run` | Run commands (sandboxed env whitelist + process-tree termination) | always approval |
 | `memory_list` / `memory_read` / `memory_write` / `memory_search` | Long-term memory I/O (Markdown files; writes default create-only, overwrites need explicit `overwrite`) | auto |
 | `memory_review` | Marks a memory as confirmed by the user — the equivalent of signing on the user's behalf, so every call requires human approval (never auto-approved in any workspace tier; unavailable in unattended / evaluation runs) | always approval (human) |
@@ -571,6 +582,7 @@ CORAL/
 ## Limitations
 
 - **Single-user, single-process**: designed for personal local use; no multi-tenancy or concurrent task pools. ESTOP and approval memory are process-level semantics.
+- **The local API has no accounts**: it relies on listening on `127.0.0.1`; other programs on the same machine run with the same privileges as the user and are out of scope (a token would not stop them) — the guards target the one path that matters here, the model reaching the local API through its web tools. The destination check resolves names before the request, leaving a very short window before the actual connection; behind a proxy the proxy does the resolving, so the local check is best-effort — refusing writes to the app's own API does not depend on it. Do not expose the listener to an untrusted network.
 - **Compression is lossy**: context shelving and summarization drop the body of old tool results (recoverable via evidence records); the deterministic fallback summary is lower quality than the LLM summary.
 - **Review and adjudication share one LLM**: the semantic layer of independent review and self-evaluation runs on the same model — weaker independence than human review; the deterministic heuristic layer is unaffected.
 - **Gates are heuristic**: the Wrap-up Gate pattern library and Fact Gate rules cannot cover every phrasing; both have forced-release plus warning to avoid blocking delivery.

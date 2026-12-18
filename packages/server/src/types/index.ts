@@ -271,6 +271,16 @@ export interface LLMConfigProfile {
   isActive: boolean;
   createdAt: string;
   updatedAt: string;
+  /**
+   * 该端点自带的 CA 证书（PEM；可选）——自签 / 私有证书的模型服务用。信任这张证书，主机名校验照常。
+   * 证书是公开材料，不随 apiKey 脱敏。
+   */
+  caCert?: string | null;
+  /**
+   * 随每次请求带上的额外请求体字段（可选；OpenAI 兼容端点的思考档位 / 思考预算等顶层参数）。
+   * 模型 / 消息 / 工具 / 流式开关这些由运行时管理的字段不能在这里覆盖。
+   */
+  extraBody?: Record<string, unknown> | null;
 }
 
 // ─── v1.1.0 新增 ───────────────────────────────────────

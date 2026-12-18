@@ -27,6 +27,7 @@ import { registerWorkspaceFileRoutes } from './api/workspace-file.routes.js';
 import { registerMemoryRoutes } from './api/memory.routes.js';
 import { registerRunExportRoutes } from './api/run-export.routes.js';
 import { makeWsOriginGuard } from './api/ws-origin.js';
+import { installSelfRequestGuard } from './security/self-stamp.js';
 import { ensureLlmConfigsInitialized } from './services/llm-config-service.js';
 import { getCompanyProfile } from './services/company-profile-service.js';
 import { registerTaskRoutes } from './api/task.routes.js';
@@ -49,7 +50,7 @@ import { llmClient } from './services/llm-client.js';
 async function main() {
   console.log('╔═══════════════════════════════════════════╗');
   console.log('║        CORAL — 通用智能体运行时平台        ║');
-  console.log('║        版本: 2.8.3                         ║');
+  console.log('║        版本: 2.8.4                         ║');
   console.log('╚═══════════════════════════════════════════╝');
 
   // 确保必要目录存在
@@ -76,12 +77,7 @@ async function main() {
 
   // 让 llm-client 拿到最新 active 配置
   const llmConfig = (await import('./services/llm-config-service.js')).getActiveLlmConfig();
-  llmClient.reconfigure({
-    provider: llmConfig.provider,
-    baseUrl: llmConfig.baseUrl,
-    apiKey: llmConfig.apiKey,
-    model: llmConfig.model,
-  });
+  llmClient.reconfigureFromProfile(llmConfig);
 
   // 初始化 Skill 注册表
   const registry = new FilesystemSkillRegistry(skillsDir);
@@ -147,6 +143,10 @@ async function main() {
   // 创建 Fastify 应用
   // 终审 P1：forceCloseConnections — 裸 SSE 连接会让 app.close() 永久挂起
   const app = Fastify({ logger: false, bodyLimit: 8 * 1024 * 1024, forceCloseConnections: true });
+
+  // 运行时自我标记的守卫（2026-12-17）：联网工具自己发出的写请求一律拒绝——
+  // 本机管理接口没有鉴权，模型经 http_fetch 就能调到它们；守卫装在应用层，新加的写接口自动受保护
+  installSelfRequestGuard(app);
 
   // 容忍空 JSON body（Fastify 默认对 Content-Type: application/json + 空 body 返回 415）
   // 影响所有"动作型 POST"如 commit/activate/cancel — 让它们在无 body 时也能正常通过

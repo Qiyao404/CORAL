@@ -70,6 +70,8 @@ export function registerSystemRoutes(
         model?: string;
         apiKey?: string;
         setActive?: boolean;
+        caCert?: string | null;
+        extraBody?: Record<string, unknown> | null;
       };
 
       if (!body?.name || !body?.baseUrl || !body?.model) {
@@ -86,15 +88,12 @@ export function registerSystemRoutes(
         model: body.model.trim(),
         apiKey: body.apiKey,
         setActive: body.setActive,
+        caCert: body.caCert,
+        extraBody: body.extraBody,
       });
 
       if (saved.isActive) {
-        llmClient.reconfigure({
-          provider: saved.provider,
-          baseUrl: saved.baseUrl,
-          apiKey: saved.apiKey,
-          model: saved.model,
-        });
+        llmClient.reconfigureFromProfile(saved);
       }
 
       return {
@@ -112,12 +111,7 @@ export function registerSystemRoutes(
     try {
       const { profileId } = request.params as { profileId: string };
       const active = activateLlmConfig(profileId);
-      llmClient.reconfigure({
-        provider: active.provider,
-        baseUrl: active.baseUrl,
-        apiKey: active.apiKey,
-        model: active.model,
-      });
+      llmClient.reconfigureFromProfile(active);
       return {
         success: true,
         activeProfileId: active.profileId,
@@ -134,12 +128,7 @@ export function registerSystemRoutes(
       const { profileId } = request.params as { profileId: string };
       const result = deleteLlmConfig(profileId);
       const active = getActiveLlmConfig();
-      llmClient.reconfigure({
-        provider: active.provider,
-        baseUrl: active.baseUrl,
-        apiKey: active.apiKey,
-        model: active.model,
-      });
+      llmClient.reconfigureFromProfile(active);
       return {
         success: true,
         ...result,

@@ -40,6 +40,7 @@ import { killProcessTree } from './kill-tree.js';
 import { buildSandboxEnv } from './sandbox-env.js';
 import { platformConfig } from '../services/config.js';
 import { getCompanyProfile, mergeCompanyProfile } from '../services/company-profile-service.js';
+import { extractHttpUrls, guardDestination, blockedMessage, PRIVATE_ADDRESS_BLOCKED_CODE } from '../security/outbound-policy.js';
 
 /**
  * 统一 Skill 执行入口 — 根据 execution_mode 分发到不同路径
@@ -67,6 +68,19 @@ export class SkillExecutor {
     // M0-2：已取消 → 直接返回，不发事件（agent.cancelled 已足够）
     if (request.context.abortSignal?.aborted) {
       return this.cancelledResult(startTime, manifest);
+    }
+
+    // 出站检查（2026-12-17）：脚本技能自己发请求（web-reader / web-digest 等），不走 http_fetch——
+    // 入参里的网址指向本机 / 内网时不执行（脚本进程不拉起），除非用户在设置页放开。
+    if (manifest.executionMode !== 'llm_only') {
+      const blocked = await this.blockedInputUrl(request.input);
+      if (blocked) {
+        eventBus.emit('skill.failed', {
+          taskId: request.context.taskId, agentId: request.context.agentId,
+          skillName: request.skillName, error: blocked,
+        });
+        return this.errorResult(blocked, startTime, manifest, PRIVATE_ADDRESS_BLOCKED_CODE, false);
+      }
     }
 
     eventBus.emit('skill.executing', {
@@ -123,6 +137,15 @@ export class SkillExecutor {
       });
       return result;
     }
+  }
+
+  /** 入参里的网址（一层字段里的字符串 / 字符串数组）有没有被出站策略拒绝的；有则返回给模型的话，没有返回空 */
+  private async blockedInputUrl(input: unknown): Promise<string | null> {
+    for (const url of extractHttpUrls(input)) {
+      const verdict = await guardDestination(url);
+      if (!verdict.ok) return `${blockedMessage(verdict.host, verdict.category)}（被拒的是技能入参里的网址 ${url.href}）`;
+    }
+    return null;
   }
 
   private async executeLlmOnly(

@@ -5,11 +5,18 @@ import {
   type ExtractedPage, type PageImage, type PageLink,
 } from './html-text.js';
 import { FETCH_HEALTH, FetchHealth, classifyNetworkError, describeNetworkError } from './fetch-health.js';
+import { withSelfStamp } from '../../security/self-stamp.js';
+import { guardDestination, blockedMessage, PRIVATE_ADDRESS_BLOCKED_CODE, type BlockedCategory } from '../../security/outbound-policy.js';
 
 /**
  * M1-2：内置 http_fetch 工具 — agent 自主抓取网页/接口。
- * 只读、无副作用 → permission: auto。
- * 防护：协议白名单（http/https）、响应体 2MB 截断、二进制嗅探、超时与取消贯穿。
+ * permission: auto（抓网页是高频动作，逐次审批助手就没法用了）。注意它支持 POST / PUT 等写方法，
+ * 对外部系统是有副作用的——"auto" 靠下面两道防护撑着，缺一不可：
+ *  · 出站目的地检查：本机 / 内网 / 链路本地 / 云元数据地址默认不访问，重定向的每一跳都查
+ *    （设置页可整类放开或按主机加白名单；见 security/outbound-policy.ts）
+ *  · 自我标记：每个请求都带运行时自己的标记头，本机管理接口拒绝带标记的写请求
+ *    （见 security/self-stamp.ts）——否则模型经这个工具就能改本机的记忆 / 钩子 / 权限配置
+ * 其余防护不变：协议白名单（http/https）、响应体 2MB 截断、二进制嗅探、超时与取消贯穿。
  *
  * 网页默认转成可读内容（title / text / links / images / meta / 结构化数据）：
  * 实测抓取失败之外最大的一块浪费是"网页源码原样进上下文"——超过 3 万字符就整篇存档、
@@ -88,7 +95,8 @@ export const httpFetchTool: Tool = {
     'Non-HTML responses (JSON / plain text / XML) come back unchanged in "body"; raw:true returns the untouched body (HTML source). ' +
     'Long pages: the beginning of the text is inline plus a section outline (sections); pass focus (what you are looking for) ' +
     'to also get the passages most relevant to it (excerpts, with offsets into the full text). ' +
-    'The full page is stored as an evidence record (evidenceId) — read more with evidence_read(offset / path) or search it with evidence_read(query).',
+    'The full page is stored as an evidence record (evidenceId) — read more with evidence_read(offset / path) or search it with evidence_read(query). ' +
+    'Destinations on the local machine or a private network are refused unless the user has allowlisted them.',
   inputSchema: {
     type: 'object',
     required: ['url'],
@@ -192,7 +200,8 @@ export async function fetchWithRecovery(
   }
   const method = String(opts.method ?? 'GET').toUpperCase();
   const timeoutMs = Math.min(Math.max(Number(opts.timeoutMs) || 30000, 1000), 120000);
-  const headers: Record<string, string> = { 'User-Agent': DEFAULT_UA, ...(opts.headers ?? {}) };
+  // 自我标记放在最后：模型给的请求头覆盖不了它（甩不掉），本机管理接口据此拒绝写请求
+  const headers: Record<string, string> = withSelfStamp({ 'User-Agent': DEFAULT_UA, ...(opts.headers ?? {}) });
 
   // 运行级网络状态：网络不可用的快速失败 / 探测 / 瞬时重试都看它（没有运行级状态时每次调用各算各的）
   const health = fetchHealthOf(ctx);
@@ -207,15 +216,24 @@ export async function fetchWithRecovery(
 
   let response: Response;
   let read: BodyRead;
+  // 重定向后的最终地址（手动跟随：每一跳都要过目的地检查）
+  let finalUrl = parsed.toString();
   for (let attempt = 0; ; attempt++) {
     try {
-      response = await fetch(parsed.toString(), {
-        method,
-        headers,
-        body: opts.body,
-        redirect: 'follow',
-        signal: AbortSignal.any([ctx.signal, AbortSignal.timeout(timeoutMs)]),
-      });
+      const hop = await fetchFollowRedirects(parsed, { method, headers, body: opts.body },
+        AbortSignal.any([ctx.signal, AbortSignal.timeout(timeoutMs)]));
+      if (hop.kind === 'blocked') {
+        // 策略拒绝不是网络故障：不计入网络状态，不可重试
+        return { ok: false, result: toolError(PRIVATE_ADDRESS_BLOCKED_CODE, blockedMessage(hop.host, hop.category), false) };
+      }
+      if (hop.kind === 'protocol') {
+        return { ok: false, result: toolError('BAD_PROTOCOL', `重定向目标不是 http/https，收到: ${hop.target}`) };
+      }
+      if (hop.kind === 'loop') {
+        return { ok: false, result: toolError('HTTP_FAILED', `请求失败: 重定向次数超过 ${MAX_REDIRECTS}（可能是循环跳转）: ${url}`, false) };
+      }
+      response = hop.response;
+      finalUrl = hop.url;
       read = await readBody(response, method, ctx);
       break;
     } catch (err: any) {
@@ -253,8 +271,8 @@ export async function fetchWithRecovery(
     page: {
       status: response.status,
       ok: response.ok,
-      // 个别运行时不填 response.url → 退回请求地址
-      url: response.url || parsed.toString(),
+      // 个别运行时不填 response.url → 用手动跟随记下的最终地址
+      url: finalUrl,
       contentType: response.headers.get('content-type') ?? '',
       text: read.kind === 'text' ? read.text : '',
       byteLength: read.byteLength,
@@ -262,6 +280,67 @@ export async function fetchWithRecovery(
       binary: read.kind === 'binary',
     },
   };
+}
+
+// ─────────────────────── 重定向跟随（每一跳都过目的地检查）───────────────────────
+
+/** 与 fetch 默认跟随上限一致 */
+const MAX_REDIRECTS = 20;
+const REDIRECT_STATUSES: ReadonlySet<number> = new Set([301, 302, 303, 307, 308]);
+/** 换成 GET 之后不再有请求体，描述请求体的头一并去掉（与 fetch 规范一致） */
+const BODY_HEADERS: readonly string[] = ['content-encoding', 'content-language', 'content-location', 'content-type'];
+/** 跨源跳转时不带过去的调用方请求头（与 Node 内置 fetch 的行为一致；自我标记不在其中——它必须每一跳都在） */
+const CROSS_ORIGIN_DROPPED_HEADERS: readonly string[] = ['authorization', 'proxy-authorization', 'cookie', 'host'];
+
+type HopOutcome =
+  | { kind: 'response'; response: Response; url: string }
+  | { kind: 'blocked'; host: string; category: BlockedCategory }
+  | { kind: 'protocol'; target: string }
+  | { kind: 'loop' };
+
+function withoutHeaders(headers: Record<string, string>, names: readonly string[]): Record<string, string> {
+  const drop = new Set(names);
+  return Object.fromEntries(Object.entries(headers).filter(([k]) => !drop.has(k.toLowerCase())));
+}
+
+/**
+ * 发请求并手动跟随重定向：每一跳先过目的地检查，再发。
+ * 不用 redirect: 'follow' 的原因：那样外站一个 302 就能把请求带进本机 / 内网，检查被整个绕过。
+ * 语义上与内置的跟随保持一致（303 转 GET、301 / 302 的 POST 转 GET、跨源丢 Authorization）。
+ */
+async function fetchFollowRedirects(
+  start: URL,
+  req: { method: string; headers: Record<string, string>; body?: string },
+  signal: AbortSignal,
+): Promise<HopOutcome> {
+  let current = start;
+  let method = req.method;
+  let headers = req.headers;
+  let body = req.body;
+  for (let hop = 0; ; hop++) {
+    const verdict = await guardDestination(current);
+    if (!verdict.ok) return { kind: 'blocked', host: verdict.host, category: verdict.category };
+
+    const response = await fetch(current.toString(), { method, headers, body, redirect: 'manual', signal });
+    if (!REDIRECT_STATUSES.has(response.status)) return { kind: 'response', response, url: current.toString() };
+    const location = response.headers.get('location');
+    const asIs = () => ({ kind: 'response' as const, response, url: current.toString() });
+    // 3xx 但没给 Location：当普通响应交回去，不猜
+    if (!location) return asIs();
+    let next: URL;
+    try { next = new URL(location, current.toString()); } catch { return asIs(); }   // Location 不是合法地址：同上
+    await response.body?.cancel().catch(() => {});   // 释放这一跳的连接
+    if (next.protocol !== 'http:' && next.protocol !== 'https:') return { kind: 'protocol', target: next.protocol };
+    if (hop >= MAX_REDIRECTS) return { kind: 'loop' };
+
+    if ((response.status === 303 && method !== 'HEAD') || ((response.status === 301 || response.status === 302) && method === 'POST')) {
+      method = 'GET';
+      body = undefined;
+      headers = withoutHeaders(headers, BODY_HEADERS);
+    }
+    if (current.origin !== next.origin) headers = withoutHeaders(headers, CROSS_ORIGIN_DROPPED_HEADERS);
+    current = next;
+  }
 }
 
 /** 这次抓取用的运行级网络状态（见 fetch-health.ts）；没有 runState 时退化为"只看本次调用" */

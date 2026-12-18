@@ -10,6 +10,8 @@ interface ProfileRow {
   model: string;
   api_key: string;
   is_active: number;
+  ca_cert?: string | null;
+  extra_json?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -58,6 +60,9 @@ export class LlmProfileStore {
       p.isActive ? 1 : 0,
       p.createdAt,
       p.updatedAt,
+      // 新列（迁移 007）：没有值就存 NULL；额外字段存 JSON 文本
+      p.caCert || null,
+      p.extraBody && Object.keys(p.extraBody).length > 0 ? JSON.stringify(p.extraBody) : null,
     ];
   }
 
@@ -72,14 +77,17 @@ export class LlmProfileStore {
       isActive: r.is_active === 1,
       createdAt: r.created_at,
       updatedAt: r.updated_at,
+      ...(r.ca_cert ? { caCert: r.ca_cert } : {}),
+      ...(typeof r.extra_json === 'string' && r.extra_json ? { extraBody: parseExtraJson(r.extra_json) } : {}),
     };
   }
 
   insert(profile: LLMConfigProfile): void {
     this.stmt(
+      // INSERT OR REPLACE 是整行替换：新列必须一起写，否则"改个名字"就会把证书和额外字段清掉
       `INSERT OR REPLACE INTO llm_profiles
-       (id, name, provider, base_url, model, api_key, is_active, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+       (id, name, provider, base_url, model, api_key, is_active, created_at, updated_at, ca_cert, extra_json)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     ).run(...this.toRow(profile));
   }
 
@@ -116,5 +124,15 @@ export class LlmProfileStore {
   count(): number {
     const row = this.stmt(`SELECT COUNT(*) AS n FROM llm_profiles`).get() as { n: number };
     return row.n;
+  }
+}
+
+/** 额外字段列 → 对象；存的内容不是对象（损坏 / 旧数据）就当没有，不让一条坏数据挡住整个配置列表 */
+function parseExtraJson(text: string): Record<string, unknown> {
+  try {
+    const v = JSON.parse(text);
+    return v && typeof v === 'object' && !Array.isArray(v) ? v : {};
+  } catch {
+    return {};
   }
 }

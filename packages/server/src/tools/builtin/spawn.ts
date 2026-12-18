@@ -178,6 +178,7 @@ export function makeSpawnTool(deps: SpawnDeps): Tool {
         runId: ctx.runId,
         agentId: subId,
         goal,
+        timeContext: true,   // 子代理 / 队友同样知道"现在几号、跑了多久"（与主循环一致）
         tools: subTools,
         budget,
         signal: ctx.signal,
@@ -398,6 +399,7 @@ export function makeTeamSpawnTool(deps: TeamSpawnDeps): Tool {
         runId: ctx.runId,
         agentId: subId,
         goal,
+        timeContext: true,   // 子代理 / 队友同样知道"现在几号、跑了多久"（与主循环一致）
         tools: subTools,
         budget,
         signal: scope.signal,

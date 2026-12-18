@@ -776,12 +776,7 @@ export class RunEngine {
           if (profile) {
             const { LLMClient } = await import('../services/llm-client.js');
             const tempClient = new LLMClient();
-            tempClient.reconfigure({
-              baseUrl: profile.baseUrl,
-              apiKey: profile.apiKey,
-              model: profile.model,
-              provider: profile.provider,
-            });
+            tempClient.reconfigureFromProfile(profile);
             runLlm = tempClient;
             routedModel = profile.model;
             this.emitRunEvent(runId, 'run.model_routed', { model: profile.model, profileId: profile.profileId });
@@ -810,6 +805,8 @@ export class RunEngine {
         runId,
         agentId: 'main',
         goal: input.goal,
+        // 时间提醒（生产路径开启；纯内核缺省不开）
+        timeContext: true,
         tools,
         budget: {
           maxSteps: loopBudgetValue(budget.maxSteps, platformConfig.runMaxSteps),

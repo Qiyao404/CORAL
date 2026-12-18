@@ -5,6 +5,7 @@ import m003 from './003-run-workspace.js';
 import m004 from './004-triggers.js';
 import m005 from './005-session-search.js';
 import m006 from './006-checkpoint-dedup.js';
+import m007 from './007-llm-profile-extra.js';
 
 /** 全部迁移 — 按版本号升序由 migrate() 应用；新迁移只允许追加，禁止修改已发布版本 */
-export const MIGRATIONS: Migration[] = [m001, m002, m003, m004, m005, m006];
+export const MIGRATIONS: Migration[] = [m001, m002, m003, m004, m005, m006, m007];

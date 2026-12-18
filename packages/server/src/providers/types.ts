@@ -89,6 +89,10 @@ export interface ProviderConfig {
   model: string;
   /** D15：Anthropic prompt caching 默认开启（system+工具定义打 cache_control） */
   promptCaching?: boolean;
+  /** 该端点自带的 CA 证书（PEM；可选）：OpenAI 兼容通道用它建立"信任该证书、保留主机名校验"的请求通道 */
+  caCert?: string | null;
+  /** 随请求带上的额外请求体字段（可选；保留字段见 RESERVED_BODY_KEYS） */
+  extraBody?: Record<string, unknown> | null;
   /** 测试注入（生产不传） */
   clientOverride?: any;
 }

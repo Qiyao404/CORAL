@@ -1,8 +1,117 @@
 import OpenAI from 'openai';
+import https from 'node:https';
+import type { IncomingMessage } from 'node:http';
+import { Readable } from 'node:stream';
+import { X509Certificate } from 'node:crypto';
 import type {
   ChatProvider, ChatRequest, ChatResponse, ChatMessage, ChatUsage, ProviderConfig, StopReason, ToolCall,
 } from './types.js';
 import { withRetry, classifyProviderError, describeError, type RetryPolicy } from './retry.js';
+
+/**
+ * 自建模型服务的两样通用能力（2026-12-17）：每个模型配置可以带——
+ *  · extraBody：额外请求体字段（各家兼容端点的思考档位、思考预算等都是请求体顶层字段）
+ *  · caCert：自己的 CA 证书（私有部署常用自签证书）。要信任它，同时保留主机名校验——
+ *    不用"跳过校验"那种做法：那等于对任何人敞开。
+ */
+
+/** 由运行时管理、不允许被"额外请求体字段"覆盖的键——覆盖它们等于换掉模型 / 消息 / 工具 / 流式开关 */
+export const RESERVED_BODY_KEYS: readonly string[] = [
+  'model', 'messages', 'tools', 'tool_choice', 'function_call', 'functions',
+  'stream', 'stream_options', 'response_format', 'n',
+];
+
+/** 把额外字段并进请求体：保留字段与 undefined 值被跳过；没有额外字段时原样返回 */
+export function mergeExtraBody<T extends object>(params: T, extra?: Record<string, unknown> | null): T & Record<string, unknown> {
+  if (!extra || typeof extra !== 'object' || Array.isArray(extra)) return params as T & Record<string, unknown>;
+  const out: Record<string, unknown> = { ...(params as Record<string, unknown>) };
+  for (const [key, value] of Object.entries(extra)) {
+    if (RESERVED_BODY_KEYS.includes(key) || value === undefined) continue;
+    out[key] = value;
+  }
+  return out as T & Record<string, unknown>;
+}
+
+/** 传输层（默认 node:https；测试注入） */
+export type HttpsTransport = typeof https;
+
+/**
+ * 证书文本必须是能解析的 PEM 证书——错了在保存配置 / 建通道时就报错，而不是等到第一次请求才失败。
+ * 返回去掉首尾空白的 PEM。
+ */
+export function assertCaCert(caPem: string): string {
+  const pem = String(caPem ?? '').trim();
+  if (!pem.startsWith('-----BEGIN CERTIFICATE-----')) {
+    throw new Error('CA 证书格式不对：需要 PEM 格式的证书（以 -----BEGIN CERTIFICATE----- 开头）');
+  }
+  try {
+    new X509Certificate(pem);
+  } catch {
+    throw new Error('CA 证书无法解析：不是合法的 PEM 证书');
+  }
+  return pem;
+}
+
+/** 连接池按"传输层 + 证书"缓存：同一个端点的每次模型调用共用一个连接池，不会越积越多（按 run 路由时每个 run 都会新建一套客户端） */
+const agentCache = new WeakMap<HttpsTransport, Map<string, https.Agent>>();
+
+function caAgent(pem: string, transport: HttpsTransport): https.Agent {
+  let byPem = agentCache.get(transport);
+  if (!byPem) {
+    byPem = new Map();
+    agentCache.set(transport, byPem);
+  }
+  let agent = byPem.get(pem);
+  if (!agent) {
+    // keepAlive：与 SDK 默认通道一致，复用连接（否则每次模型调用都要重新握手）
+    agent = new transport.Agent({ ca: pem, keepAlive: true });
+    byPem.set(pem, agent);
+  }
+  return agent;
+}
+
+/**
+ * 做一个"信任指定 CA 证书"的 fetch：给 OpenAI SDK 用。
+ * 证书交给传输层的 `ca`；不设 rejectUnauthorized:false —— 主机名校验照常进行
+ * （证书是为哪个主机 / IP 签的，就只认那个）。非 https 地址不走这条通道。
+ */
+export function makeCaFetch(caPem: string, transport: HttpsTransport = https): typeof fetch {
+  const pem = assertCaCert(caPem);
+  const agent = caAgent(pem, transport);
+  return async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+    const isRequest = typeof input === 'object' && input !== null && !(input instanceof URL);
+    const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url);
+    if (url.protocol !== 'https:') return fetch(input as any, init);
+    const method = String(init?.method ?? (isRequest ? (input as Request).method : 'GET')).toUpperCase();
+    const headers = new Headers(init?.headers ?? (isRequest ? (input as Request).headers : undefined));
+    const rawBody = init?.body
+      ?? (isRequest && method !== 'GET' && method !== 'HEAD' ? await (input as Request).arrayBuffer() : undefined);
+    // 大小已知的请求体写明长度（与全局 fetch 的行为一致；有的服务端不收分块请求体）
+    if (typeof rawBody === 'string' || rawBody instanceof Uint8Array) {
+      headers.set('content-length', String(typeof rawBody === 'string' ? Buffer.byteLength(rawBody) : rawBody.byteLength));
+    }
+    const res = await new Promise<IncomingMessage>((resolve, reject) => {
+      const r = transport.request(
+        url,
+        { method, headers: Object.fromEntries(headers.entries()), agent, ...(init?.signal ? { signal: init.signal } : {}) },
+        resolve,
+      );
+      r.on('error', reject);
+      if (rawBody != null) r.write(rawBody as any);
+      r.end();
+    });
+    const headersOut = new Headers();
+    for (const [key, value] of Object.entries(res.headers)) {
+      if (value != null) headersOut.set(key, Array.isArray(value) ? value.join(', ') : String(value));
+    }
+    const status = res.statusCode ?? 0;
+    if (method === 'HEAD' || status === 204 || status === 304) {
+      res.resume();
+      return new Response(null, { status, statusText: res.statusMessage ?? undefined, headers: headersOut });
+    }
+    return new Response(Readable.toWeb(res) as ReadableStream, { status, statusText: res.statusMessage ?? undefined, headers: headersOut });
+  };
+}
 
 /**
  * 检测并解析 DSML 文本型工具调用（对包装形态免疫：全角 ｜ / ASCII 变体均可）。
@@ -68,22 +177,35 @@ export class OpenAICompatProvider implements ChatProvider {
   private client: any;
   private model: string;
   private policy: RetryPolicy;
+  /** 模型配置自带的额外请求体字段（思考档位 / 思考预算等） */
+  private extra: Record<string, unknown> | undefined;
 
   constructor(config: ProviderConfig, defaultPolicy: RetryPolicy) {
-    this.client = config.clientOverride ?? new OpenAI({
-      baseURL: config.baseUrl || undefined,
-      apiKey: config.apiKey || 'placeholder',
-    });
+    this.client = config.clientOverride ?? new OpenAI(OpenAICompatProvider.clientOptions(config));
     this.model = config.model;
     this.policy = defaultPolicy;
+    this.extra = config.extraBody && typeof config.extraBody === 'object' && !Array.isArray(config.extraBody)
+      ? config.extraBody
+      : undefined;
+  }
+
+  /** 构造 OpenAI 客户端用的参数：配了 CA 证书就带上"信任该证书、保留主机名校验"的 fetch */
+  static clientOptions(config: ProviderConfig): Record<string, unknown> {
+    return {
+      baseURL: config.baseUrl || undefined,
+      apiKey: config.apiKey || 'placeholder',
+      ...(config.caCert ? { fetch: makeCaFetch(config.caCert) } : {}),
+    };
   }
 
   async complete(req: ChatRequest): Promise<ChatResponse> {
     const params: Record<string, any> = {
-      model: this.model,
-      messages: this.toOpenAIMessages(req),
-      temperature: req.temperature ?? 0.7,
-      max_tokens: req.maxTokens ?? 4096,
+      ...mergeExtraBody({
+        model: this.model,
+        messages: this.toOpenAIMessages(req),
+        temperature: req.temperature ?? 0.7,
+        max_tokens: req.maxTokens ?? 4096,
+      }, this.extra),
       ...(req.tools && req.tools.length > 0
         ? {
             tools: req.tools.map(t => ({
@@ -128,11 +250,13 @@ export class OpenAICompatProvider implements ChatProvider {
 
   async stream(req: ChatRequest, onChunk: (delta: string) => void, onReasoning?: (delta: string) => void): Promise<ChatResponse> {
     const params: Record<string, any> = {
-      model: this.model,
-      messages: this.toOpenAIMessages(req),
-      temperature: req.temperature ?? 0.7,
-      max_tokens: req.maxTokens ?? 4096,
-      stream: true,
+      ...mergeExtraBody({
+        model: this.model,
+        messages: this.toOpenAIMessages(req),
+        temperature: req.temperature ?? 0.7,
+        max_tokens: req.maxTokens ?? 4096,
+        stream: true,
+      }, this.extra),
       // REG-01（审查 P0）：stream 此前丢失 tools — agent loop 主路径（chatStream）下
       // 模型收不到 function 定义，全靠 DSML 退化归一化兜底才"看起来正常"
       ...(req.tools && req.tools.length > 0

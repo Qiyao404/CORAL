@@ -189,7 +189,7 @@ export class MemoryService {
     return true;
   }
 
-  write(name: string, content: string, opts: { markTruncated?: boolean; trust?: MemoryTrust; source?: MemorySource } = {}): { name: string; bytes: number; truncated: boolean } {
+  write(name: string, content: string, opts: { markTruncated?: boolean; trust?: MemoryTrust; source?: MemorySource; noEscalation?: boolean } = {}): { name: string; bytes: number; truncated: boolean } {
     const safe = this.sanitizeName(name);
     if (!safe) throw new Error(`非法记忆文件名: ${name}`);
     let truncated = false;
@@ -221,6 +221,19 @@ export class MemoryService {
       const prev = TRUST_MARKER.exec(prevHead);
       if (prev) trust = prev[1] as MemoryTrust;
     }
+    // noEscalation（HTTP 写入接口专用，2026-12-17）：这条通道不得抬高信任级别。
+    // 此前往接口的正文头部写一句 "trust: reviewed"，一条没核实的内容就成了"已审"——绕过了人工确认。
+    //   · 新文件一律未审（正文自称不算数，也不冒充"用户手编"）
+    //   · 未审文件不因正文自称变成已审；没有标记的旧文件保持没有标记
+    //   · 已审文件被编辑后保持已审——这是给设置页的人工编辑留的
+    // 把内容升到"已审"只有一条路：POST /api/memory/review（人点的）。
+    if (opts.noEscalation) {
+      const prev = exists ? TRUST_MARKER.exec(prevHead) : null;
+      if (!exists) trust = 'unreviewed';
+      else if (trust === 'reviewed' && prev?.[1] !== 'reviewed') {
+        trust = prev?.[1] === 'unreviewed' ? 'unreviewed' : undefined;
+      }
+    }
     // ── 来源（只回答"内容是不是从外部材料读来的"）──
     // external = 外部读到的（标外部并降为未审）；user = 用户亲口说的（显式摘掉外部标记）；
     // 未交代 / inferred = 沿用：正文自带 > 原文件的标记（和信任标记同样的保护，不因后续更新而丢失）
@@ -230,8 +243,9 @@ export class MemoryService {
     else if (SOURCE_MARKER.test(contentHead)) source = 'external';
     else if (exists && SOURCE_MARKER.test(prevHead)) source = 'external';
     if (declared === 'external') trust = 'unreviewed';
-    // 头部的标记先摘掉，再按本次的结果写回（避免重复；声明 user 时外部标记不再写回）
-    if (trust || source || declared === 'user') content = content.replace(HEAD_MARKERS, '');
+    // 头部的标记先摘掉，再按本次的结果写回（避免重复；声明 user 时外部标记不再写回；
+    // noEscalation 把自称的"已审"摘掉之后不一定要写回别的标记，所以只要没定级别就摘）
+    if (trust || source || declared === 'user' || (opts.noEscalation && !trust)) content = content.replace(HEAD_MARKERS, '');
     if (source) content = `<!-- source: external -->\n\n${content}`;
     if (trust) content = `<!-- trust: ${trust} -->\n\n${content}`;
     writeFileSync(abs, content, 'utf-8');

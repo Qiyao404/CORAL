@@ -2,6 +2,41 @@ import { nanoid } from 'nanoid';
 import { platformConfig, DEFAULT_LLM_BASE_URL, DEFAULT_LLM_MODEL, DEFAULT_LLM_PROFILE_NAME } from './config.js';
 import { llmConfigStore } from '../store/index.js';
 import type { LLMConfigProfile } from '../types/index.js';
+import { RESERVED_BODY_KEYS, assertCaCert } from '../providers/openai-compat.js';
+
+/**
+ * 校验并规范化“CA 证书”与“额外请求体字段”（自建模型服务用）：
+ *  · caCert 必须是能解析的 PEM 证书——证书错了在保存时就报错，而不是等到第一次请求才失败
+ *  · extraBody 必须是对象，且不能含运行时管理的字段（模型 / 消息 / 工具 / 流式开关……）
+ * 两者都可省略：省略 = 保持原值；传 null / 空文本 = 清掉。
+ */
+export function normalizeLlmExtras(
+  input: { caCert?: unknown; extraBody?: unknown },
+  current: { caCert?: string | null; extraBody?: Record<string, unknown> | null } = {},
+): { caCert: string | null; extraBody: Record<string, unknown> | null } {
+  let caCert: string | null = current.caCert ?? null;
+  if (input.caCert !== undefined) {
+    const text = input.caCert === null ? '' : String(input.caCert).trim();
+    caCert = text ? assertCaCert(text) : null;
+  }
+  let extraBody: Record<string, unknown> | null = current.extraBody ?? null;
+  if (input.extraBody !== undefined) {
+    const value = input.extraBody;
+    if (value === null) {
+      extraBody = null;
+    } else if (!value || typeof value !== 'object' || Array.isArray(value)) {
+      throw new Error('额外请求体字段必须是 JSON 对象');
+    } else {
+      const reserved = Object.keys(value).filter(key => RESERVED_BODY_KEYS.includes(key));
+      if (reserved.length > 0) {
+        throw new Error('额外请求体字段不能覆盖运行时管理的字段：' + reserved.join('、'));
+      }
+      extraBody = Object.keys(value).length > 0 ? { ...value } : null;
+    }
+  }
+  return { caCert, extraBody };
+}
+
 
 interface SaveLlmConfigInput {
   profileId?: string;
@@ -11,6 +46,10 @@ interface SaveLlmConfigInput {
   model: string;
   apiKey?: string;
   setActive?: boolean;
+  /** 该端点自带的 CA 证书（PEM；可选）——省略 = 保持原值，null = 清掉 */
+  caCert?: string | null;
+  /** 随请求带上的额外请求体字段（可选）——省略 = 保持原值，null = 清掉 */
+  extraBody?: Record<string, unknown> | null;
 }
 
 const LEGACY_HOSTNAMES = ['api.siliconflow.cn'];
@@ -123,6 +162,9 @@ export function listLlmConfigs(): Array<Omit<LLMConfigProfile, 'apiKey'> & { api
       updatedAt: profile.updatedAt,
       apiKeyMasked: maskApiKey(profile.apiKey),
       hasApiKey: Boolean(profile.apiKey),
+      // 证书是公开材料、额外字段是请求参数（不是机密）：原样返回，界面才能回显；apiKey 照旧脱敏
+      ...(profile.caCert ? { caCert: profile.caCert } : {}),
+      ...(profile.extraBody ? { extraBody: profile.extraBody } : {}),
     }));
 }
 
@@ -145,12 +187,16 @@ export function saveLlmConfig(input: SaveLlmConfigInput): LLMConfigProfile {
     const nextApiKey = typeof input.apiKey === 'string' && input.apiKey.length > 0
       ? input.apiKey
       : existing.apiKey;
+    // 先校验新字段：证书或额外字段不合法时直接报错，原配置不动
+    const extras = normalizeLlmExtras(input, existing);
     const updated = llmConfigStore.update(existing.profileId, {
       name: input.name,
       provider: input.provider ?? existing.provider,
       baseUrl: input.baseUrl,
       model: input.model,
       apiKey: nextApiKey,
+      caCert: extras.caCert,
+      extraBody: extras.extraBody,
       updatedAt: now,
     });
     if (!updated) throw new Error('配置保存失败');
@@ -169,6 +215,7 @@ export function saveLlmConfig(input: SaveLlmConfigInput): LLMConfigProfile {
     baseUrl: input.baseUrl,
     model: input.model,
     apiKey: input.apiKey || '',
+    ...normalizeLlmExtras(input),
     isActive: all.length === 0 || Boolean(input.setActive),
     createdAt: now,
     updatedAt: now,

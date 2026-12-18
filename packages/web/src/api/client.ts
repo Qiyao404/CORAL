@@ -50,6 +50,10 @@ export const api = {
   getRunBudget: () => request<any>('/settings/run-budget'),
   saveRunBudget: (payload: { maxTokens?: number | null; maxSteps?: number | null; maxSpawns?: number | null; askUserTimeoutMin?: number; verificationEnabled?: boolean; entityIndexEnabled?: boolean; entityIndexThreshold?: number }) =>
     request<any>('/settings/run-budget', { method: 'PUT', body: JSON.stringify(payload) }),
+  // 联网访问策略（设置页「联网访问」）：联网工具能否访问本机 / 内网地址
+  getHttpFetchPolicy: () => request<{ allowPrivate: boolean; allowedHosts: string[] }>('/settings/http-fetch'),
+  saveHttpFetchPolicy: (payload: { allowPrivate?: boolean; allowedHosts?: string[] }) =>
+    request<{ allowPrivate: boolean; allowedHosts: string[] }>('/settings/http-fetch', { method: 'PUT', body: JSON.stringify(payload) }),
   // 会话产物（回复底部的"本次生成文件"chips）
   sessionArtifacts: (sessionId: string) =>
     request<{ byRun: Record<string, Array<{ name: string; rel: string; action?: string }>> }>(`/sessions/${sessionId}/artifacts`),
@@ -136,6 +140,9 @@ export const api = {
     model: string;
     apiKey?: string;
     setActive?: boolean;
+    /** 自建 / 私有部署端点（可选）：省略 = 保持原值；null = 清掉 */
+    caCert?: string | null;
+    extraBody?: Record<string, unknown> | null;
   }) =>
     request<any>('/llm/configs', {
       method: 'POST',

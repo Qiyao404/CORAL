@@ -1,0 +1,291 @@
+import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { mkdtempSync, rmSync, mkdirSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import {
+  parseBuiltinToolTable, parseSkillList, countClaims, docShape, shapeDifference,
+  checkPublicContent, digestOfWord, versionClaims, listSkillDirs, runReconcile,
+  BLOCKED_WORD_DIGESTS, REPO_ROOT, type DocShape,
+} from '../../../../scripts/reconcile.mts';
+
+/**
+ * 对账与体检（2026-12-17）：scripts/reconcile.mts 的单元测试 + 对当前仓库的真实检查。
+ * 最后一组就是 CI 里跑的那一关——README 与源码对不上、中英文档走形、公开内容里混进不该有的东西，都会在这里红。
+ */
+
+const README_TOOLS_ZH = `## 内置工具清单（3 个）
+
+| 工具 | 说明 | 权限 |
+|------|------|------|
+| \`todo_write\` | 清单 | auto |
+| \`fs_list\` / \`fs_read\` | 读 | auto |
+| \`http_fetch\` | 抓取 | auto |
+
+## 下一个二级标题
+| \`不该被收进来\` | x | x |
+`;
+
+const README_TOOLS_EN = `## Built-in Tools (3)
+
+| Tool | Description | Permission |
+|------|------|------|
+| \`todo_write\` | list | auto |
+| \`fs_list\` / \`fs_read\` | read | auto |
+| \`http_fetch\` | fetch | auto |
+
+## Next section
+`;
+
+const README_SKILLS = `## 技能生态
+
+### 内置 Skill 清单（3 个）
+
+#### 分类一
+| Skill | 模式 | 说明 |
+|-------|:--:|------|
+| \`alpha\` | llm_only | 甲 |
+| \`beta\` | script | 乙 |
+
+#### 分类二
+| Skill | 模式 | 说明 |
+|-------|:--:|------|
+| \`gamma\` | llm_only | 丙 |
+
+### 创建自定义 Skill
+| \`delta\` | x | x |
+`;
+
+describe('解析：README 里的清单', () => {
+  it('内置工具清单（中 / 英）：一格里有几个就收几个；到下一个同级标题为止', () => {
+    for (const md of [README_TOOLS_ZH, README_TOOLS_EN]) {
+      expect(parseBuiltinToolTable(md)).toEqual({ names: ['todo_write', 'fs_list', 'fs_read', 'http_fetch'], claimedCount: 3 });
+    }
+  });
+
+  it('内置技能清单：跨多个分类小表；到下一个三级标题为止', () => {
+    expect(parseSkillList(README_SKILLS)).toEqual({ names: ['alpha', 'beta', 'gamma'], claimedCount: 3 });
+  });
+
+  it('没有对应的标题 → 空清单、个数未知（不抛异常）', () => {
+    expect(parseBuiltinToolTable('# 什么都没有\n')).toEqual({ names: [], claimedCount: null });
+    expect(parseSkillList('')).toEqual({ names: [], claimedCount: null });
+  });
+
+  it('正文里的个数说法：中英两种写法都认，去重', () => {
+    const text = '共 25 个内置工具，25 built-in tools，另有 42 个技能 / 42-skill / 42 skills，图里写 Skills (42)';
+    expect(countClaims(text)).toEqual({ builtinTools: [25], skills: [42] });
+    expect(countClaims('版本 2.8.3 与 12345 无关')).toEqual({ builtinTools: [], skills: [] });
+  });
+});
+
+describe('解析：文档骨架（双语结构）', () => {
+  const doc = (body: string) => body;
+
+  it('标题层级序列 / 表格数 / 代码块数；代码块里的 # 和 | 不算', () => {
+    const md = doc([
+      '# 标题', '文字', '## 二级', '| a | b |', '|---|---|', '```', '# 不是标题', '|---|', '```', '### 三级', '---',
+    ].join('\n'));
+    expect(docShape(md)).toEqual({ headings: [1, 2, 3], tables: 1, codeBlocks: 1 });
+  });
+
+  it('骨架一致 → null；少一节 / 少一张表 / 层级变了 → 说清差在哪', () => {
+    const a: DocShape = { headings: [2, 3, 3], tables: 2, codeBlocks: 1 };
+    expect(shapeDifference(a, { headings: [2, 3, 3], tables: 2, codeBlocks: 1 })).toBeNull();
+    expect(shapeDifference(a, { headings: [2, 3], tables: 2, codeBlocks: 1 })).toContain('标题数 3 ↔ 2');
+    expect(shapeDifference(a, { headings: [2, 2, 3], tables: 2, codeBlocks: 1 })).toContain('第 2 个标题的层级 3 ↔ 2');
+    expect(shapeDifference(a, { headings: [2, 3, 3], tables: 1, codeBlocks: 1 })).toContain('表格数 2 ↔ 1');
+    expect(shapeDifference(a, { headings: [2, 3, 3], tables: 2, codeBlocks: 0 })).toContain('代码块数 1 ↔ 0');
+  });
+});
+
+describe('公开内容体检', () => {
+  let dir: string;
+  const FAKE_KEY = `sk-${'a1b2c3d4'.repeat(4)}`;                 // 32 位 → 够长，像真密钥
+  const TEST_WORD = 'zzqx-vqw';                                 // 测试专用的"屏蔽词"，摘要由测试传入
+  const TEST_WORD_ZH = '丙丁戊';                                 // 同上，中文
+  const DIGESTS = [digestOfWord(TEST_WORD), digestOfWord(TEST_WORD_ZH)];
+  const write = (rel: string, text: string) => {
+    mkdirSync(join(dir, rel, '..'), { recursive: true });
+    writeFileSync(join(dir, rel), text, 'utf-8');
+  };
+  const run = (files: string[]) => checkPublicContent(files, dir, DIGESTS);
+  const cats = (files: string[]) => run(files).map(f => `${f.file}:${f.line} ${f.category}`);
+
+  beforeAll(() => {
+    dir = mkdtempSync(join(tmpdir(), 'coral-reconcile-'));
+    write('clean.md', '# 干净的文档\n普通内容，什么都没有。\n');
+    write('env.md', `LLM_API_KEY=${FAKE_KEY}\n`);
+    write('private-key.txt', '-----BEGIN RSA PRIVATE KEY-----\nabc\n-----END RSA PRIVATE KEY-----\n');
+    write('path.md', '装在 C:\\Users\\someone\\coral 下面\n');
+    write('placeholder-path.md', '装在 C:\\Users\\<用户名>\\coral 下面；或 C:/Users/your-name/app\n');
+    write('word.md', `这里出现了 ${TEST_WORD} 这个词\n`);
+    write('word-zh.md', `这一行里有${TEST_WORD_ZH}这三个字连在一起\n`);
+    write('word-ok.md', '丙丁和戊中间隔着别的字；zzqxvq 也只是前缀\n');
+    // 每种写法单独一行——一行只报一次，写在同一行里测不出"某一种写法漏了"
+    write('word-split.md', 'zzqx_vqw\nZZQX VQW\nzzqx-vqw\n');
+    // 两个普通单词挨在一起（open … code）不该被拼成别人的产品名
+    write('no-concat.md', "print(open('x'))\n{ name: '读文件', code: () => `print(open(f))` }\n");
+    write('__tests__/fixture.test.ts', `const key = '${FAKE_KEY}';\n`);
+    write('__tests__/words.test.ts', `const s = '${TEST_WORD}';\n`);
+    write('package-lock.json', `{"name":"${TEST_WORD}"}\n`);
+    write('bin.dat', `ok\u0000${FAKE_KEY}`);
+    write('data/run.json', '{}');
+    write('.env', 'A=1');
+    write('.env.local', 'A=1');
+    write('.env.example', 'A=1');
+    write('.github/workflows/ci.yml', 'name: CI');
+    write('skills/x/.history/old.md', '旧版本');
+    write('docs/report.docx', 'binary');
+  });
+  afterAll(() => { rmSync(dir, { recursive: true, force: true }); });
+
+  it('密钥形态、私钥、带具体用户名的本机路径、屏蔽词各报一条；占位符路径不报', () => {
+    expect(cats(['clean.md'])).toEqual([]);
+    expect(cats(['env.md'])).toEqual(['env.md:1 模型服务密钥']);
+    expect(cats(['private-key.txt'])).toEqual(['private-key.txt:1 私钥']);
+    expect(cats(['path.md'])).toEqual(['path.md:1 带具体用户名的本机路径']);
+    expect(cats(['placeholder-path.md'])).toEqual([]);
+    expect(cats(['word.md'])).toEqual(['word.md:1 不该出现的词']);
+    // 中文按连续汉字段里的 2–4 字片段匹配
+    expect(cats(['word-zh.md'])).toEqual(['word-zh.md:1 不该出现的词']);
+  });
+
+  it('结果里只有"文件 + 行号 + 类别"，绝不回显命中的内容', () => {
+    const text = JSON.stringify(run(['env.md', 'word.md', 'word-zh.md', 'path.md']));
+    expect(text).not.toContain(FAKE_KEY);
+    expect(text).not.toContain(TEST_WORD);
+    expect(text).not.toContain(TEST_WORD_ZH);
+    expect(text).not.toContain('someone');
+  });
+
+  it('不误报：只差一个字 / 只是前缀 / 中间隔着字，都不算', () => {
+    expect(cats(['word-ok.md'])).toEqual([]);
+  });
+
+  it('连字符 / 下划线 / 空格 / 大小写，都算同一个名字', () => {
+    expect(cats(['word-split.md'])).toEqual([
+      'word-split.md:1 不该出现的词',
+      'word-split.md:2 不该出现的词',
+      'word-split.md:3 不该出现的词',
+    ]);
+  });
+
+  it('不把挨在一起的两个普通单词拼成别人的名字（否则 open + code 这类写法全是误报）', () => {
+    expect(cats(['no-concat.md'])).toEqual([]);
+  });
+
+  it('测试文件不查密钥形态（假密钥是夹具），但照样查屏蔽词', () => {
+    expect(run(['__tests__/fixture.test.ts'])).toEqual([]);
+    expect(cats(['__tests__/words.test.ts'])).toEqual(['__tests__/words.test.ts:1 不该出现的词']);
+  });
+
+  it('锁文件不查词（依赖名不是我们写的）；二进制文件整个跳过', () => {
+    expect(run(['package-lock.json'])).toEqual([]);
+    expect(run(['bin.dat'])).toEqual([]);
+  });
+
+  it('路径规则：数据目录 / 本地 env / 工具备份目录 / 二进制文档不该进仓库；模板与 .github 不算', () => {
+    expect(cats(['data/run.json'])).toEqual(['data/run.json:0 本地数据目录']);
+    expect(cats(['.env'])).toEqual(['.env:0 本地环境变量文件（.env.example 这类模板除外）']);
+    expect(cats(['.env.local'])).toEqual(['.env.local:0 本地环境变量文件（.env.example 这类模板除外）']);
+    expect(cats(['.env.example'])).toEqual([]);
+    expect(cats(['.github/workflows/ci.yml'])).toEqual([]);
+    expect(cats(['skills/x/.history/old.md'])).toEqual(['skills/x/.history/old.md:0 工具的本地配置 / 备份目录']);
+    expect(cats(['docs/report.docx'])).toEqual(['docs/report.docx:0 二进制文档 / 密钥文件']);
+  });
+
+  it('屏蔽词摘要是"小写 + 连字符 / 下划线视作空格 + 空白折叠"的 SHA-256', () => {
+    expect(digestOfWord('Hello-World')).toBe(digestOfWord('hello world'));
+    expect(digestOfWord('  a__b ')).toBe(digestOfWord('a b'));
+    expect(digestOfWord('abc')).toMatch(/^[0-9a-f]{64}$/);
+    expect(digestOfWord('abc')).not.toBe(digestOfWord('abd'));
+  });
+
+  it('仓库里的屏蔽词摘要表：非空、都是 64 位十六进制、没有重复', () => {
+    expect(BLOCKED_WORD_DIGESTS.length).toBeGreaterThanOrEqual(50);
+    expect(new Set(BLOCKED_WORD_DIGESTS).size).toBe(BLOCKED_WORD_DIGESTS.length);
+    for (const d of BLOCKED_WORD_DIGESTS) expect(d).toMatch(/^[0-9a-f]{64}$/);
+  });
+});
+
+// ─── 对当前仓库的真实检查（CI 里跑的就是这一组）────────────────────────────
+
+const tmp = mkdtempSync(join(tmpdir(), 'coral-reconcile-engine-'));
+process.env.DATABASE_PATH = join(tmp, 'reconcile.db');
+
+const { RunEngine } = await import('../kernel/run-engine.js');
+const { RunStore } = await import('../store/run-store.js');
+const { RunEventStore } = await import('../store/run-event-store.js');
+const { CheckpointStore } = await import('../store/checkpoint-store.js');
+const { FilesystemSkillRegistry } = await import('../skill-runtime/filesystem-registry.js');
+const { SkillExecutor } = await import('../skill-runtime/skill-executor.js');
+const { closeDb } = await import('../store/index.js');
+const { readFileSync } = await import('node:fs');
+
+/** 默认配置下不注册、但文档里会列出的工具（需要环境变量显式开启） */
+const OPTIONAL_BUILTINS = ['shell_run'];
+
+afterAll(() => {
+  closeDb();
+  rmSync(tmp, { recursive: true, force: true });
+});
+
+describe('当前仓库：文档 ↔ 源码', () => {
+  it('版本号在所有位置一致', () => {
+    const claims = versionClaims();
+    // 前提：该查的位置一个不漏（少一个位置等于少查一处）
+    expect(claims.map(c => c.where)).toEqual([
+      'package.json', 'packages/server/package.json', 'packages/web/package.json',
+      'README.md 抬头', 'README.en.md 抬头', 'DEMO.md 抬头', 'DEMO.en.md 抬头',
+      'packages/server/src/index.ts 启动横幅', 'CHANGELOG.md 顶节',
+    ]);
+    for (const c of claims) expect(c.version, c.where).toMatch(/^\d+\.\d+\.\d+$/);
+    expect(new Set(claims.map(c => c.version)).size).toBe(1);
+  });
+
+  it('README 的内置工具清单（中英一致）= 运行引擎实际装配的内置工具 ∪ 可选工具', async () => {
+    const skillRegistry = new FilesystemSkillRegistry(join(tmp, 'skills'));
+    const engine = new RunEngine({
+      llm: null as any,
+      skillRegistry,
+      skillExecutor: new SkillExecutor(skillRegistry),
+      runStore: new RunStore(),
+      eventStore: new RunEventStore(),
+      checkpointStore: new CheckpointStore(),
+    });
+    // 绑定一个 auto 档工作区：文件类工具只有绑了工作区才装配
+    const { tools } = (engine as any).buildTools(
+      'run-reconcile',
+      { id: 'ws-reconcile', name: 'ws', dir: tmp, permission: 'auto', createdAt: new Date().toISOString() },
+      undefined, undefined, false,
+    ) as { tools: Array<{ name: string; source: string }> };
+    const builtins = tools.filter(t => t.source === 'builtin').map(t => t.name).sort();
+    // 前提：装配出来的确实是"全部内置工具"这个量级，而不是空壳
+    expect(builtins.length).toBeGreaterThanOrEqual(20);
+
+    const read = (rel: string) => readFileSync(join(REPO_ROOT, rel), 'utf-8');
+    const zh = parseBuiltinToolTable(read('README.md'));
+    const en = parseBuiltinToolTable(read('README.en.md'));
+    expect([...en.names].sort()).toEqual([...zh.names].sort());
+    expect([...zh.names].sort()).toEqual([...new Set([...builtins, ...OPTIONAL_BUILTINS])].sort());
+    expect(zh.claimedCount).toBe(zh.names.length);
+    expect(en.claimedCount).toBe(en.names.length);
+  }, 60_000);   // 要起一套存储与运行引擎：实测单独跑约 3 秒；全量并行时更慢，默认的 5 秒不够
+
+  it('技能：磁盘上的目录 = README 中英清单；标题里的个数一致', () => {
+    const read = (rel: string) => readFileSync(join(REPO_ROOT, rel), 'utf-8');
+    const disk = listSkillDirs();
+    const zh = parseSkillList(read('README.md'));
+    const en = parseSkillList(read('README.en.md'));
+    expect(disk.length).toBeGreaterThanOrEqual(30);   // 前提：真的在数 skills/ 目录
+    expect([...zh.names].sort()).toEqual(disk);
+    expect([...en.names].sort()).toEqual(disk);
+    expect(zh.claimedCount).toBe(disk.length);
+    expect(en.claimedCount).toBe(disk.length);
+  });
+
+  it('一条命令的全量对账：没有问题', () => {
+    expect(runReconcile()).toEqual([]);
+    // 实测单独跑约 1 秒；全量测试并行、上百个进程抢 CPU 时超过过默认的 5 秒——这是整个仓库扫一遍的固有开销
+  }, 60_000);
+});

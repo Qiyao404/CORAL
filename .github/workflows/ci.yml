@@ -33,6 +33,10 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      # 文档 ↔ 源码对账（版本号 / 工具清单 / 技能数 / 中英结构）+ 公开内容体检（密钥形态 / 本机路径 / 不该出现的词）
+      - name: Reconcile docs & check public content
+        run: npx tsx scripts/reconcile.mts
+
       - name: Typecheck & build (server, tsc)
         run: npm run build:server
 

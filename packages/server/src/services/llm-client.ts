@@ -88,19 +88,36 @@ export class LLMClient {
     return { baseUrl: this.baseUrl, model: this.model, provider: this.providerId };
   }
 
-  reconfigure(config: { baseUrl: string; apiKey: string; model: string; provider?: string }): void {
+  reconfigure(config: {
+    baseUrl: string; apiKey: string; model: string; provider?: string;
+    caCert?: string | null; extraBody?: Record<string, unknown> | null;
+  }): void {
     this.provider = createProvider(
       {
         provider: normalizeProviderId(config.provider ?? this.providerId),
         baseUrl: config.baseUrl,
         apiKey: config.apiKey,
         model: config.model,
+        caCert: config.caCert ?? null,
+        extraBody: config.extraBody ?? null,
       },
       this.retryPolicy()
     );
     this.baseUrl = config.baseUrl;
     this.model = config.model;
     this.providerId = normalizeProviderId(config.provider ?? this.providerId);
+  }
+
+  /** 按一份模型配置重配：配置里的 CA 证书 / 额外请求体字段一并带上（调用方不必逐字段抄，也就不会漏） */
+  reconfigureFromProfile(profile: LLMConfigProfile): void {
+    this.reconfigure({
+      provider: profile.provider,
+      baseUrl: profile.baseUrl,
+      apiKey: profile.apiKey,
+      model: profile.model,
+      caCert: profile.caCert,
+      extraBody: profile.extraBody,
+    });
   }
 
   /** M0-4：传输层重试策略（网络/429/5xx；abort 与 4xx 不重试）— 传给 provider 内部使用 */
@@ -118,6 +135,8 @@ export class LLMClient {
       baseUrl: p.baseUrl,
       apiKey: p.apiKey,
       model: p.model,
+      caCert: p.caCert ?? null,
+      extraBody: p.extraBody ?? null,
     };
   }
 

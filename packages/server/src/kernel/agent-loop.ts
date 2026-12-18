@@ -5,6 +5,7 @@ import { clipToolResults, compressIfNeeded, shelveOldToolResults, usageLevel, de
 import { EvidenceStore, summarizeForEvidence, evidenceThreshold } from './evidence.js';
 import { detectRationalization, shouldGate, gatePushback, endsWithFutureWorkPromise, pendingTodoItems, todoGatePushback } from './quality-gate.js';
 import { FactGate, factsRequiredError } from './fact-gate.js';
+import { timeContextNote, shouldRefreshTimeContext, localTimeZone } from './time-context.js';
 import { FetchHealth } from '../tools/builtin/fetch-health.js';
 import { platformConfig } from '../services/config.js';
 import { resolveToolName } from '../tools/alias.js';
@@ -120,6 +121,15 @@ export interface AgentLoopOptions {
    * ask=升级人工审批；additionalContext=注入上下文；updatedInput=改写工具入参。
    */
   hooks?: LoopHooks;
+  /**
+   * 时间提醒（2026-12-17，见 time-context.ts）：开启后模型知道"现在几号几点、这个任务跑了多久"。
+   * 由 run-engine 注入（生产路径开）；纯内核缺省不开——历史消息序列不变。
+   */
+  timeContext?: boolean;
+  /** 时间提醒用的时区（IANA 名）；缺省本机时区 */
+  timeZone?: string;
+  /** 时钟（测试用假时钟注入）；缺省系统时间 */
+  now?: () => Date;
 }
 
 export interface LoopHooks {
@@ -266,6 +276,11 @@ export class AgentLoop {
     let toolCallCount = 0;
     let tokensIn = 0;
     let tokensOut = 0;
+    // 时间提醒（见 time-context.ts）：循环顶部判断——第一次调用前给一条，之后满 10 分钟或跨天刷新
+    const clock = this.options.now ?? (() => new Date());
+    const timeZone = this.options.timeZone ?? localTimeZone();
+    const timeStartedAt = this.options.timeContext ? clock() : null;
+    let lastTimeNoteAt: Date | null = null;
     // 用量打点：run 级缓存命中累计（响应未携带 cachedTokens 时保持 undefined — 不编造数据）
     let cachedTotal: number | undefined;
     // 可观测性保障：模型跳过 todo_write 直接干活时，一次性提醒补建清单
@@ -323,6 +338,15 @@ export class AgentLoop {
     try {
       while (true) {
         signal.throwIfAborted?.();
+
+        if (timeStartedAt) {
+          const current = clock();
+          if (!lastTimeNoteAt || shouldRefreshTimeContext(lastTimeNoteAt, current, timeZone)) {
+            messages.push({ role: 'user', content: timeContextNote(current, timeStartedAt, timeZone) });
+            lastTimeNoteAt = current;
+            this.emit('loop.time_context', { at: current.toISOString(), elapsedMs: current.getTime() - timeStartedAt.getTime() });
+          }
+        }
 
         // 上下文管理（三层）：
         // 1) 单条裁剪（永远开启） 2) 收纳旧工具结果（软水位，cache-safe）

@@ -10,6 +10,8 @@ data/
 skills/*/output/
 skills/.trash/
 skills/.history/
+# 每个技能目录下的历史备份（技能页"历史"用的）同样不进版本库
+skills/*/.history/
 skills/_lib/__pycache__/
 __pycache__/
 
