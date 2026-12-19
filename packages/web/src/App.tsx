@@ -1,5 +1,5 @@
 import { BrowserRouter, Routes, Route, Link, useLocation } from 'react-router-dom';
-import { useEffect, useState } from 'react';
+import { lazy, Suspense, useEffect, useState } from 'react';
 import {
   LayoutDashboard,
   ListChecks,
@@ -7,7 +7,8 @@ import {
   MessageSquare,
   Settings as SettingsIcon,
   Wand2,
-  Building2,
+  PanelLeftOpen,
+  PanelLeftClose,
   Sun,
   Moon,
   Monitor,
@@ -18,33 +19,35 @@ import {
   Languages,
   Webhook,
 } from 'lucide-react';
-import DashboardPage from './pages/DashboardPage';
-import TasksPage from './pages/TasksPage';
-import TaskDetailPage from './pages/TaskDetailPage';
-import SkillsPage from './pages/SkillsPage';
-import ChatPage from './pages/ChatPage';
-import WorkflowPage from './pages/WorkflowPage';
-import ApprovalsPage from './pages/ApprovalsPage';
-import ConnectorsPage from './pages/ConnectorsPage';
-import TimeTravelPage from './pages/TimeTravelPage';
-import SettingsPage from './pages/SettingsPage';
-import SkillBuilderPage from './pages/SkillBuilderPage';
-import HooksPage from './pages/HooksPage';
 import { useGlobalStream } from './hooks/useGlobalStream';
 import { ConnectionDot } from './components/ui';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { useTheme } from './contexts/ThemeContext';
 import { useI18n } from './i18n';
 import { api } from './api/client';
+import { ModelPicker } from './components/ModelPicker';
+
+const DashboardPage = lazy(() => import('./pages/DashboardPage'));
+const TasksPage = lazy(() => import('./pages/TasksPage'));
+const TaskDetailPage = lazy(() => import('./pages/TaskDetailPage'));
+const SkillsPage = lazy(() => import('./pages/SkillsPage'));
+const ChatPage = lazy(() => import('./pages/ChatPage'));
+const WorkflowPage = lazy(() => import('./pages/WorkflowPage'));
+const ApprovalsPage = lazy(() => import('./pages/ApprovalsPage'));
+const ConnectorsPage = lazy(() => import('./pages/ConnectorsPage'));
+const TimeTravelPage = lazy(() => import('./pages/TimeTravelPage'));
+const SettingsPage = lazy(() => import('./pages/SettingsPage'));
+const SkillBuilderPage = lazy(() => import('./pages/SkillBuilderPage'));
+const HooksPage = lazy(() => import('./pages/HooksPage'));
 
 const NAV_KEYS = [
-  { path: '/', key: 'app.nav.dashboard', icon: LayoutDashboard },
+  { path: '/chat', key: 'app.nav.chat', icon: MessageSquare },
   { path: '/tasks', key: 'app.nav.tasks', icon: ListChecks },
+  { path: '/approvals', key: 'app.nav.approvals', icon: ShieldAlert },
+  { path: '/', key: 'app.nav.dashboard', icon: LayoutDashboard },
   { path: '/skills', key: 'app.nav.skills', icon: Sparkles },
   { path: '/skill-builder', key: 'app.nav.skillBuilder', icon: Wand2 },
-  { path: '/chat', key: 'app.nav.chat', icon: MessageSquare },
   { path: '/workflows', label: 'Workflow', icon: GitBranch },
-  { path: '/approvals', key: 'app.nav.approvals', icon: ShieldAlert },
   { path: '/connectors', key: 'app.nav.connectors', icon: Plug },
   { path: '/hooks', key: 'app.nav.hooks', icon: Webhook },
   { path: '/time-travel', label: 'Time-Travel', icon: History },
@@ -89,40 +92,43 @@ function ThemeQuickToggle() {
 /** 语言一键切换（中/英）— 与主题切换并排 */
 function LangQuickToggle() {
   const { lang, toggle, t } = useI18n();
+  const label = lang === 'zh' ? 'English' : '中文';
   const tip = t('app.lang.toggleTip');
   return (
     <button
       type="button"
       title={tip}
-      aria-label={tip}
+      aria-label={label}
       onClick={toggle}
-      className="w-full inline-flex items-center justify-center gap-2 px-2 py-1.5 rounded-lg text-xs text-fg-secondary hover:bg-bg-elev/40 hover:text-fg-primary transition-colors cursor-pointer border border-transparent hover:border-glass-border"
+      className="inline-flex items-center justify-center gap-2 px-2 py-1.5 rounded-lg text-xs text-fg-secondary hover:bg-bg-elev/40 hover:text-fg-primary transition-colors cursor-pointer border border-transparent hover:border-glass-border"
     >
       <Languages className="w-4 h-4" />
-      <span>{lang === 'zh' ? 'English' : '中文'}</span>
+      <span>{label}</span>
     </button>
   );
 }
 
-function Sidebar() {
+function Sidebar({ wsConnected, runningTasks }: ReturnType<typeof useGlobalStream>) {
   const location = useLocation();
-  const { wsConnected, runningTasks } = useGlobalStream();
+  const chat = location.pathname === '/chat';
+  const [compact, setCompact] = useState<boolean | null>(null);
+  const rail = compact ?? chat;
   const { t } = useI18n();
 
   return (
-    <aside className="w-60 bg-bg-panel border-r border-glass-border flex flex-col h-screen sticky top-0 shadow-sidebar">
-      <div className="p-4 border-b border-glass-border">
-        <div className="flex items-center gap-3">
-          <img src="/coral-logo.svg" alt="CORAL" className="w-9 h-9 rounded-xl" />
-          <div>
-            <h1 className="font-heading font-bold text-lg leading-tight text-fg-primary">CORAL</h1>
-            <p className="text-xs text-fg-muted">{t('app.tagline')}</p>
-          </div>
-        </div>
+    <aside className="app-sidebar bg-bg-panel flex flex-col shrink-0 h-dvh sticky top-0 shadow-sidebar" data-compact={rail}>
+      <div className="nav-brand flex items-center gap-2.5 px-4 h-16 shrink-0">
+        <img src="/coral-logo.svg" alt="CORAL" className="w-8 h-8 rounded-xl" />
+        <span className="expanded-only font-heading font-bold tracking-tight text-lg">CORAL</span>
+        <button className="flex ml-auto nav-toggle" onClick={() => setCompact(!rail)}
+          aria-label={t(rail ? 'app.expand' : 'app.collapse')} title={t(rail ? 'app.expand' : 'app.collapse')}>
+          {rail ? <PanelLeftOpen className="w-4 h-4" /> : <PanelLeftClose className="w-4 h-4" />}
+        </button>
       </div>
-      <nav className="flex-1 p-3 space-y-1 overflow-y-auto">
+      <nav id="main-nav" aria-label={t('app.mainNav')} className="flex-1 p-2 space-y-1 overflow-y-auto">
         {NAV_KEYS.map(item => {
           const Icon = item.icon;
+          const name = item.label ?? t(item.key!);
           const isActive = item.path === '/'
             ? location.pathname === '/'
             : location.pathname.startsWith(item.path);
@@ -130,54 +136,57 @@ function Sidebar() {
             <Link
               key={item.path}
               to={item.path}
-              className={`flex items-center gap-3 px-3 py-2 rounded-lg text-sm nav-item cursor-pointer ${
+              aria-current={isActive ? 'page' : undefined}
+              aria-label={name}
+              title={name}
+              className={`relative flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm nav-item cursor-pointer ${
                 isActive
                   ? 'bg-brand/10 text-brand font-medium'
                   : 'text-fg-secondary hover:bg-bg-raise hover:text-fg-primary'
               }`}
             >
-              <Icon className="w-4 h-4" />
-              {item.label ?? t(item.key!)}
+              <Icon className="w-[18px] h-[18px] shrink-0" />
+              <span className="expanded-only">{name}</span>
+              {item.path === '/tasks' && runningTasks > 0 && <span className="task-count" title={t('app.wsHint')}>{runningTasks}</span>}
             </Link>
           );
         })}
       </nav>
-      <div className="px-3 py-2 border-t border-glass-border space-y-1">
-        <ThemeQuickToggle />
-        <LangQuickToggle />
-        <div className="flex items-center justify-between px-2 text-xs">
-          <ConnectionDot
-            state={wsConnected ? 'connected' : 'disconnected'}
-            label={wsConnected ? t('app.ws.connected') : t('app.ws.disconnected')}
-          />
-          {runningTasks > 0 && (
-            <span className="inline-flex items-center gap-1 px-2 py-0.5 bg-status-info/15 text-status-info text-xs rounded-full">
-              <Building2 className="w-3 h-3" />{runningTasks}
-            </span>
-          )}
+      <div className="nav-footer px-3 py-3 space-y-1">
+        <div className="flex items-center gap-1"><ThemeQuickToggle /><LangQuickToggle /></div>
+        <div className="expanded-only px-2 py-1 text-xs">
+          <ConnectionDot state={wsConnected ? 'connected' : 'disconnected'}
+            label={wsConnected ? t('app.ws.connected') : t('app.ws.disconnected')} />
         </div>
-        <ModelFooter />
+        {!rail && <div className="expanded-only"><ModelFooter showModel={!chat} /></div>}
       </div>
     </aside>
   );
 }
 
 export default function App() {
+  return <BrowserRouter><Layout /></BrowserRouter>;
+}
+
+function Layout() {
   const { t } = useI18n();
+  const chat = useLocation().pathname === '/chat';
+  const [keepChat, setKeepChat] = useState(false);
+  const stream = useGlobalStream();
   return (
-    <BrowserRouter>
-      <div className="flex min-h-screen bg-bg-base text-fg-primary">
-        <Sidebar />
-        <main className="flex-1 overflow-auto page-enter">
-          <ErrorBoundary>
-            <Routes>
+    <div className="flex min-h-dvh bg-bg-base text-fg-primary">
+      <Sidebar {...stream} />
+      <main className="flex-1 min-w-0 overflow-auto h-dvh">
+        <ErrorBoundary>
+          <Suspense fallback={<div role="status" className="p-16 text-sm text-fg-muted">{t('chat.loadingEvents')}</div>}>
+            {(chat || keepChat) && <div hidden={!chat}><ChatPage visible={chat} onRetain={setKeepChat} /></div>}
+            {!chat && <Routes>
               <Route path="/" element={<DashboardPage />} />
-              <Route path="/tasks" element={<TasksPage />} />
+              <Route path="/tasks" element={<TasksPage revision={stream.revision} />} />
               <Route path="/tasks/:taskId" element={<TaskDetailPage />} />
               <Route path="/skills" element={<SkillsPage />} />
               <Route path="/skill-builder" element={<SkillBuilderPage />} />
               <Route path="/skill-builder/:sessionId" element={<SkillBuilderPage />} />
-              <Route path="/chat" element={<ChatPage />} />
               <Route path="/workflows" element={<WorkflowPage />} />
               <Route path="/approvals" element={<ApprovalsPage />} />
               <Route path="/connectors" element={<ConnectorsPage />} />
@@ -192,62 +201,25 @@ export default function App() {
                   </div>
                 </div>
               } />
-            </Routes>
-          </ErrorBoundary>
-        </main>
-      </div>
-    </BrowserRouter>
+            </Routes>}
+          </Suspense>
+        </ErrorBoundary>
+      </main>
+    </div>
   );
 }
 
-/** 左下角：动态版本号 + 当前模型 + 一键切换模型配置（用户反馈 #5） */
-function ModelFooter() {
+function ModelFooter({ showModel }: { showModel: boolean }) {
   const { t } = useI18n();
   const [version, setVersion] = useState('…');
-  const [model, setModel] = useState('');
-  const [profiles, setProfiles] = useState<Array<{ profileId: string; name: string; model: string; isActive: boolean }>>([]);
-
-  const load = async () => {
-    try {
-      const [health, config, llm] = await Promise.all([
-        api.health().catch(() => null),
-        api.config().catch(() => null),
-        api.listLlmConfigs().catch(() => null),
-      ]);
-      if (health?.version) setVersion(health.version);
-      if (config?.llmModel) setModel(config.llmModel);
-      if (llm?.items) setProfiles(llm.items);
-    } catch { /* 静默 */ }
-  };
-
-  useEffect(() => { load(); }, []);
-
-  const switchTo = async (profileId: string) => {
-    try {
-      await api.activateLlmConfig(profileId);
-      await load();
-    } catch (err: any) {
-      alert(t('app.model.switchFailed') + ': ' + err.message);
-    }
-  };
-
+  useEffect(() => { api.health().then(h => setVersion(h.version)).catch(() => {}); }, []);
   return (
     <div className="px-2 text-xs text-fg-muted space-y-1.5">
       <div>CORAL v{version}</div>
-      <div className="flex items-center gap-1.5">
-        <span className="text-fg-disabled shrink-0">{t('app.model.label')}</span>
-        <select
-          value={profiles.find(p => p.isActive)?.profileId ?? ''}
-          onChange={e => switchTo(e.target.value)}
-          className="flex-1 min-w-0 bg-bg-panel/60 border border-glass-border rounded-md px-1.5 py-1 text-[11px] text-fg-secondary cursor-pointer truncate"
-          title={t('app.model.switchTip')}
-        >
-          {profiles.length === 0 && <option value="">{model || t('app.model.none')}</option>}
-          {profiles.map(p => (
-            <option key={p.profileId} value={p.profileId}>{p.name} · {p.model}</option>
-          ))}
-        </select>
-      </div>
+      {showModel && <div className="flex items-center gap-1.5">
+        <span className="shrink-0">{t('app.model.label')}</span>
+        <ModelPicker />
+      </div>}
     </div>
   );
 }

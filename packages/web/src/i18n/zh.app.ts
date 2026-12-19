@@ -28,6 +28,10 @@ export const zh: Record<string, string> = {
 
   'app.model.label': '模型',
   'app.model.none': '未配置',
-  'app.model.switchTip': '切换模型配置（在设置页可新增）',
+  'app.model.switchTip': '切换全局默认模型，可在设置中添加配置',
   'app.model.switchFailed': '切换失败',
+  'app.expand': '展开导航',
+  'app.collapse': '收起导航',
+  'app.mainNav': '主导航',
+  'app.wsHint': '查看进行中的任务',
 };

@@ -5,6 +5,12 @@ export default {
   darkMode: 'class',
   theme: {
     extend: {
+      fontWeight: {
+        normal: 'calc(400 + var(--weight-shift))',
+        medium: 'calc(500 + var(--weight-shift))',
+        semibold: 'calc(600 + var(--weight-shift))',
+        bold: 'calc(700 + var(--weight-shift))',
+      },
       colors: {
         bg: {
           base:  'rgb(var(--bg-base) / <alpha-value>)',
@@ -42,6 +48,8 @@ export default {
         mono: ['JetBrains Mono', 'Fira Code', 'monospace'],
       },
       boxShadow: {
+        xl: 'var(--shadow-glass-strong)',
+        '2xl': 'var(--shadow-glass-strong)',
         'glass': 'var(--shadow-glass)',
         'glass-strong': 'var(--shadow-glass-strong)',
         'sidebar': 'var(--shadow-sidebar)',

@@ -1,6 +1,7 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { Activity, AlertTriangle, ArrowRight, Cpu, Sparkles, Workflow } from 'lucide-react';
+import { taskPath } from '../hooks/session-select';
+import { Activity, AlertTriangle, Plus, ArrowRight, Cpu, Sparkles, Workflow } from 'lucide-react';
 import { api } from '../api/client';
 import { Card, Tag, EmptyState, Skeleton } from '../components/ui';
 import { useI18n } from '../i18n';
@@ -13,13 +14,13 @@ interface Stats {
 }
 
 const statusLabels: Record<string, string> = {
-  created: 'dashboard.statusCreated', planning: 'dashboard.statusPlanning', executing: 'dashboard.statusExecuting',
+  paused: 'tasks.statusPaused', created: 'dashboard.statusCreated', planning: 'dashboard.statusPlanning', executing: 'dashboard.statusExecuting',
   completed: 'dashboard.statusCompleted', failed: 'dashboard.statusFailed', cancelled: 'dashboard.statusCancelled',
   waiting_human: 'dashboard.statusWaitingHuman', pending: 'dashboard.statusPending', running: 'dashboard.statusRunning', suspended: 'dashboard.statusSuspended',
 };
 
 const statusVariant: Record<string, 'default' | 'success' | 'warn' | 'danger' | 'info' | 'brand'> = {
-  created: 'default', planning: 'info', executing: 'info',
+  paused: 'warn', created: 'default', planning: 'info', executing: 'info',
   completed: 'success', failed: 'danger', cancelled: 'default',
   waiting_human: 'warn', pending: 'default', running: 'info', suspended: 'warn',
 };
@@ -44,30 +45,34 @@ export default function DashboardPage() {
   const [stats, setStats] = useState<Stats | null>(null);
   const [recentTasks, setRecentTasks] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState(false);
 
+  const sequence = useRef(0);
   const load = () => {
-    Promise.all([
-      api.stats().catch(() => null),
-      api.listTasks({ limit: 5 }).catch(() => ({ items: [] })),
-    ]).then(([s, t]) => {
-      setStats(s);
-      setRecentTasks(t?.items || []);
-      setLoading(false);
-    });
+    const request = ++sequence.current;
+    Promise.all([api.stats(), api.listTasks({ limit: 5 })])
+      .then(([next, recent]) => {
+        if (request !== sequence.current) return;
+        setStats(next);
+        setRecentTasks(recent?.items ?? []);
+        setError(false);
+      })
+      .catch(() => { if (request === sequence.current) setError(true); })
+      .finally(() => { if (request === sequence.current) setLoading(false); });
   };
 
   useEffect(() => {
     load();
     // 控制台同步：10s 轮询刷新统计与最近任务
     const timer = setInterval(load, 10000);
-    return () => clearInterval(timer);
+    return () => { sequence.current++; clearInterval(timer); };
   }, []);
 
   if (loading) {
     return (
       <div className="p-8 max-w-7xl mx-auto">
         <Skeleton height="h-8" width="w-64" className="mb-2" />
-        <Skeleton height="h-4" width="w-96" className="mb-8" />
+        <Skeleton height="h-4" width="max-w-96" className="mb-8" />
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4 mb-8">
           {[1,2,3,4].map(i => <Skeleton key={i} height="h-28" />)}
         </div>
@@ -81,12 +86,20 @@ export default function DashboardPage() {
 
   return (
     <div className="p-8 max-w-7xl mx-auto animate-fade-in-up">
-      <div className="mb-8">
-        <h1 className="text-3xl font-heading font-bold text-fg-primary">{t('dashboard.title')}</h1>
-        <p className="text-fg-muted mt-1">{t('dashboard.subtitle')}</p>
+      <div className="mb-6 flex items-center justify-between gap-4">
+        <div>
+        <h1 className="text-2xl font-heading font-bold text-fg-primary">{t('dashboard.title')}</h1>
+        <p className="text-sm text-fg-muted mt-1">{t('dashboard.subtitle')}</p>
+        </div>
+        <Link to="/chat?new=1" className="new-task-link"><Plus className="w-4 h-4" />{t('tasks.newTask')}</Link>
       </div>
 
-      {stats?.system.demoMode && (
+      {error && <div role="alert" className="mb-5 px-4 py-3 bg-status-warn/10 text-status-warn text-sm rounded-xl">
+        {t('tasks.loadFailed')}
+        <button className="ml-3 underline cursor-pointer" onClick={load}>{t('tasks.retry')}</button>
+      </div>}
+      {stats && <>
+      {stats.system.demoMode && (
         <div className="mb-6 p-4 glass border border-status-warn/30 rounded-xl flex items-start gap-3">
           <AlertTriangle className="w-5 h-5 text-status-warn mt-0.5" />
           <p className="text-status-warn text-sm font-medium">
@@ -117,15 +130,20 @@ export default function DashboardPage() {
         />
       </div>
 
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+      <div className="grid grid-cols-[2fr_3fr] gap-6 items-start">
         <Card>
           <h2 className="font-heading font-semibold text-fg-primary mb-4">{t('dashboard.statusDistribution')}</h2>
           <div className="space-y-3">
             {Object.entries(stats?.tasks.byStatus || {}).map(([status, count]) => (
-              <div key={status} className="flex items-center justify-between">
-                <Tag variant={statusVariant[status] || 'default'}>{t(statusLabels[status] || status)}</Tag>
+              <Link key={status} to={'/tasks?status=' + encodeURIComponent(status)}
+                className="grid grid-cols-[5rem_1fr_auto_auto] items-center gap-3 p-2 rounded-lg hover:bg-bg-elev/40">
+                <span className="text-sm text-fg-secondary">{t(statusLabels[status] || status)}</span>
+                <div className="h-1.5 rounded-full bg-bg-elev overflow-hidden">
+                  <div className="h-full bg-brand/60 rounded-full" style={{ width: (count / stats.tasks.total) * 100 + '%' }} />
+                </div>
                 <span className="text-sm font-medium text-fg-primary tabular-nums">{count}</span>
-              </div>
+                <ArrowRight className="w-3.5 h-3.5 text-fg-muted" />
+              </Link>
             ))}
             {Object.keys(stats?.tasks.byStatus || {}).length === 0 && (
               <EmptyState title={t('dashboard.noTaskDataTitle')} description={t('dashboard.noTaskDataDesc')} />
@@ -144,7 +162,7 @@ export default function DashboardPage() {
             {recentTasks.map((task: any) => (
               <Link
                 key={task.taskId}
-                to={`/tasks/${task.taskId}`}
+                to={taskPath(task)}
                 className="block p-3 rounded-lg hover:bg-bg-elev/40 transition-colors cursor-pointer"
               >
                 <div className="flex items-center justify-between gap-3">
@@ -163,7 +181,7 @@ export default function DashboardPage() {
                 title={t('dashboard.emptyTitle')}
                 description={t('dashboard.emptyDesc')}
                 action={
-                  <Link to="/chat" className="text-brand hover:text-brand-hover text-sm cursor-pointer underline">
+                  <Link to="/chat?new=1" className="text-brand hover:text-brand-hover text-sm cursor-pointer underline">
                     {t('dashboard.goChat')}
                   </Link>
                 }
@@ -172,6 +190,7 @@ export default function DashboardPage() {
           </div>
         </Card>
       </div>
+      </>}
     </div>
   );
 }

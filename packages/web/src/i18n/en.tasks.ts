@@ -1,7 +1,7 @@
 /** tasks namespace (en) */
 export const en: Record<string, string> = {
   'tasks.title': 'Tasks',
-  'tasks.subtitle': 'Manage and monitor all submitted tasks',
+  'tasks.subtitle': 'Review progress, respond to requests, or return to a conversation.',
   'tasks.newTask': 'New Task',
   'tasks.filterAll': 'All',
   'tasks.filterPlanning': 'Planning',
@@ -17,5 +17,14 @@ export const en: Record<string, string> = {
   'tasks.statusCompleted': 'Completed',
   'tasks.statusFailed': 'Failed',
   'tasks.statusCancelled': 'Cancelled',
-  'tasks.statusWaitingHuman': 'Awaiting approval',
+  'tasks.statusWaitingHuman': 'Needs input',
+  'tasks.statusPaused': 'Paused',
+  'tasks.loadFailed': 'Could not load tasks',
+  'tasks.retry': 'Retry',
+  'tasks.previous': 'Previous',
+  'tasks.next': 'Next',
+  'tasks.refresh': 'Refresh tasks',
+  'tasks.conversation': 'Conversation',
+  'tasks.workflow': 'Workflow',
+  'tasks.legacy': 'Task',
 };

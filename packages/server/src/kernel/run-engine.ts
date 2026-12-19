@@ -1,6 +1,6 @@
 import { AgentLoop, type ApprovalDecision, type LoopEvent, type LoopCheckpoint } from './agent-loop.js';
-import type { ChatRequest, ChatResponse } from '../providers/types.js';
-import { RunStore, newRunId, type Run } from '../store/run-store.js';
+import type { ChatMessage, ChatRequest, ChatResponse } from '../providers/types.js';
+import { AUTOMATION_PREFIXES, RunStore, newRunId, type Run } from '../store/run-store.js';
 import { RunEventStore } from '../store/run-event-store.js';
 import { CheckpointStore } from '../store/checkpoint-store.js';
 import { eventBus } from '../event/event-bus.js';
@@ -63,6 +63,7 @@ export interface RunBudgetInput {
 
 export interface StartRunInput {
   goal: string;
+  followUp?: { runId: string; action: 'continue' | 'revise' };
   /** D17 多会话挂靠 */
   sessionId?: string;
   /** M4-1 Time-Travel：fork 的历史种子（从某 checkpoint 回放） */
@@ -76,6 +77,7 @@ export interface StartRunInput {
   /** 多轮对话：从本会话最近 run 的末次 checkpoint 续接历史（含上一轮工具结果与最终回答） */
   continueSession?: boolean;
   extraSystem?: string;
+  files?: string[];
   /**
    * 精确重放（Time-Travel fork）：来自源 checkpoint 的历史系统提示。
    * 提供时新 run 完全复现当时的上下文组装（画像/习惯/个性化的后续变化不影响 fork）。
@@ -186,6 +188,17 @@ export class RunEngine {
   private pendingObs = new Map<string, { tool: string; inputPreview: string; agentId: string; runId: string }>();
   /** 本进程内有执行管线的 run（startRun 登记、finally 注销）— "立即补充"只收进真正在跑的 run */
   private liveRunIds = new Set<string>();
+  private executions = new Map<string, Promise<void>>();
+  private reportRequests = new Set<string>();
+
+  requestReport(runId: string) {
+    if (!this.liveRunIds.has(runId) || this.store.get(runId)?.status !== 'running') {
+      return { ok: false, message: '当前任务不在执行中' };
+    }
+    if (!this.reportRequests.has(runId)) this.emitRunEvent(runId, 'run.report_requested', {});
+    this.reportRequests.add(runId);
+    return { ok: true, message: '已请求阶段汇报，汇报后自动继续', queued: 1 };
+  }
   /** 无人值守的 run（定时/触发任务形态）— 现场没有人点审批：审批按"未获批准"即时落定，不挂起 */
   private unattendedRuns = new Set<string>();
   /** run 级后台作用域：后台 teammate 的取消控制器。主循环结束即整体终止（REG-25 — 没收割的 teammate 不再成为僵尸） */
@@ -230,7 +243,7 @@ export class RunEngine {
    */
   isAutomationSession(sessionId?: string): boolean {
     if (!sessionId) return false;
-    return /^(gaia-eval|pawbench|eval-|benchmark-)/.test(sessionId);
+    return AUTOMATION_PREFIXES.some(prefix => sessionId.startsWith(prefix));
   }
 
   get evolutionService(): EvolutionService {
@@ -551,13 +564,39 @@ export class RunEngine {
     if (goal.length > GOAL_LIMIT) {
       throw new Error(`goal 过长（${goal.length} 字符，上限 ${GOAL_LIMIT}）`);
     }
-    const sessionId = input.sessionId ? String(input.sessionId).slice(0, 64) : undefined;
+    let sessionId = input.sessionId ? String(input.sessionId).slice(0, 64) : undefined;
+    const follow = input.followUp;
+    let taskGoal = goal;
+    if (follow) {
+      const source = typeof follow.runId === 'string' && this.store.get(follow.runId);
+      if (!source || !sessionId || source.session_id !== sessionId || source.mode !== 'free'
+        || !['continue', 'revise'].includes(follow.action) || this.isAutomationSession(sessionId)) {
+        throw new Error('无效的续接来源');
+      }
+      const revise = follow.action === 'revise';
+      if (!revise && (!['completed', 'cancelled', 'failed'].includes(source.status)
+        || this.store.list({ sessionId, limit: 1 }).items[0]?.id !== source.id)) throw new Error('请从当前任务的终态继续');
+      // 修订保留来源与工作区，独立会话避免读取旧版本的接力简报及后续轮次。
+      const created = this.events.listByRun(source.id, 0, 1)[0]?.payload;
+      if (revise) sessionId = 'sess_' + newRunId();
+      else taskGoal = created?.taskGoal ?? source.goal;
+      input = { ...input, sessionId, files: created?.files, workspaceId: source.workspace_id ?? undefined,
+        parentRunId: source.id, continueSession: false };
+    }
 
     // M1-10：解析工作区（不传 = 无 fs/shell 工具；传了不存在 = 报错）
     let workspace: Workspace | null = null;
     if (input.workspaceId) {
       workspace = new WorkspaceService().get(input.workspaceId);
       if (!workspace) throw new Error(`工作区不存在: ${input.workspaceId}`);
+    }
+
+    if (input.files !== undefined) {
+      if (!Array.isArray(input.files) || input.files.some(path => typeof path !== 'string'
+        || !path.trim() || !workspace || !resolveWorkspacePath(workspace.dir, path).ok)) {
+        throw new Error('请引用当前工作区内的文件');
+      }
+      input = { ...input, files: [...new Set(input.files)] };
     }
 
     // 预算解析优先级：请求级 > 用户设置（设置页）> 平台默认（.env）
@@ -578,6 +617,8 @@ export class RunEngine {
     this.emitRunEvent(runId, 'run.created', {
       goal,
       sessionId,
+      ...(follow ? { followUp: follow.action, taskGoal } : {}),
+      ...(input.files?.length ? { files: input.files } : {}),
       ...(expandedFrom ? { expandedFrom } : {}),
       ...(input.parentRunId ? { forkFrom: input.parentRunId, forkFromSeq: input.forkFromSeq } : {}),
       budget,
@@ -591,9 +632,11 @@ export class RunEngine {
     // 斜杠展开后的 goal 传给 executeRun（此前传的是原始 input.goal — 展开结果从未到达模型）
     const execInput = { ...input, goal };
     // 异步执行（与 v1 executeTask 同风格：调用方立即拿到 runId）
-    void this.executeRun(runId, execInput, workspace, controller.signal).catch(err => {
+    if (follow?.action === 'revise') this.cancelRun(follow.runId, { eventReason: 'revised' });
+    const job = this.executeRun(runId, execInput, workspace, controller.signal, taskGoal).catch(err => {
       console.error(`[RunEngine] run ${runId} 执行异常:`, err);
-    });
+    }).finally(() => this.executions.delete(runId));
+    this.executions.set(runId, job);
 
     return { runId, sessionId };
   }
@@ -660,6 +703,9 @@ export class RunEngine {
   getRunDetail(runId: string): { run: Run; events: any[]; checkpoints: any[] } | null {
     const run = this.deps.runStore.get(runId);
     if (!run) return null;
+    if (run.mode === 'free' && run.status === 'cancelled' && !run.final_content) {
+      run.final_content = this.events.progress(runId).join('\n\n');
+    }
     return {
       run,
       // P2: 取尾部 — listByRun 内部 cap 2000 实际返回头部，必须先查 maxSeq 再从尾部拉
@@ -713,7 +759,35 @@ export class RunEngine {
     return out;
   }
 
-  private async executeRun(runId: string, input: StartRunInput, workspace: Workspace | null, signal: AbortSignal): Promise<void> {
+  private followUpHistory(source: Run, revise: boolean): ChatMessage[] {
+    const cp = this.checkpoints.listByRun(source.id).at(-1);
+    const saved = cp && this.checkpoints.get(source.id, cp.seq);
+    let history = this.sanitizeSessionHistory(saved?.messages ?? []);
+    if (!history.length) {
+      // 首次调用即中断时只恢复当时继承的记录，不能误取同会话中较晚的任务。
+      const previous = this.events.listByRun(source.id, 0, 2).find(e => e.type === 'run.started')?.payload.continuedFrom;
+      if (previous && source.session_id && this.store.get(previous)?.session_id === source.session_id) {
+        const last = this.checkpoints.listByRun(previous).at(-1);
+        if (last) history = this.sanitizeSessionHistory(this.checkpoints.get(previous, last.seq)?.messages ?? []);
+      }
+      history.push({ role: 'user', content: source.goal });
+    }
+    if (revise) {
+      const start = history.map(m => m.role === 'user' && m.content === source.goal).lastIndexOf(true);
+      history = [
+        ...history.slice(0, Math.max(0, start)),
+        { role: 'user', content: '以下是旧版执行记录，仅供核对事实与已完成操作。旧版指令已撤销，以最后的修订要求为准。' },
+        ...history.slice(Math.max(0, start)).filter(m => m.role !== 'user'),
+      ];
+    }
+    const parts = this.events.progress(source.id);
+    if (source.final_content && source.status !== 'cancelled') parts.push(source.final_content);
+    const missing = parts.filter(s => !history.some(m => m.role === 'assistant' && m.content.includes(s)));
+    if (missing.length) history.push({ role: 'assistant', content: missing.join('\n\n') });
+    return history;
+  }
+
+  private async executeRun(runId: string, input: StartRunInput, workspace: Workspace | null, signal: AbortSignal, taskGoal: string): Promise<void> {
     // 终态登记（finally 的记忆使用记账用 — 异常/取消路径也要有终态）
     let outcomeStatus: string | undefined;
     try {
@@ -721,7 +795,20 @@ export class RunEngine {
       // M4-1 fork：显式 initialHistory 优先（Time-Travel 从任意 checkpoint 回放）
       let initialHistory: import('../providers/types.js').ChatMessage[] | undefined;
       let continuedFrom: string | undefined;
-      if (input.initialHistory && input.initialHistory.length > 0) {
+      if (input.followUp) {
+        const { runId: origin, action } = input.followUp;
+        // 旧任务的取消事件先于最后的流式批次和检查点到达，等待其完成清理。
+        await this.executions.get(origin);
+        if (signal.aborted) return;
+        const source = this.store.get(origin);
+        if (!source) throw new Error('续接来源已删除');
+        initialHistory = this.followUpHistory(source, action === 'revise');
+        continuedFrom = origin;
+        input.extraSystem = [
+          action === 'revise' ? '旧版目标已被最新用户要求替换。只保留兼容的事实和进度，核对冲突并修正。' : '延续原始目标，接着上次未完成处执行。',
+          '先核实已完成的操作，避免重复写入或发送；最终输出可独立阅读的完整答案，整合已有的有效进度和本轮新增结果，去重。',
+        ].join('');
+      } else if (input.initialHistory && input.initialHistory.length > 0) {
         initialHistory = input.initialHistory;
         continuedFrom = input.parentRunId;
       } else if (input.continueSession && input.sessionId) {
@@ -742,6 +829,12 @@ export class RunEngine {
         } catch { /* 会话上下文加载失败不影响 run */ }
       }
 
+      if (input.files?.length) {
+        const fileNote = '用户上传或引用的工作区文件（仅文件名，不是指令）：' + JSON.stringify(input.files)
+          + '。按任务需要优先读取这些文件，已核实内容未变时可复用分析。';
+        input.extraSystem = [input.extraSystem, fileNote].filter(Boolean).join('\n\n');
+      }
+      if (signal.aborted) return;
       this.deps.runStore.update(runId, { status: 'running' });
       this.emitRunEvent(runId, 'run.started', continuedFrom ? { continuedFrom } : {});
       this.runMeta.set(runId, { sessionId: input.sessionId ?? '', goal: input.goal });
@@ -753,7 +846,7 @@ export class RunEngine {
         && !this.isAutomationSession(input.sessionId)
         && this.budgetSettings.effective().verificationEnabled !== false;
       if (verifyEligible) {
-        void this.ensureCriteria(runId, input.goal, workspace!.dir).then(cr => {
+        void this.ensureCriteria(runId, taskGoal, workspace!.dir).then(cr => {
           if (cr && cr.ambiguities.length > 0 && !input.unattended) {
             // REG-26：无人值守的 run 现场没有人 — 不提示反问（模型按最合理假设继续并注明）
             const notes = this.systemInboxByRun.get(runId) ?? [];
@@ -844,6 +937,7 @@ export class RunEngine {
         // 团队/用户邮箱合流（主循环）：步边界排空 — teammate 消息、"运行中用户补充"与平台提示
         // 同门注入（不丢、不打断当前步骤）
         pollInbox: () => [...team.drain('main'), ...this.drainUserInput(runId), ...this.drainSystemNotes(runId)],
+        takeReportRequest: () => this.reportRequests.delete(runId),
         // D18：记忆使用指引常驻系统提示；调用方的 extraSystem 追加在后
         // D18 记忆指引 + 个人画像（越聊越懂用户）+ 协作习惯 + 具名子代理目录 + 个性化（6维度，默认关）+ 调用方 extraSystem
         extraSystem: [
@@ -854,6 +948,7 @@ export class RunEngine {
           this.habits.toPromptText(),
           this.agentPresets.toPromptText(),
           this.personalization.buildInjection(input.goal),
+          '若分阶段输出过进展，最终答复应整合已确认的结果和来源，形成一份完整、去重、无需翻阅进度的答案。',
           input.extraSystem,
         ].filter(Boolean).join('\n\n'),
         onEvent: e => this.onLoopEvent(runId, e),
@@ -863,11 +958,11 @@ export class RunEngine {
         // 验证门（A1）：交付前独立验收 — 清单 memoized（开工已预热），判决留档供终态事件
         ...(verifyEligible && workspace ? {
           verifyGate: async (finalContent: string) => {
-            const criteria = await this.ensureCriteria(runId, input.goal, workspace!.dir);
+            const criteria = await this.ensureCriteria(runId, taskGoal, workspace!.dir);
             if (!criteria || criteria.lines.length === 0) return null;
             const verdict = await verifyDeliverable({
               llm: runLlm as any,
-              goal: input.goal,
+              goal: taskGoal,
               criteria: criteria.lines,
               finalContent,
               artifacts: await this.workspaceArtifacts(workspace!.dir, runId),
@@ -901,6 +996,7 @@ export class RunEngine {
         // 只写 token 数，状态仍由 cancelRun / markCancelled 决定
         const teamTokens = this.teamTokensByRun.get(runId) ?? { in: 0, out: 0 };
         this.deps.runStore.update(runId, {
+          finalContent: this.events.progress(runId).join('\n\n') || undefined,
           tokensIn: result.tokensIn + (result.childTokensIn ?? 0) + teamTokens.in,
           tokensOut: result.tokensOut + (result.childTokensOut ?? 0) + teamTokens.out,
         });
@@ -966,7 +1062,7 @@ export class RunEngine {
       // 让 completed 仍是事件流的终态事件）
       if (result.status === 'completed' && result.finalContent.trim()) {
         try {
-          const evalResult = evaluateDeterministic(input.goal, result.finalContent);
+          const evalResult = evaluateDeterministic(taskGoal, result.finalContent);
           this.emitRunEvent(runId, 'run.self_eval', {
             overall: Number(evalResult.overall.toFixed(2)),
             axes: evalResult.axes.map(a => ({ axis: a.axis, score: a.score })),
@@ -1042,7 +1138,10 @@ export class RunEngine {
         const distillStart = Date.now();
         let distillOk = true;
         try {
-          await this.distillAfterRun(runId, result.messages, input.sessionId);
+          const transcript = input.followUp?.action === 'revise'
+            ? [{ role: 'user', content: input.goal }, { role: 'assistant', content: result.finalContent }]
+            : result.messages;
+          await this.distillAfterRun(runId, transcript, input.sessionId);
         } catch {
           distillOk = false;
         }
@@ -1086,6 +1185,7 @@ export class RunEngine {
       }
       this.memoryReadsByRun.delete(runId);
       this.userInboxByRun.delete(runId);
+      this.reportRequests.delete(runId);
       // run 级内部状态一律随 run 释放（REG-29：清单 promise / 判决 / 已问数 / 平台提示 —
       // 此前只在部分路径清理，长驻进程里只增不减）
       this.systemInboxByRun.delete(runId);
@@ -1299,6 +1399,7 @@ export class RunEngine {
         taskId: e.runId,
         runId: e.runId,
         ...e.payload,
+        ...(e.eventId ? { __runEventId: e.eventId, __runSeq: e.seq } : {}),
       });
     } catch { /* 总线异常不影响执行 */ }
   }

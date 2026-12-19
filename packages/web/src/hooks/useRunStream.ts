@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState, useCallback } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { api } from '../api/client';
 import { insertBySeq, trimEventWindow } from './run-event-window';
 
 /**
@@ -29,87 +30,89 @@ export const TRANSIENT_EVENT_TYPES = new Set(['loop.reasoning']);
 
 export function useRunStream(runId?: string, onTransient?: (ev: any) => void) {
   const [events, setEvents] = useState<RunEventItem[]>([]);
+  const [deltas, setDeltas] = useState<RunEventItem[]>([]);
   const [connected, setConnected] = useState(false);
 
-  const seen = useRef<Set<string>>(new Set());
-  const cursorRef = useRef(0);
+  const [snapshot, setSnapshot] = useState<{ id: string; status: string; final_content?: string }>();
   // 回调放 ref：调用方每次渲染传新的闭包也不会让 SSE 重新订阅
   const transientRef = useRef(onTransient);
   transientRef.current = onTransient;
 
-  const push = useCallback((ev: RunEventItem) => {
-    if (!ev?.eventId || seen.current.has(ev.eventId)) return;
-    seen.current.add(ev.eventId);
-    cursorRef.current = Math.max(cursorRef.current, ev.seq ?? 0);
-    setEvents(prev => trimEventWindow(insertBySeq(prev, { ...ev, receivedAt: Date.now() })));
-  }, []);
-
-  // 初次挂载：回放持久化事件
   useEffect(() => {
-    if (!runId) return;
-    seen.current = new Set();
-    cursorRef.current = 0;
+    setSnapshot(undefined);
     setEvents([]);
-
-    let cancelled = false;
-
-    (async () => {
-      try {
-        const { api } = await import('../api/client');
-        const detail = await api.getRun(runId);
-        if (cancelled) return;
-        for (const ev of detail.events ?? []) push(ev);
-      } catch { /* run 不存在等 */ }
-    })();
-
-    return () => {
-      cancelled = true;
-    };
-  }, [runId, push]);
-
-  // SSE 实时 + 断线补拉（REG-12）
-  useEffect(() => {
+    setDeltas([]);
+    setConnected(false);
     if (!runId) return;
-    const es = new EventSource(`/api/runs/${runId}/stream`);
     let disposed = false;
-
-    const backfill = async () => {
-      // 终审 P2：按 nextAfterSeq 循环拉到不再前进（单次 500 会漏长 run 尾部）
+    let es: EventSource | undefined;
+    let cursor = 0;
+    const seen = new Set<string>();
+    const receive = (items: RunEventItem[], live = false) => {
+      if (disposed) return;
+      const fresh: RunEventItem[] = [];
+      for (const ev of items) {
+        if (!ev?.eventId || seen.has(ev.eventId)) continue;
+        seen.add(ev.eventId);
+        cursor = Math.max(cursor, ev.seq ?? 0);
+        fresh.push(live ? { ...ev, receivedAt: Date.now() } : ev);
+      }
+      if (!fresh.length) return;
+      // 整页回放只合并一次，实时单条仍按序插入。正文独立于可裁剪的事件窗口。
+      const merge = (prev: RunEventItem[], batch: RunEventItem[]) => batch.length === 1
+        ? insertBySeq(prev, batch[0]) : [...prev, ...batch].sort((a, b) => a.seq - b.seq);
+      const main = fresh.filter(e => e.type === 'loop.delta' && (e.agentId ?? 'main') === 'main');
+      if (main.length) setDeltas(prev => merge(prev, main));
+      setEvents(prev => trimEventWindow(merge(prev, fresh)));
+    };
+    const backfill = async (after: number) => {
       try {
-        const { api } = await import('../api/client');
-        let cursor = cursorRef.current;
-        for (let round = 0; round < 20; round++) {
-          const d = await api.getRunEvents(runId, cursor);
-          const items = d.items ?? [];
-          if (!disposed) for (const ev of items) push(ev);
-          if (items.length === 0 || (d.nextAfterSeq ?? cursor) <= cursor) break;
-          cursor = d.nextAfterSeq;
+        for (let round = 0; round < 20 && !disposed; round++) {
+          const page = await api.getRunEvents(runId, after);
+          receive(page.items ?? []);
+          if (!page.items?.length || !(page.nextAfterSeq > after)) break;
+          after = page.nextAfterSeq;
         }
-      } catch { /* 补拉失败不致命 — SSE 会继续推新事件 */ }
+      } catch { /* 补拉失败时实时流仍会继续 */ }
     };
-
-    es.onopen = () => {
-      setConnected(true);
-      if (cursorRef.current > 0) void backfill(); // 首连不需要（挂载回放已做）
-    };
-    es.onerror = () => setConnected(false);
-    const onMsg = (e: MessageEvent) => {
-      let parsed: any;
+    const subscribe = async () => {
       try {
-        parsed = JSON.parse(e.data);
-      } catch { /* 忽略 */ return; }
-      if (TRANSIENT_EVENT_TYPES.has(parsed?.type)) transientRef.current?.(parsed);
-      else push(parsed);
+        const detail = await api.getRun(runId);
+        if (disposed) return;
+        receive(detail.events ?? []);
+        setSnapshot(detail.run);
+        if (['completed', 'failed', 'cancelled'].includes(detail.run?.status)) return;
+      } catch { /* 详情暂不可用时从实时流回放 */ }
+      if (disposed) return;
+      let opened = false;
+      es = new EventSource(`/api/runs/${runId}/stream${cursor ? '?afterSeq=' + cursor : ''}`);
+      es.onopen = () => {
+        if (disposed) return;
+        setConnected(true);
+        if (opened) void backfill(cursor);
+        opened = true;
+      };
+      es.onerror = () => { if (!disposed) setConnected(false); };
+      es.onmessage = e => {
+        if (disposed) return;
+        let item: RunEventItem;
+        try { item = JSON.parse(e.data); } catch { return; }
+        if (TRANSIENT_EVENT_TYPES.has(item?.type)) transientRef.current?.(item);
+        else receive([{ ...item, runId: item.runId ?? runId, seq: item.seq ?? cursor + 1 }], true);
+        if (item.type === 'run.completed' || item.type === 'run.failed') {
+          es?.close();
+          setConnected(false);
+        }
+      };
     };
-    es.onmessage = onMsg;
+    void subscribe();
     return () => {
       disposed = true;
-      es.close();
-      setConnected(false);
+      es?.close();
     };
-  }, [runId, push]);
+  }, [runId]);
 
-  return { events, connected };
+  return { events, connected, deltas, snapshot: snapshot?.id === runId ? snapshot : undefined };
 }
 
 /** 抓取类工具：它们的失败可能让结论不完整（回答旁的提示按它们计数） */

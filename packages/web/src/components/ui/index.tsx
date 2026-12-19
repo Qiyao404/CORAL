@@ -23,7 +23,7 @@ interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
 }
 
 const VARIANT_CLASS: Record<ButtonVariant, string> = {
-  primary: 'bg-brand text-white hover:bg-brand-hover active:bg-brand-active active:scale-[0.98] shadow-sm',
+  primary: 'bg-brand text-bg-base hover:bg-brand-hover active:bg-brand-active active:scale-[0.98] shadow-sm',
   secondary:
     'glass text-fg-primary border border-glass-borderStrong hover:bg-bg-elev/60 hover:border-glass-borderStrong',
   ghost: 'text-fg-secondary hover:text-fg-primary hover:bg-bg-elev/40',
@@ -46,7 +46,7 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button
     <button
       ref={ref}
       disabled={isDisabled}
-      className={`inline-flex items-center justify-center gap-2 font-semibold transition-all cursor-pointer disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:bg-current focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/50 focus-visible:ring-offset-2 focus-visible:ring-offset-bg-base ${VARIANT_CLASS[variant]} ${SIZE_CLASS[size]} ${className}`}
+      className={`inline-flex items-center justify-center gap-2 font-semibold transition-all cursor-pointer disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/50 focus-visible:ring-offset-2 focus-visible:ring-offset-bg-base ${VARIANT_CLASS[variant]} ${SIZE_CLASS[size]} ${className}`}
       {...props}
     >
       {loading && <Loader2 className="w-4 h-4 animate-spin" />}
@@ -207,7 +207,7 @@ export function Modal({ open, onClose, title, children, footer, width = 'max-w-m
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
       <div
-        className="absolute inset-0 bg-black/60 backdrop-blur-sm animate-fade-in-up"
+        className="absolute inset-0 bg-slate-900/40 backdrop-blur-sm animate-fade-in-up"
         onClick={onClose}
       />
       <div className={`relative glass rounded-2xl w-full ${width} animate-fade-in-up`}>
@@ -252,7 +252,7 @@ export function Drawer({ open, onClose, title, children, footer, width = 'max-w-
   return (
     <div className="fixed inset-0 z-50">
       <div
-        className="absolute inset-0 bg-black/60 backdrop-blur-sm"
+        className="absolute inset-0 bg-slate-900/40 backdrop-blur-sm"
         onClick={onClose}
       />
       <div
@@ -278,7 +278,7 @@ export function Drawer({ open, onClose, title, children, footer, width = 'max-w-
 export function Input({ className = '', ...props }: React.InputHTMLAttributes<HTMLInputElement>) {
   return (
     <input
-      className={`w-full bg-bg-panel/60 backdrop-blur border border-glass-border rounded-lg px-3 py-2 text-sm text-fg-primary placeholder:text-fg-disabled focus:border-brand focus:ring-2 focus:ring-brand/30 focus:outline-none transition-colors ${className}`}
+      className={`w-full bg-bg-raise rounded-lg px-3 py-2 text-sm text-fg-primary placeholder:text-fg-disabled ${className}`}
       {...props}
     />
   );
@@ -287,7 +287,7 @@ export function Input({ className = '', ...props }: React.InputHTMLAttributes<HT
 export function Textarea({ className = '', ...props }: React.TextareaHTMLAttributes<HTMLTextAreaElement>) {
   return (
     <textarea
-      className={`w-full bg-bg-panel/60 backdrop-blur border border-glass-border rounded-lg px-3 py-2 text-sm text-fg-primary placeholder:text-fg-disabled focus:border-brand focus:ring-2 focus:ring-brand/30 focus:outline-none transition-colors resize-y ${className}`}
+      className={`w-full bg-bg-raise rounded-lg px-3 py-2 text-sm text-fg-primary placeholder:text-fg-disabled resize-y ${className}`}
       {...props}
     />
   );
@@ -296,12 +296,16 @@ export function Textarea({ className = '', ...props }: React.TextareaHTMLAttribu
 export function Select({ className = '', children, ...props }: React.SelectHTMLAttributes<HTMLSelectElement>) {
   return (
     <select
-      className={`w-full bg-bg-panel/60 backdrop-blur border border-glass-border rounded-lg px-3 py-2 text-sm text-fg-primary focus:border-brand focus:ring-2 focus:ring-brand/30 focus:outline-none transition-colors cursor-pointer ${className}`}
+      className={`w-full bg-bg-raise rounded-lg px-3 py-2 text-sm text-fg-primary cursor-pointer ${className}`}
       {...props}
     >
       {children}
     </select>
   );
+}
+
+export function Fold({ open, children }: { open: boolean; children: ReactNode }) {
+  return <div className="fold" inert={!open}><div>{children}</div></div>;
 }
 
 // ─── ConnectionDot ─────────────────────────────────────

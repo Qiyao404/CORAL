@@ -120,4 +120,11 @@ export class EventBus {
   }
 }
 
+/** 侧栏只需状态变化通知，不转发正文、工具参数或事件明细。 */
+export function wsMessage(event: { type: string }, tasksOnly: boolean): string | null {
+  if (!tasksOnly) return JSON.stringify(event);
+  if (!/^(?:run|task)\.(?:created|started|planning|executing|completed|failed|cancelled)$|^tool\.approval_(?:required|resolved)$|^question\.(?:asked|answered)$/.test(event.type)) return null;
+  return JSON.stringify({ type: event.type });
+}
+
 export const eventBus = new EventBus();

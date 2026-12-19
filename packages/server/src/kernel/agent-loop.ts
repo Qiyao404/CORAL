@@ -94,6 +94,7 @@ export interface AgentLoopOptions {
    * 缺省为 teammate 消息（原格式）。
    */
   pollInbox?: () => Array<{ from: string; content: string; kind?: 'user' | 'system' }> | Promise<Array<{ from: string; content: string; kind?: 'user' | 'system' }>>;
+  takeReportRequest?: () => boolean;
   /** 记忆 nudge 周期（步）：长任务进行中提醒持久化可复用知识；默认 12，0 = 关闭，最多提醒 2 次 */
   memoryNudgeEvery?: number;
   /** 多轮续接：本会话此前的对话历史（含上一轮的 goal/工具结果/最终回答），种子在新 goal 之前 */
@@ -470,6 +471,11 @@ export class AgentLoop {
         // 放在压缩之后、请求组装之前 — 消息进入本轮上下文，不丢不打断
         await this.drainInbox(messages);
 
+        // 阶段汇报占用一轮预算，不打断工具、截断续写或最后一轮正式交付。
+        const reporting = !answerParts.length && steps + 1 < budget.maxSteps && this.options.takeReportRequest?.();
+        if (reporting) {
+          messages.push({ role: 'user', content: '请简短汇报目前已核实的结论与剩余工作。只作阶段汇报，随后还会继续原任务。' });
+        }
         steps++;
         const contextChars = messages.reduce((n, m) => n + (m.content ?? '').length, 0);
         this.emit('loop.step_started', {
@@ -523,8 +529,8 @@ export class AgentLoop {
           // 只剩不到 200 给正文（GAIA 实测 4 题空回答的根因）。16384 是常态；上一轮被截断时用放大值。
           const callWith = (maxTokens: number) =>
             this.llm.chatStream
-              ? this.llm.chatStream({ system, messages, tools: toolDefs, signal, maxTokens }, onDelta, onReasoning)
-              : this.llm.chat({ system, messages, tools: toolDefs, signal, maxTokens });
+              ? this.llm.chatStream({ system, messages, tools: reporting ? [] : toolDefs, signal, maxTokens }, onDelta, onReasoning)
+              : this.llm.chat({ system, messages, tools: reporting ? [] : toolDefs, signal, maxTokens });
           try {
             response = await callWith(outputTokens);
           } catch (err: any) {
@@ -535,14 +541,28 @@ export class AgentLoop {
           }
         } finally {
           if (flushTimer) clearInterval(flushTimer);
+          if (deltaBuf) this.emit('loop.delta', { step: steps, delta: deltaBuf });
         }
-        if (deltaBuf) this.emit('loop.delta', { step: steps, delta: deltaBuf });
         if (reasoningBuf) this.emit('loop.reasoning', { step: steps, delta: reasoningBuf }, true);
         if (response.degraded) this.emit('loop.llm_degraded', { step: steps });
         tokensIn += response.usage.inputTokens;
         tokensOut += response.usage.outputTokens;
         noteUsage(response.usage);
         const hasBudgetLeft = () => steps < budget.maxSteps - 1 && tokensIn + tokensOut < budget.maxTokens;
+
+        if (reporting) {
+          const text = response.content.trim();
+          if (text) messages.push({ role: 'assistant', content: text });
+          this.emit('loop.progress_report', { step: steps, text });
+          messages.push({ role: 'user', content: '继续原任务，完成所有未完成项。最终交付一份可独立阅读的完整答案，整合前面有效结论、证据和新增结果，去重并纠正已失效内容。' });
+          this.checkpoint(steps, messages);
+          this.emit('loop.step_completed', { step: steps, final: false, tokensIn: tokensIn - stepTokensInStart, tokensOut: tokensOut - stepTokensOutStart });
+          if (tokensIn + tokensOut >= budget.maxTokens) {
+            this.emit('loop.budget_exceeded', { step: steps, reason: 'maxTokens' });
+            return this.finish('budget_exceeded', text, messages, steps, toolCallCount, tokensIn, tokensOut, childTokensIn, childTokensOut, undefined, cachedTotal);
+          }
+          continue;
+        }
 
         // 工具调用被输出上限截断（REG-30）：stopReason=max_tokens 时参数可能是半截 JSON —
         // 执行半截参数等于执行一个模型没打算发的调用。不执行，让模型重发

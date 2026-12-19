@@ -5,6 +5,7 @@ import {
   FilePlus, Wrench, Circle, Zap,
 } from 'lucide-react';
 import { useI18n } from '../i18n';
+import { Fold } from './ui';
 
 /**
  * 执行过程 UI v2 — 逐步操作日志（截图风格）。
@@ -104,6 +105,7 @@ function ActionRow({ card }: { card: ToolCardItem }) {
       <button
         className="w-full flex items-start gap-2 py-[3px] cursor-pointer text-left"
         onClick={() => setOpen(o => !o)}
+        aria-expanded={open}
       >
         {/* 状态图标 */}
         <span className="shrink-0 mt-[1px] w-[18px] h-[18px] flex items-center justify-center">
@@ -130,8 +132,8 @@ function ActionRow({ card }: { card: ToolCardItem }) {
       </button>
 
       {/* 展开的详情 */}
-      {open && (
-        <div className="ml-[26px] mb-1 space-y-1 expand-anim">
+      <Fold open={open}>
+        <div className="ml-[26px] mb-1 space-y-1">
           {card.inputPreview && (
             <div>
               <p className="text-[9px] text-fg-muted mb-0.5 uppercase tracking-wide">Input</p>
@@ -146,7 +148,7 @@ function ActionRow({ card }: { card: ToolCardItem }) {
           )}
           {card.error && <p className="text-[10px] text-status-danger bg-status-danger/5 border border-status-danger/20 rounded px-2 py-1">{card.error}</p>}
         </div>
-      )}
+      </Fold>
     </div>
   );
 }

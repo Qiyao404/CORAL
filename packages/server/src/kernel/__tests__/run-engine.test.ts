@@ -108,6 +108,119 @@ async function waitTerminal(runId: string, timeoutMs = 5000): Promise<void> {
 }
 
 describe('RunEngine — Free 模式全链路（M1-5）', () => {
+  it('暂停保留最后一批正文，续跑按指定任务恢复，不携带思考流或子代理输出', async () => {
+    let started!: () => void;
+    const ready = new Promise<void>(resolve => { started = resolve; });
+    const llm = new HangingLLM();
+    const engine = newEngine(Object.assign(llm, {
+      chatStream(req: ChatRequest, delta: (s: string) => void, thought: (s: string) => void) {
+        delta('已完成甲部分');
+        thought('内部草稿');
+        started();
+        return llm.chat(req);
+      },
+    }));
+    const sessionId = 'pause-resume';
+    const { runId } = engine.startRun({ goal: '原始任务甲乙', sessionId });
+    await ready;
+    expect(engine.cancelRun(runId).cancelled).toBe(true);
+    await wait(60);
+    expect(engine.getRunDetail(runId)?.run.final_content).toBe('已完成甲部分');
+    const next = makeLLM([{ content: '整合甲乙' }]);
+    const r = newEngine(next).startRun({ sessionId, goal: '继续任务', followUp: { runId, action: 'continue' } });
+    await waitTerminal(r.runId);
+    const input = JSON.stringify(next.calls[0].messages);
+    expect(input).toContain('原始任务甲乙');
+    expect(input).toContain('已完成甲部分');
+    expect(input).not.toContain('内部草稿');
+    expect(runStore.get(r.runId)?.final_content).toBe('整合甲乙');
+    expect(eventStore.listByRun(r.runId)[0].payload.taskGoal).toBe('原始任务甲乙');
+  });
+
+  it('上传和引用只接受工作区内的文件，续接时文件名单保留在事件和模型请求里', async () => {
+    const { WorkspaceService } = await import('../../services/workspace-service.js');
+    const dir = mkdtempSync(join(tmp, 'work-'));
+    const workspaceId = new WorkspaceService().create({ name: '资料', dir, permission: 'readonly' }).id;
+    const files = ['季度 报表.csv'];
+    writeFileSync(join(dir, files[0]), '数据');
+    const sessionId = 'follow-files';
+    const llm = makeLLM([{ content: '数据已读' }, { content: '完成修订' }]);
+    const engine = newEngine(llm);
+    expect(() => engine.startRun({ sessionId, workspaceId, files: ['../other.md'], goal: '查看' })).toThrow(/工作区/);
+    const source = engine.startRun({ sessionId, workspaceId, files, goal: '查看' });
+    await waitTerminal(source.runId);
+    expect(eventStore.listByRun(source.runId)[0].payload.files).toEqual(files);
+    const edited = engine.startRun({ sessionId, goal: '按新要求做', followUp: { runId: source.runId, action: 'revise' } });
+    await waitTerminal(edited.runId);
+    expect(eventStore.listByRun(edited.runId)[0].payload.files).toEqual(files);
+    expect(JSON.stringify(llm.calls[1])).toContain(files[0]);
+  });
+
+  it('首个检查点前意外中断，修订保留来源继承的前文，不读取后续轮次', async () => {
+    const sessionId = 'edit-before-checkpoint';
+    const llm = makeLLM([{ content: '已核对资料甲' }, { content: '后续另一轮' }, { content: '完成修订' }]);
+    const engine = newEngine(llm);
+    const first = engine.startRun({ sessionId, goal: '先核对资料' });
+    await waitTerminal(first.runId);
+    const runId = 'interrupted-before-first-step';
+    runStore.insert({ id: runId, sessionId, goal: '写错的要求', mode: 'free' });
+    eventStore.insert({ runId, seq: 1, type: 'run.created' });
+    eventStore.insert({ runId, seq: 2, type: 'run.started', payload: { continuedFrom: first.runId } });
+    runStore.update(runId, { status: 'failed' });
+    expect(checkpointStore.listByRun(runId)).toHaveLength(0);
+    const later = engine.startRun({ sessionId, goal: '另一个不相干的要求' });
+    await waitTerminal(later.runId);
+    const edited = engine.startRun({ sessionId, goal: '按新要求做', followUp: { runId, action: 'revise' } });
+    await waitTerminal(edited.runId);
+    const context = JSON.stringify(llm.calls[2].messages);
+    expect(context).toContain('已核对资料甲');
+    expect(context).not.toContain('写错的要求');
+    expect(context).not.toContain('另一个不相干的要求');
+  });
+
+  it('修改已完成的提问保留有效成果，不再将旧提问作为用户要求', async () => {
+    const llm = makeLLM([{ content: '已经核对资料甲' }, { content: '新结论' }]);
+    const engine = newEngine(llm);
+    const sessionId = 'edit-success';
+    const old = engine.startRun({ sessionId, goal: '错误要求甲' });
+    await waitTerminal(old.runId);
+    expect(runStore.get(old.runId)?.status).toBe('completed');
+    const fresh = engine.startRun({ sessionId, goal: '修订要求乙', followUp: { runId: old.runId, action: 'revise' } });
+    await waitTerminal(fresh.runId);
+    const req = llm.calls[1];
+    expect(req.messages.some(m => m.content.includes('已经核对资料甲'))).toBe(true);
+    expect(req.messages.some(m => m.role === 'user' && m.content.includes('错误要求甲'))).toBe(false);
+    expect(req.messages.some(m => m.role === 'user' && m.content.includes('修订要求乙'))).toBe(true);
+    expect(runStore.get(old.runId)?.final_content).toBe('已经核对资料甲');
+    expect(runStore.get(fresh.runId)?.parent_run_id).toBe(old.runId);
+  });
+
+  it('运行中修改先校验来源，再取消原任务，隔离其他会话', async () => {
+    const engine = newEngine(new HangingLLM());
+    const sessionId = 'edit-running';
+    const { runId } = engine.startRun({ goal: '等待修改', sessionId });
+    await waitStatus(runId, 'running');
+    const followUp = { runId, action: 'revise' as const };
+    expect(() => engine.startRun({ goal: '错误来源', sessionId: 'different', followUp })).toThrow();
+    expect(runStore.get(runId)?.status).toBe('running');
+    const fresh = engine.startRun({ goal: '按新要求执行', sessionId, followUp });
+    expect(runStore.get(runId)?.status).toBe('cancelled');
+    expect(engine.cancelRun(fresh.runId).cancelled).toBe(true);
+  });
+
+  it('阶段汇报单独记录，自动继续并只交付整合答案', async () => {
+    const llm = makeLLM([{ content: '已核对第一项' }, { content: '最终整合两项' }]);
+    const engine = newEngine(llm);
+    const { runId } = engine.startRun({ goal: '查两项数据', sessionId: 'stage-progress' });
+    expect(engine.requestReport(runId).ok).toBe(true);
+    await waitTerminal(runId);
+    expect(llm.calls[0].tools ?? []).toHaveLength(0);
+    expect(llm.calls[1].messages.some(m => m.content === '已核对第一项')).toBe(true);
+    const events = eventStore.listByRun(runId);
+    expect(events.filter(e => e.type === 'loop.progress_report').map(e => e.payload.text)).toEqual(['已核对第一项']);
+    expect(events.filter(e => e.type === 'run.completed')).toHaveLength(1);
+    expect(runStore.get(runId)?.final_content).toBe('最终整合两项');
+  });
   it('happy path：run 生命周期 + 三表持久化 + 事件总线桥接', async () => {
     const llm = makeLLM([
       { stopReason: 'tool_use', toolCalls: [{ id: 'c1', name: 'todo_write', input: { todos: [{ content: '第一步', status: 'in_progress' }] } }], content: '' },
@@ -151,6 +264,10 @@ describe('RunEngine — Free 模式全链路（M1-5）', () => {
 
     // 事件总线收到桥接（taskId=runId 路由）
     expect(busEvents.some(e => e.type === 'run.completed' && e.taskId === runId)).toBe(true);
+    const live = busEvents.find(e => e.type === 'run.completed' && e.taskId === runId);
+    const saved = events.find(e => e.type === 'run.completed')!;
+    expect(live.payload.__runEventId).toBe(saved.eventId);
+    expect(live.payload.__runSeq).toBe(saved.seq);
 
     // 预算默认来自配置（RUN_MAX_STEPS=10）
     expect(run.budget?.maxSteps).toBe(10);

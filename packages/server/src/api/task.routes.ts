@@ -1,6 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { nanoid } from 'nanoid';
 import { taskStore, planStore, agentStore, auditStore } from '../store/index.js';
+import { taskOverview } from '../store/task-overview.js';
 import { eventBus } from '../event/event-bus.js';
 import type { CoralEvent } from '../types/index.js';
 import type { Task } from '../types/index.js';
@@ -75,7 +76,10 @@ export function registerTaskRoutes(
 
   // 任务列表
   app.get('/api/tasks', async (request) => {
-    const { status, limit, offset } = request.query as any;
+    const { status, limit, offset, includeRuns } = request.query as any;
+    if (includeRuns === 'true') {
+      return taskOverview(status, Math.max(1, Math.min(200, parseInt(limit) || 50)), Math.max(0, parseInt(offset) || 0));
+    }
     let tasks = taskStore.getAll();
 
     if (status) {

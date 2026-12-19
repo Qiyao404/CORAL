@@ -35,3 +35,9 @@ export function isAutomationSession(
 ): boolean {
   return Boolean(current && sessions.find(s => s.sessionId === current)?.automation);
 }
+
+export function taskPath({ taskId, sessionId, mode }: { taskId: string; sessionId?: string; mode?: string }) {
+  return mode === 'free' && sessionId
+    ? '/chat?' + new URLSearchParams({ session: sessionId, run: taskId })
+    : '/tasks/' + encodeURIComponent(taskId);
+}

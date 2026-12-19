@@ -54,7 +54,7 @@ export const api = {
   // 系统
   health: () => request<any>('/health'),
   config: () => request<any>('/config'),
-  stats: () => request<any>('/stats'),
+  stats: () => request<any>('/stats?includeRuns=true'),
   // 斜杠命令目录（输入 "/" 时的自动补全弹窗数据源）
   commands: () => request<{ items: Array<{ name: string; description: string; argumentHint?: string }> }>('/commands'),
   // 运行预算（设置页）
@@ -67,7 +67,7 @@ export const api = {
     request<{ allowPrivate: boolean; allowedHosts: string[] }>('/settings/http-fetch', { method: 'PUT', body: JSON.stringify(payload) }),
   // 会话产物（回复底部的"本次生成文件"chips）
   sessionArtifacts: (sessionId: string) =>
-    request<{ byRun: Record<string, Array<{ name: string; rel: string; action?: string }>> }>(`/sessions/${sessionId}/artifacts`),
+    request<{ byRun: Record<string, Array<{ name: string; rel: string; action?: string }>>; filesByRun?: Record<string, string[]> }>(`/sessions/${encodeURIComponent(sessionId)}/artifacts`),
   // 工作区文件预览（文本/docx 提取/pdf 原始流等）
   previewFile: (workspaceId: string, path: string) =>
     request<any>(`/workspaces/${workspaceId}/preview?path=${encodeURIComponent(path)}`),
@@ -170,8 +170,9 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ goal, constraints }),
     }),
-  listTasks: (params?: { status?: string; limit?: number }) => {
-    const qs = new URLSearchParams();
+  listTasks: (params?: { status?: string; limit?: number; offset?: number }) => {
+    const qs = new URLSearchParams({ includeRuns: 'true' });
+    if (params?.offset) qs.set('offset', String(params.offset));
     if (params?.status) qs.set('status', params.status);
     if (params?.limit) qs.set('limit', String(params.limit));
     return request<any>(`/tasks?${qs}`);
@@ -265,19 +266,22 @@ export const api = {
   },
 
   // ─── M1-8：v2 Runs（Free 模式 agent 会话）────────────────
-  createRun: (payload: { goal: string; sessionId?: string; workspaceId?: string; continueSession?: boolean; extraSystem?: string; budget?: { maxSteps?: number; maxTokens?: number } }) =>
+  createRun: (payload: { goal: string; sessionId?: string; workspaceId?: string; files?: string[]; continueSession?: boolean; extraSystem?: string; budget?: { maxSteps?: number; maxTokens?: number }; followUp?: { runId: string; action: 'continue' | 'revise' } }) =>
     request<any>('/runs', { method: 'POST', body: JSON.stringify(payload) }),
-  listRuns: (params?: { sessionId?: string; status?: string; limit?: number; hasSession?: boolean }) => {
+  listRuns: (params?: { sessionId?: string; status?: string; mode?: 'free' | 'graph'; limit?: number; hasSession?: boolean; summary?: boolean; offset?: number }) => {
     const qs = new URLSearchParams();
     if (params?.sessionId) qs.set('sessionId', params.sessionId);
     if (params?.status) qs.set('status', params.status);
     if (params?.limit) qs.set('limit', String(params.limit));
     if (params?.hasSession) qs.set('hasSession', 'true');
+    if (params?.summary) qs.set('summary', 'true');
+    if (params?.mode) qs.set('mode', params.mode);
+    if (params?.offset) qs.set('offset', String(params.offset));
     return request<any>(`/runs?${qs}`);
   },
   getRun: (runId: string) => request<any>(`/runs/${runId}`),
   getRunEvents: (runId: string, afterSeq = 0) =>
-    request<any>(`/runs/${runId}/events?afterSeq=${afterSeq}`),
+    request<any>(`/runs/${runId}/events?afterSeq=${afterSeq}&limit=500`),
   cancelRun: (runId: string) =>
     request<any>(`/runs/${runId}/cancel`, { method: 'POST' }),
   // 验证工程：一错一规（人工采纳检查行进工作区 CHECKS.md）
@@ -298,10 +302,10 @@ export const api = {
       body: JSON.stringify(body),
     }),
   // 运行中用户补充（立即补充）：进入注入邮箱，下一步边界送达模型
-  injectRunInput: (runId: string, content: string) =>
+  injectRunInput: (runId: string, content: string, report = false) =>
     request<{ ok: boolean; message: string; queued: number }>(`/runs/${runId}/input`, {
       method: 'POST',
-      body: JSON.stringify({ content }),
+      body: JSON.stringify({ content, ...(report ? { report } : {}) }),
     }),
   deleteRun: (runId: string) =>
     request<any>(`/runs/${runId}`, { method: 'DELETE' }),

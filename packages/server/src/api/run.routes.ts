@@ -25,7 +25,9 @@ export function registerRunRoutes(app: FastifyInstance, engine: RunEngine, graph
       budget?: { maxSteps?: number; maxTokens?: number; maxCostUsd?: number };
       workspaceId?: string;
       extraSystem?: string;
+      files?: string[];
       continueSession?: boolean;
+      followUp?: { runId: string; action: 'continue' | 'revise' };
       mode?: 'free' | 'graph';
       /** 模型路由：指定本 run 使用的 LLM 配置档案 ID（llm_profiles 表） */
       modelProfileId?: string;
@@ -71,7 +73,9 @@ export function registerRunRoutes(app: FastifyInstance, engine: RunEngine, graph
         budget: body.budget,
         workspaceId: body.workspaceId,
         extraSystem: body.extraSystem,
+        files: body.files,
         continueSession: body.continueSession,
+        followUp: body.followUp,
         modelProfileId: body.modelProfileId,
       });
       return reply.status(201).send({ runId, sessionId, status: 'running' });
@@ -81,23 +85,27 @@ export function registerRunRoutes(app: FastifyInstance, engine: RunEngine, graph
   });
 
   app.get('/api/runs', async (request) => {
-    const { sessionId, status, mode, limit, offset, hasSession } = request.query as any;
+    const { sessionId, status, mode, limit, offset, hasSession, summary } = request.query as any;
     // hasSession=true：只返回有 session_id 的 run（评测等一次性 run 排除——
     // 不加此过滤时 100 条评测 run 会把用户对话挤出前端 limit 窗口）
     const base = engine.store.list({
       sessionId: sessionId || undefined,
       status: status || undefined,
       mode: mode || undefined,
-      limit: hasSession ? 500 : (Math.min(parseInt(limit) || 50, 500)),
-      offset: parseInt(offset) || 0,
+      hasSession: hasSession === 'true',
+      summary: summary === 'true',
+      limit: Math.max(1, Math.min(parseInt(limit) || (hasSession === 'true' ? 200 : 50), 200)),
+      offset: Math.max(0, parseInt(offset) || 0),
     });
     // 每个运行带上"是否属于自动化会话"：对话页打开时不自动选中这类会话
     const items = (base.items ?? []).map((r: any) => ({
       ...r,
+      ...(summary !== 'true' && r.mode === 'free' && r.status === 'cancelled' && !r.final_content && sessionId
+        ? { final_content: engine.events.progress(r.id).join('\n\n') } : {}),
       automation_session: engine.isAutomationSession(r.session_id),
     }));
     if (hasSession !== 'true') return { ...base, items };
-    return { ...base, items: items.filter((r: any) => r.session_id) };
+    return { ...base, supportsFollowUp: true, items };
   });
 
   app.get('/api/runs/:runId', async (request, reply) => {
@@ -152,8 +160,8 @@ export function registerRunRoutes(app: FastifyInstance, engine: RunEngine, graph
   //（终态 run 返回 409 — 前端引导走"排队→续接下一轮"）
   app.post('/api/runs/:runId/input', async (request, reply) => {
     const { runId } = request.params as any;
-    const body = (request.body || {}) as { content?: string };
-    const r = engine.injectUserInput(runId, String(body.content ?? ''));
+    const body = (request.body || {}) as { content?: string; report?: boolean };
+    const r = body.report === true ? engine.requestReport(runId) : engine.injectUserInput(runId, String(body.content ?? ''));
     if (!r.ok) return reply.status(409).send({ error: r.message });
     return r;
   });
@@ -445,11 +453,15 @@ export function registerRunRoutes(app: FastifyInstance, engine: RunEngine, graph
     };
     // 终审 P2：回放取尾部（长 run 的 run.completed 不能被头部 2000 条挤掉）
     const maxSeq = engine.events.maxSeq(runId);
-    for (const e of engine.events.listByRun(runId, Math.max(0, maxSeq - 2000), 2000)) writeSse(e);
+    const after = Number((request.query as { afterSeq?: string }).afterSeq);
+    const cursor = Number.isSafeInteger(after) && after <= maxSeq ? after : 0;
+    for (const e of engine.events.listByRun(runId, Math.max(0, cursor, maxSeq - 2000), 2000)) writeSse(e);
 
     const handler = (event: any) => {
       if (event.taskId !== runId) return;
-      writeSse(event);
+      // 总线另有自己的事件 ID。SSE 与回放必须共用落库身份，断线补拉才能定序去重。
+      const { __runEventId, __runSeq, ...payload } = event.payload ?? {};
+      writeSse({ ...event, runId, agentId: payload.agentId ?? 'main', payload, ...(__runEventId ? { eventId: __runEventId, seq: __runSeq } : {}) });
     };
     eventBus.on('*', handler);
 
@@ -473,14 +485,13 @@ export function registerRunRoutes(app: FastifyInstance, engine: RunEngine, graph
   /** 从 run 事件流提取产物（去重，保序） */
   const artifactsOfRun = (runId: string): Array<{ name: string; rel: string; action?: string }> => {
     const seen = new Set<string>();
-  const out: Array<{ name: string; rel: string; action?: string }> = [];
-  for (const e of engine.events.listByRun(runId, 0, 3000)) {
-    if (e.type !== 'artifact') continue;
-    const p = e.payload as any;
-    const rel = String(p?.rel ?? p?.path ?? '').split('\\').join('/');
-    if (!rel || seen.has(rel)) continue;
-    seen.add(rel);
-    out.push({ name: String(p?.name ?? rel.split('/').pop()), rel, ...(p?.action ? { action: String(p.action) } : {}) });
+    const out: Array<{ name: string; rel: string; action?: string }> = [];
+    for (const e of engine.events.listArtifacts(runId)) {
+      const p = e.payload;
+      const rel = String(p?.rel ?? p?.path ?? '').split('\\').join('/');
+      if (!rel || seen.has(rel)) continue;
+      seen.add(rel);
+      out.push({ name: String(p?.name ?? rel.split('/').pop()), rel, ...(p?.action ? { action: String(p.action) } : {}) });
     }
     return out;
   };
@@ -493,13 +504,16 @@ export function registerRunRoutes(app: FastifyInstance, engine: RunEngine, graph
 
   app.get('/api/sessions/:sessionId/artifacts', async (request) => {
     const { sessionId } = request.params as any;
-    const { items } = engine.store.list({ sessionId, limit: 100 });
+    const { items } = engine.store.list({ sessionId, summary: true, limit: 200 });
     const out: Record<string, Array<{ name: string; rel: string; action?: string }>> = {};
+    const filesByRun: Record<string, string[]> = {};
     for (const r of items) {
       if (!r.id) continue;
+      const files = engine.events.listByRun(r.id, 0, 1)[0]?.payload.files;
+      if (Array.isArray(files) && files.length) filesByRun[r.id] = files;
       const arts = artifactsOfRun(r.id);
       if (arts.length > 0) out[r.id] = arts;
     }
-    return { byRun: out };
+    return { byRun: out, filesByRun };
   });
 }

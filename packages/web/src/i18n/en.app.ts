@@ -28,6 +28,10 @@ export const en: Record<string, string> = {
 
   'app.model.label': 'Model',
   'app.model.none': 'Not configured',
-  'app.model.switchTip': 'Switch model profile (add more in Settings)',
+  'app.model.switchTip': 'Switch the global default model. Add profiles in Settings.',
   'app.model.switchFailed': 'Switch failed',
+  'app.expand': 'Expand navigation',
+  'app.collapse': 'Collapse navigation',
+  'app.mainNav': 'Main navigation',
+  'app.wsHint': 'View running tasks',
 };

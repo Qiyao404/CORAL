@@ -2,6 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import { createRequire } from 'module';
 import { platformConfig } from '../services/config.js';
 import { taskStore, agentStore } from '../store/index.js';
+import { taskCounts } from '../store/task-overview.js';
 import type { FilesystemSkillRegistry } from '../skill-runtime/filesystem-registry.js';
 import { llmClient } from '../services/llm-client.js';
 
@@ -141,14 +142,14 @@ export function registerSystemRoutes(
   });
 
   // Dashboard 统计数据
-  app.get('/api/stats', async () => {
-    const tasks = taskStore.getAll();
+  app.get('/api/stats', async (request) => {
+    const includeRuns = (request.query as { includeRuns?: string }).includeRuns === 'true';
     const agents = agentStore.getAll();
     const skills = registry.listAll();
 
-    const tasksByStatus: Record<string, number> = {};
-    for (const t of tasks) {
-      tasksByStatus[t.status] = (tasksByStatus[t.status] || 0) + 1;
+    const tasksByStatus: Record<string, number> = includeRuns ? taskCounts() : {};
+    if (!includeRuns) {
+      for (const t of taskStore.getAll()) tasksByStatus[t.status] = (tasksByStatus[t.status] || 0) + 1;
     }
 
     const agentsByStatus: Record<string, number> = {};
@@ -156,15 +157,14 @@ export function registerSystemRoutes(
       agentsByStatus[a.status] = (agentsByStatus[a.status] || 0) + 1;
     }
 
-    const completedTasks = tasks.filter(t => t.status === 'completed');
-    const failedTasks = tasks.filter(t => t.status === 'failed');
-    const successRate = tasks.length > 0
-      ? Math.round((completedTasks.length / tasks.length) * 100)
+    const total = Object.values(tasksByStatus).reduce((sum, n) => sum + n, 0);
+    const successRate = total > 0
+      ? Math.round(((tasksByStatus.completed ?? 0) / total) * 100)
       : 0;
 
     return {
       tasks: {
-        total: tasks.length,
+        total,
         byStatus: tasksByStatus,
         successRate,
       },

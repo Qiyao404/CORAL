@@ -9,6 +9,7 @@ import { nanoid } from 'nanoid';
 
 export type RunStatus = 'created' | 'running' | 'waiting_human' | 'completed' | 'failed' | 'cancelled';
 export type RunMode = 'free' | 'graph';
+export const AUTOMATION_PREFIXES = ['gaia-eval', 'pawbench', 'eval-', 'benchmark-'];
 
 export interface RunRow {
   id: string;
@@ -38,6 +39,11 @@ export type Run = Omit<RunRow, 'budget_json' | 'error_json' | 'graph_json'> & {
   error?: Record<string, any> | null;
   graph?: Record<string, any> | null;
 };
+
+const SUMMARY_FIELDS = ['id', 'session_id', 'workspace_id', 'goal', 'mode', 'status',
+  'parent_run_id', 'fork_from_seq', 'end_reason', 'created_at'] as const;
+type RunSummary = Pick<RunRow, typeof SUMMARY_FIELDS[number]>;
+type RunFilter = { sessionId?: string; hasSession?: boolean; status?: string; mode?: string; limit?: number; offset?: number };
 
 function nowIso(): string {
   return new Date().toISOString();
@@ -143,9 +149,12 @@ export class RunStore {
     return this.get(id);
   }
 
-  list(filter: { sessionId?: string; status?: string; mode?: string; limit?: number; offset?: number } = {}): { total: number; items: Run[] } {
+  list(filter?: RunFilter & { summary?: false }): { total: number; items: Run[] };
+  list(filter: RunFilter & { summary: boolean }): { total: number; items: RunSummary[] };
+  list(filter: RunFilter & { summary?: boolean } = {}): { total: number; items: RunSummary[] } {
     const where: string[] = [];
     const params: any[] = [];
+    if (filter.hasSession) where.push("session_id <> ''");
     if (filter.sessionId) {
       where.push('session_id = ?');
       params.push(filter.sessionId);
@@ -162,10 +171,11 @@ export class RunStore {
     const total = (this.stmt(`SELECT COUNT(*) AS n FROM runs ${whereSql}`).get(...params) as any).n;
     const limit = Math.min(filter.limit ?? 50, 200);
     const offset = filter.offset ?? 0;
+    const fields = filter.summary ? SUMMARY_FIELDS.join(', ') : '*';
     const rows = this.stmt(
-      `SELECT * FROM runs ${whereSql} ORDER BY created_at DESC, rowid DESC LIMIT ? OFFSET ?`
-    ).all(...params, limit, offset) as RunRow[];
-    return { total, items: rows.map(r => this.fromRow(r)) };
+      `SELECT ${fields} FROM runs ${whereSql} ORDER BY created_at DESC, rowid DESC LIMIT ? OFFSET ?`
+    ).all(...params, limit, offset);
+    return { total, items: filter.summary ? rows as RunSummary[] : (rows as RunRow[]).map(r => this.fromRow(r)) };
   }
 
   /** 删除 run（events/checkpoints 由外键级联清除）；不存在返回 false */

@@ -1,18 +1,23 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
-  Bot, Send, FolderOpen, CheckCircle2, XCircle, Loader2, ChevronDown, ChevronRight,
-  Plus, History, Square, Wrench, ShieldAlert, ListTodo, Upload, Type, Trash2, MessageSquare,
+  Bot, ArrowUp, FolderOpen, CheckCircle2, XCircle, Loader2, ChevronDown, ChevronRight,
+  Pause, Wrench, ShieldAlert, ListTodo, Paperclip, Type, Trash2,
+  Search, PanelLeft, SquarePen, AtSign, Slash,
   FolderPlus, Activity, ChevronDown as ChevronDownIcon, GitBranch, Database, Coins, FileText, Download, Wand2, Zap, Inbox, HelpCircle, PenLine, ShieldCheck,
 } from 'lucide-react';
 import { api } from '../api/client';
-import { Button, Card, Tag, Textarea, Select, EmptyState, Modal, Input } from '../components/ui';
+import { Button, Card, Select, EmptyState, Modal, Input, Fold } from '../components/ui';
 import { ExecutionLogView } from '../components/ExecutionLog';
+import { Markdown } from '../components/Markdown';
+import { ModelPicker } from '../components/ModelPicker';
+import { PaneHandle, ReplyActions } from '../components/ChatControls';
+import { ConversationScroll, ProgressNote, PromptBubble } from '../components/ChatTurns';
 import {
   useRunStream, deriveRunView, deriveThinking, appendReasoning, classifyRunError,
   FETCH_FAILURE_WARN_AT, type ReasoningLive, type RunEventItem,
 } from '../hooks/useRunStream';
-import { pickAutoSession, sessionForNewMessage, isAutomationSession } from '../hooks/session-select';
+import { pickAutoSession, sessionForNewMessage } from '../hooks/session-select';
 import { useI18n } from '../i18n';
 
 /**
@@ -26,7 +31,7 @@ interface SessionItem {
   sessionId: string | null;
   /** 自动化会话（评测 / 基准）：由服务端标记，打开页面时不自动选中 */
   automation?: boolean;
-  runs: Array<{ id: string; goal: string; status: string; createdAt: string; parentId?: string | null }>;
+  runs: Array<{ id: string; workspaceId?: string | null; goal: string; status: string; createdAt: string; parentId?: string | null }>;
 }
 
 interface Workspace {
@@ -35,16 +40,17 @@ interface Workspace {
   permission: string;
 }
 
+interface Draft {
+  text: string;
+  files: string[];
+  workspaceId?: string;
+}
+
 interface ChatMessageDraft {
   text: string;
   runId: string | null;
   request: Parameters<typeof api.createRun>[0] & { sessionId: string };
   attachments: string[];
-  references: string[];
-}
-
-function hasRunEnded(events: RunEventItem[], runId: string | null) {
-  return events.some(e => e.runId === runId && ['run.completed', 'run.failed', 'run.cancelled'].includes(e.type));
 }
 
 // 当前会话复用已有事件流，切换后继续监听原任务。
@@ -57,7 +63,8 @@ function WaitForRun({ runId, visibleEvents, onFinish }: {
   const events = visibleEvents ?? background.events;
   const sent = useRef(false);
   useEffect(() => {
-    if (!sent.current && hasRunEnded(events, runId)) {
+    if (!sent.current && events.some(e => e.runId === runId && e.type === 'run.completed')
+      && deriveRunView(events).endReason === 'final_answer') {
       sent.current = true;
       onFinish();
     }
@@ -65,31 +72,64 @@ function WaitForRun({ runId, visibleEvents, onFinish }: {
   return null;
 }
 
-export default function ChatPage() {
+export default function ChatPage({ visible = true, onRetain }: { visible?: boolean; onRetain?: (keep: boolean) => void }) {
   const navigate = useNavigate();
   const { t } = useI18n();
-  const [goal, setGoal] = useState('');
+  const [params] = useSearchParams();
+  const composer = useRef<HTMLTextAreaElement>(null);
+  const filePicker = useRef<HTMLInputElement>(null);
+  const focusComposer = () => requestAnimationFrame(() => composer.current?.focus({ preventScroll: true }));
   const [submitting, setSubmitting] = useState(false);
+  const [collapsed, setCollapsed] = useState(false);
+  const [search, setSearch] = useState('');
   const [activeRunId, setActiveRunId] = useState<string | null>(null);
-  const [currentSessionId, setCurrentSessionId] = useState<string | null>(null);
-  const selection = useRef({ sessionId: currentSessionId, runId: activeRunId });
-  selection.current = { sessionId: currentSessionId, runId: activeRunId };
+  const [currentSessionId, setCurrentSessionId] = useState<string | null>(() =>
+    params.has('new') ? `sess_${Date.now().toString(36)}` : params.get('session'));
+  const selection = useRef({ sessionId: currentSessionId, runId: activeRunId, visible });
+  selection.current = { sessionId: currentSessionId, runId: activeRunId, visible };
   const [sessions, setSessions] = useState<SessionItem[]>([]);
+  const [supportsFollowUp, setSupportsFollowUp] = useState(false);
   const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
-  // 工作区选择持久化：刷新/重开浏览器不丢（存在性在列表加载后校验）
-  const [workspaceId, setWorkspaceId] = useState<string>(() => localStorage.getItem('coral.workspaceId') ?? '');
   const [wsModal, setWsModal] = useState<{ open: boolean; name: string; dir: string; permission: string; error: string }>({ open: false, name: '', dir: '', permission: 'ask', error: '' });
   // 附件暂存（staging）语义：uploadedFiles 只代表"将随下一条消息发送"的文件 —
   // 发送成功即消耗并转移到对应消息上（runAttachments 供线程展示），不再跨轮累积注入。
-  const [uploadedFiles, setUploadedFiles] = useState<string[]>([]);
   const [runAttachments, setRunAttachments] = useState<Record<string, string[]>>({});
-  // 最终回答全文（run.completed 事件只带 500 字预览，终态后从详情拉全文）
-  const [fullFinal, setFullFinal] = useState<string | null>(null);
   // 上下文用量（用量指示器）
   const [ctxUsage, setCtxUsage] = useState<{ contextChars: number; contextMax: number; messageCount: number; sessionContext: { fileCount: number; keyPointCount: number; totalChars: number } | null } | null>(null);
   // 会话线程：当前会话全部 run（时间升序，含 final_content）— ChatGPT 式连续对话视图
-  const [sessionRuns, setSessionRuns] = useState<Array<{ id: string; goal: string; final_content?: string | null; created_at: string; parent_run_id?: string | null; fork_from_seq?: number | null; inherited?: Array<{ goal: string; answer: string }> }>>([]);
-  const bottomRef = useRef<HTMLDivElement | null>(null);
+  const [sessionRuns, setSessionRuns] = useState<Array<{ id: string; goal: string; workspace_id?: string | null; automation_session?: boolean; final_content?: string | null; status: string; created_at: string; parent_run_id?: string | null; fork_from_seq?: number | null; inherited?: Array<{ goal: string; answer: string }> }>>([]);
+
+  const session = sessions.find(s => s.sessionId === currentSessionId);
+  const activeRun = sessionRuns.find(r => r.id === activeRunId);
+  const activeSummary = session?.runs.find(r => r.id === activeRunId);
+  const automation = session?.automation ?? activeRun?.automation_session ?? false;
+  const sourceWorkspace = activeRun?.workspace_id !== undefined ? activeRun.workspace_id : activeSummary?.workspaceId;
+  // 草稿只驻留在当前页面。异步操作通过创建请求时的会话键更新，切走也不会写进别的对话。
+  const [drafts, setDrafts] = useState(() => new Map<string | null, Draft>());
+  const draft = drafts.get(currentSessionId);
+  const goal = draft?.text ?? '';
+  const uploadedFiles = draft?.files ?? [];
+  const [defaultWorkspace] = useState(() => localStorage.getItem('coral.workspaceId') ?? '');
+  const [workspacesReady, setWorkspacesReady] = useState(false);
+  const requestedWorkspace = draft?.workspaceId ?? (sourceWorkspace === undefined ? defaultWorkspace : sourceWorkspace ?? '');
+  const workspaceId = workspacesReady && !workspaces.some(w => w.id === requestedWorkspace) ? '' : requestedWorkspace;
+  const updateDraft = (edit: (d: Draft) => Draft, sid = currentSessionId) => setDrafts(prev => {
+    const next = new Map(prev);
+    next.set(sid, edit(prev.get(sid) ?? { text: '', files: [] }));
+    return next;
+  });
+  const setGoal = (text: string) => updateDraft(d => ({ ...d, text }));
+  const setWorkspaceId = (id: string) => {
+    updateDraft(d => ({ ...d, workspaceId: id }));
+    if (id) localStorage.setItem('coral.workspaceId', id);
+    else localStorage.removeItem('coral.workspaceId');
+  };
+  useLayoutEffect(() => {
+    const el = composer.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = el.scrollHeight + 'px';
+  }, [goal, visible]);
 
   // 斜杠命令弹窗：输入以 "/" 开头（命令词阶段，未空格）时展示匹配命令，
   // 输入即过滤；↑↓ 选择、Tab/Enter 补全、Esc 关闭（改动后重开）
@@ -99,7 +139,8 @@ export default function ChatPage() {
   useEffect(() => {
     api.commands().then(r => setSlashCommands(r.items ?? [])).catch(() => {});
   }, []);
-  const slashQuery = goal.startsWith('/') && !goal.includes(' ') ? goal.slice(1).toLowerCase() : null;
+  const [commandPicker, setCommandPicker] = useState(false);
+  const slashQuery = commandPicker ? '' : goal.startsWith('/') && !goal.includes(' ') ? goal.slice(1).toLowerCase() : null;
   const slashMatches = useMemo(() => {
     if (slashQuery === null || slashDismissed) return [];
     const q = slashQuery;
@@ -110,13 +151,11 @@ export default function ChatPage() {
   const slashOpen = slashMatches.length > 0 && slashQuery !== null;
   useEffect(() => { setSlashIndex(0); }, [slashQuery]);
   const pickSlash = (name: string) => {
-    setGoal(`/${name} `);
+    setGoal(`/${name} ${commandPicker ? goal : ''}`);
+    setCommandPicker(false);
     setSlashDismissed(false);
     // 焦点回输入框（点击选择后继续打参数）
-    requestAnimationFrame(() => {
-      const el = document.querySelector('textarea') as HTMLTextAreaElement | null;
-      el?.focus();
-    });
+    focusComposer();
   };
 
   // @ 文件引用：输入出现 "@词"（未空格）时弹工作区文件选择器
@@ -124,7 +163,8 @@ export default function ChatPage() {
   const [atIndex, setAtIndex] = useState(0);
   const [atDismissed, setAtDismissed] = useState(false);
   useEffect(() => {
-    if (!workspaceId) { setWsFiles([]); return; }
+    setWsFiles([]);
+    if (!workspaceId) return;
     let cancelled = false;
     api.workspaceFiles(workspaceId).then(d => { if (!cancelled) setWsFiles(d.items ?? []); }).catch(() => {});
     return () => { cancelled = true; };
@@ -145,12 +185,10 @@ export default function ChatPage() {
   const atOpen = atMatches.length > 0 && atQuery !== null;
   useEffect(() => { setAtIndex(0); }, [atQuery]);
   const pickAt = (rel: string) => {
-    setGoal(g => g.replace(/@([^\s@]*)$/, `@${rel} `));
+    const token = /[\s@，。,]/.test(rel) ? JSON.stringify(rel) : rel;
+    setGoal(goal.replace(/@([^\s@]*)$/, () => `@${token} `));
     setAtDismissed(false);
-    requestAnimationFrame(() => {
-      const el = document.querySelector('textarea') as HTMLTextAreaElement | null;
-      el?.focus();
-    });
+    focusComposer();
   };
 
   // 提示词优化（✨）：把草稿交给模型改写，弹层预览，采用则替换草稿
@@ -158,12 +196,13 @@ export default function ChatPage() {
   const runOptimize = async () => {
     const text = goal.trim();
     if (!text) { setOptimizer({ loading: false, error: t('chat.optimizeEmptyDraft') }); return; }
-    setOptimizer({ loading: true, original: text });
+    const request = { loading: true, original: text };
+    setOptimizer(request);
     try {
       const d = await api.optimizePrompt(text);
-      setOptimizer({ loading: false, original: text, optimized: d.optimized });
+      setOptimizer(prev => prev === request ? { loading: false, original: text, optimized: d.optimized } : prev);
     } catch (err: any) {
-      setOptimizer({ loading: false, error: err?.message ?? t('chat.optimizeFailed') });
+      setOptimizer(prev => prev === request ? { loading: false, error: err?.message ?? t('chat.optimizeFailed') } : prev);
     }
   };
 
@@ -172,7 +211,8 @@ export default function ChatPage() {
   const onTransient = useCallback((ev: any) => {
     if (ev?.type === 'loop.reasoning') setReasoning(cur => appendReasoning(cur, ev));
   }, []);
-  const { events, connected } = useRunStream(activeRunId ?? undefined, onTransient);
+  const { events: rawEvents, connected, deltas, snapshot } = useRunStream(activeRunId ?? undefined, onTransient);
+  const events = useMemo(() => rawEvents.filter(e => e.runId === activeRunId), [rawEvents, activeRunId]);
   const view = useMemo(() => deriveRunView(events), [events]);
   // 模型调用是否在途（"模型思考中 · N 秒"的依据）：只看主循环的最后一条事件
   const thinking = useMemo(() => deriveThinking(events, view.runStatus), [events, view.runStatus]);
@@ -207,38 +247,32 @@ export default function ChatPage() {
 
   // 右侧预览抽屉
   const [preview, setPreview] = useState<{ open: boolean; loading?: boolean; name?: string; kind?: string; content?: string; rawUrl?: string; note?: string; error?: string } | null>(null);
-  const openPreview = async (rel: string) => {
-    if (!workspaceId) { setPreview({ open: true, name: rel.split('/').pop(), error: t('chat.previewNoWorkspace') }); return; }
-    setPreview({ open: true, loading: true, name: rel.split('/').pop() });
+  const openPreview = async (rel: string, source?: string | null) => {
+    const name = rel.split('/').pop();
+    if (!source) { setPreview({ open: true, name, error: t('chat.previewNoWorkspace') }); return; }
+    const request = { open: true, loading: true, name };
+    setPreview(request);
     try {
-      const d = await api.previewFile(workspaceId, rel);
-      setPreview({ open: true, name: d.name ?? rel.split('/').pop(), kind: d.kind, content: d.content, rawUrl: d.rawUrl, note: d.note });
+      const d = await api.previewFile(source, rel);
+      setPreview(prev => prev === request ? { open: true, name: d.name ?? name, kind: d.kind, content: d.content, rawUrl: d.rawUrl, note: d.note } : prev);
     } catch (err: any) {
-      setPreview({ open: true, name: rel.split('/').pop(), error: err?.message ?? t('chat.previewFailed') });
+      setPreview(prev => prev === request ? { open: true, name, error: err?.message ?? t('chat.previewFailed') } : prev);
     }
   };
 
-  // 创新①：流式直播 — 聚合 loop.delta 事件为当前流式文本
   const streamingText = useMemo(() => {
-    if (view.runStatus) return ''; // 已终态，finalContent 取代
-    const raw = events.filter(e => e.type === 'loop.delta').map(e => e.payload?.delta ?? '').join('');
-    // DSML 抑制兜底：退化原文若混入增量，截到第一个标记前（全角/ASCII 双形态）
-    let cut = raw.indexOf('<｜');
-    const cut2 = raw.indexOf('<<');
-    if (cut2 >= 0 && (cut < 0 || cut2 < cut)) cut = cut2;
-    return cut >= 0 ? raw.slice(0, cut) : raw;
-  }, [events, view.runStatus]);
-  const uploading = useRef(false);
-  // 拉取最终回答全文（事件只带 500 字预览，终态后从详情拉全文）
-  useEffect(() => {
-    setFullFinal(null);
-    if (!activeRunId || !view.runStatus || !['completed', 'failed', 'cancelled'].includes(view.runStatus)) return;
-    let cancelled = false;
-    api.getRun(activeRunId).then((d: any) => {
-      if (!cancelled && d?.run?.final_content) setFullFinal(d.run.final_content);
-    }).catch(() => {});
-    return () => { cancelled = true; };
-  }, [activeRunId, view.runStatus]);
+    const reported = new Set(events.filter(e => e.type === 'loop.progress_report').map(e => e.payload.step));
+    const steps = new Map<number, string>();
+    for (const e of deltas) {
+      const { step, delta } = e.payload;
+      if (e.runId !== activeRunId || reported.has(step)) continue;
+      steps.set(step, (steps.get(step) ?? '') + (delta ?? ''));
+    }
+    return [...steps.values()].map(s => s.split(/<｜|<</, 1)[0]).join('\n\n');
+  }, [deltas, events, activeRunId]);
+  const [uploading, setUploading] = useState(false);
+  // 终态事件仅带预览，历史全文来自初次详情，实时结束后由下方会话刷新补全。
+  const fullFinal = snapshot?.final_content || activeRun?.final_content || null;
 
   const handleCreateWorkspace = async () => {
     setWsModal(m => ({ ...m, error: '' }));
@@ -261,9 +295,9 @@ export default function ChatPage() {
   };
 
   const handleUpload = async (file: File) => {
-    if (!workspaceId || uploading.current) { if (!workspaceId) alert(t('chat.uploadNeedWorkspace')); return; }
+    if (!workspaceId || uploading) { if (!workspaceId) alert(t('chat.uploadNeedWorkspace')); return; }
     if (file.size > 1024 * 1024) { alert(t('chat.uploadFileTooLarge')); return; }
-    uploading.current = true;
+    setUploading(true);
     try {
       // 二进制类型走 base64 保真通道（.docx/.xlsx 等）；文本直传
       const binaryExts = /\.(docx|xlsx|pptx|pdf|zip|png|jpe?g|gif|webp|woff2?|ttf|mp3|mp4|sqlite)$/i;
@@ -279,29 +313,39 @@ export default function ChatPage() {
       } else {
         await api.uploadWorkspaceFile(workspaceId, file.name, await file.text());
       }
-      setUploadedFiles(prev => prev.some(f => f === file.name) ? prev : [...prev, file.name]);
+      updateDraft(d => ({ ...d, workspaceId, files: [...new Set([...d.files, file.name])] }));
+      if (selection.current.sessionId === currentSessionId) {
+        setWsFiles(prev => [...prev.filter(f => f.rel !== file.name), { name: file.name, rel: file.name, size: file.size }]);
+        focusComposer();
+      }
     } catch (err: any) {
       alert(t('chat.uploadFailed', { message: err.message }));
     } finally {
-      uploading.current = false;
+      setUploading(false);
     }
   };
 
   // 会话集：fork 出的新会话经 parent_run_id 血缘归入源会话的集合（主题相同 = 一个合集）
   const [collections, setCollections] = useState<Array<{ root: string; sessions: SessionItem[]; topic: string }>>([]);
   const [expandedSets, setExpandedSets] = useState<Set<string>>(new Set()); // 对话集折叠状态
+  const listSeq = useRef(0);
+  const threadSeq = useRef(0);
+  const [threadFailed, setThreadFailed] = useState(false);
   const loadSessions = useCallback(async (): Promise<SessionItem[]> => {
     try {
       // 只拉有 session_id 的 run（评测等一次性 run 不属于任何会话，不该挤占对话列表——
       // 用户实测：GAIA 评测 107 条 run 把用户全部对话挤出 limit=100 窗口）
-      const res = await api.listRuns({ limit: 100, hasSession: true });
+      const seq = ++listSeq.current;
+      const res = await api.listRuns({ limit: 200, hasSession: true, mode: 'free', summary: true });
+      if (seq !== listSeq.current) return [];
+      setSupportsFollowUp(res.supportsFollowUp === true);
       const allRuns = (res.items ?? []).filter((r: any) => r.mode !== 'graph' && r.session_id);
       const bySession = new Map<string, SessionItem>();
       const runSession = new Map<string, string | null>(allRuns.map((r: any) => [r.id, r.session_id]));
       for (const run of allRuns) {
         const key = run.session_id ?? '(未分组)';
         if (!bySession.has(key)) bySession.set(key, { sessionId: run.session_id, runs: [], automation: Boolean(run.automation_session) });
-        bySession.get(key)!.runs.push({ id: run.id, goal: run.goal, status: run.status, createdAt: run.created_at, parentId: run.parent_run_id });
+        bySession.get(key)!.runs.push({ id: run.id, workspaceId: run.workspace_id, goal: run.goal, status: run.status, createdAt: run.created_at, parentId: run.parent_run_id });
       }
       // 血缘求根：会话内任一 run 的 parent 指向别的会话 → 根 = 那个会话的根
       const rootOf = (sid: string | null, seen = new Set<string>()): string => {
@@ -309,7 +353,7 @@ export default function ChatPage() {
         if (!sid || seen.has(key)) return key;
         seen.add(key);
         const s = bySession.get(key);
-        const forkRun = s?.runs.find(r => r.parentId);
+        const forkRun = s?.runs.find(r => r.parentId && runSession.get(r.parentId) !== sid);
         if (forkRun) {
           const ps = runSession.get(forkRun.parentId!);
           if (ps && ps !== sid) return rootOf(ps, seen);
@@ -330,8 +374,7 @@ export default function ChatPage() {
           const latest = group[group.length - 1];
           return { root: group[0].sessionId ?? '(未分组)', sessions: group, topic: latest.runs[0]?.goal ?? '' };
         })
-        .sort((a, b) => (b.sessions.at(-1)?.runs.at(-1)?.createdAt ?? '').localeCompare(a.sessions.at(-1)?.runs.at(-1)?.createdAt ?? ''))
-        .slice(0, 20);
+        .sort((a, b) => (b.sessions.at(-1)?.runs[0]?.createdAt ?? '').localeCompare(a.sessions.at(-1)?.runs[0]?.createdAt ?? ''));
       setCollections(cols);
       const list = [...bySession.values()];
       setSessions(list);
@@ -344,28 +387,25 @@ export default function ChatPage() {
       const res = await api.listWorkspaces();
       const items = res.items ?? [];
       setWorkspaces(items);
-      // 已存的选中项失效（被删）则清空
-      setWorkspaceId(prev => (prev && !items.some((w: any) => w.id === prev) ? '' : prev));
+      setWorkspacesReady(true);
     } catch { /* 静默 */ }
   }, []);
 
   useEffect(() => {
-    if (workspaceId) localStorage.setItem('coral.workspaceId', workspaceId);
-    else localStorage.removeItem('coral.workspaceId');
-  }, [workspaceId]);
-
-  useEffect(() => {
+    if (!visible) return;
     // 导航/刷新恢复：自动续接最近会话的逻辑在下方 effect（sessions 变化时）
     loadSessions();
     loadWorkspaces();
-  }, [loadSessions, loadWorkspaces]);
+  }, [loadSessions, loadWorkspaces, visible]);
 
   const loadSessionThread = useCallback(async (sid: string | null) => {
+    const seq = ++threadSeq.current;
+    setThreadFailed(false);
     if (!sid) { setSessionRuns([]); return; }
     try {
-      const res = await api.listRuns({ sessionId: sid, limit: 100 });
+      const res = await api.listRuns({ sessionId: sid, mode: 'free', limit: 200 });
       const items = (res.items ?? []).filter((r: any) => r.mode !== 'graph')
-        .map((r: any) => ({ id: r.id, goal: r.goal, final_content: r.final_content, created_at: r.created_at, parent_run_id: r.parent_run_id, fork_from_seq: r.fork_from_seq }))
+        .map((r: any) => ({ id: r.id, goal: r.goal, workspace_id: r.workspace_id, automation_session: r.automation_session, final_content: r.final_content, status: r.status, created_at: r.created_at, parent_run_id: r.parent_run_id, fork_from_seq: r.fork_from_seq }))
         .sort((a: any, b: any) => (a.created_at || '').localeCompare(b.created_at || ''));
       // 用户实测语义：分支线要显示"继承的气泡问答"（父 run 被修改那轮之前的完整问答）
       const { api: apiLocal } = await import('../api/client');
@@ -392,7 +432,7 @@ export default function ChatPage() {
         } catch { return r; }
       }));
       // Fix3：保留已有 inherited（防止 view.runStatus 触发的重载覆盖掉之前加载的继承气泡）
-      if (selection.current.sessionId !== sid) return;
+      if (seq !== threadSeq.current || selection.current.sessionId !== sid) return;
       setSessionRuns(prev => enriched.map(item => {
         if (item.inherited?.length) return item;
         const old = prev.find(p => p.id === item.id);
@@ -401,11 +441,12 @@ export default function ChatPage() {
 
       // 自动订阅正在运行的 run（评测等外部创建的 run 不经 submit 流程，没有 activeRunId——
       // 用户点开会话后应自动看到实时过程，不需要手动刷新）
-      const running = (res.items ?? []).find((r: any) => r.status === 'running' || r.status === 'waiting_human');
-      if (running && !selection.current.runId) {
-        setActiveRunId(running.id);
-      }
-    } catch { if (selection.current.sessionId === sid) setSessionRuns([]); }
+      const running = items.find((r: any) => r.status === 'running' || r.status === 'waiting_human');
+      const current = running ?? items.at(-1);
+      if (current && !selection.current.runId) setActiveRunId(current.id);
+    } catch {
+      if (seq === threadSeq.current && selection.current.sessionId === sid) setThreadFailed(true);
+    }
   }, []);
 
   useEffect(() => { loadSessionThread(currentSessionId); }, [currentSessionId, loadSessionThread]);
@@ -415,7 +456,9 @@ export default function ChatPage() {
     if (!currentSessionId) { setArtifactsByRun({}); return; }
     let cancelled = false;
     api.sessionArtifacts(currentSessionId).then(d => {
-      if (!cancelled) setArtifactsByRun(d.byRun ?? {});
+      if (cancelled) return;
+      setArtifactsByRun(d.byRun ?? {});
+      if (d.filesByRun) setRunAttachments(prev => ({ ...prev, ...d.filesByRun }));
     }).catch(() => {});
     return () => { cancelled = true; };
   }, [currentSessionId, sessionRuns.length]);
@@ -432,10 +475,11 @@ export default function ChatPage() {
 
   // 活跃 run 终态后刷新线程（补上它的最终回答）
   useEffect(() => {
-    if (view.runStatus && ['completed', 'failed', 'cancelled'].includes(view.runStatus)) {
+    if (view.runStatus && view.runStatus !== snapshot?.status) {
       loadSessionThread(currentSessionId);
+      void loadSessions();
     }
-  }, [view.runStatus, currentSessionId, loadSessionThread]);
+  }, [view.runStatus, snapshot?.status, currentSessionId, loadSessionThread, loadSessions]);
 
   // 会话列表加载后，若无当前会话则选中最近的普通会话（保持续接）。
   // 评测 / 基准这类自动化会话不自动选中：在里面接着提问会把最近一道评测题的完整过程带进新任务；
@@ -447,9 +491,6 @@ export default function ChatPage() {
     }
   }, [sessions, currentSessionId, activeRunId]);
 
-  useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
-  }, [events.length, view.finalContent]);
 
   // ── 验证判决卡（A2）：从事件流取 run.verified — 级别 + 逐行结果；失败行可人工采纳进 CHECKS.md ──
   const verifyVerdict = useMemo(() => {
@@ -458,6 +499,8 @@ export default function ChatPage() {
     }
     return null;
   }, [events]);
+  const [showChecks, setShowChecks] = useState<boolean | null>(null);
+  const checksOpen = showChecks ?? !verifyVerdict?.passed;
   const [promotedLines, setPromotedLines] = useState<Set<string>>(new Set());
   const promoteLine = async (line: string) => {
     if (!activeRunId) return;
@@ -509,114 +552,175 @@ export default function ChatPage() {
   // run 执行中发送不再静默开并行第二个 run —— 弹选择条由用户定夺
   const [pending, setPending] = useState<ChatMessageDraft | null>(null);
   const [queue, setQueue] = useState<ChatMessageDraft[]>([]);
+  const [sendingQueued, setSendingQueued] = useState(0);
   const [injectNote, setInjectNote] = useState<string | null>(null);
   const pendingSend = pending && pending.runId === activeRunId && pending.request.sessionId === currentSessionId ? pending : null;
   const queuedFollowUp = queue.find(m => m.runId === activeRunId);
   const runExecuting = Boolean(activeRunId) && !view.runStatus;
+  const unsent = [...drafts].filter(([, d]) => d.text.trim() || d.files.length);
+  const keep = Boolean(unsent.length || queue.length || sendingQueued || submitting || uploading);
+  // 仅有未发内容或在途操作时保留页面。草稿不写入浏览器存储。
+  useLayoutEffect(() => { onRetain?.(keep); }, [keep, onRetain]);
 
   useEffect(() => {
-    if (pendingSend && hasRunEnded(events, pendingSend.runId)) {
-      setGoal(pendingSend.text);
-      setPending(null);
+    setOptimizer(null);
+    setPending(null);
+    setInjectNote(null);
+    setPreview(null);
+    setPromotedLines(new Set());
+    setShowChecks(null);
+    setActiveQIdx(0);
+    setCommandPicker(false);
+    setSlashDismissed(false);
+    setAtDismissed(false);
+  }, [activeRunId, currentSessionId]);
+
+  useEffect(() => {
+    if (view.runStatus) setPending(null);
+  }, [view.runStatus]);
+
+  useEffect(() => {
+    if (!injectNote) return;
+    const timer = setTimeout(() => setInjectNote(null), 5000);
+    return () => clearTimeout(timer);
+  }, [injectNote]);
+
+  const openThread = (sid: string | null, run: string | null, fromLink = false) => {
+    if (sid !== currentSessionId) {
+      setSessionRuns([]);
+      setArtifactsByRun({});
+      setCtxUsage(null);
     }
-  }, [events, pendingSend]);
+    setCurrentSessionId(sid);
+    setActiveRunId(run);
+    if (!fromLink && selection.current.visible) {
+      navigate(sid ? '/chat?' + new URLSearchParams({ session: sid }) : '/chat', { replace: true });
+    }
+  };
+
+  const chooseFile = () => {
+    if (workspaceId) { filePicker.current?.click(); return; }
+    if (!workspaces.length) setWsModal({ open: true, name: '', dir: '', permission: 'ask', error: '' });
+    else {
+      setInjectNote(t('chat.uploadNeedWorkspace'));
+      document.querySelector<HTMLSelectElement>('.workspace-choice')?.focus();
+    }
+  };
+
+  const newThread = () => {
+    const sid = `sess_${Date.now().toString(36)}`;
+    updateDraft(() => ({ text: '', files: [], workspaceId }), sid);
+    openThread(sid, null);
+    focusComposer();
+  };
+
+  const wasVisible = useRef(visible);
+  useLayoutEffect(() => {
+    const returning = visible && !wasVisible.current;
+    wasVisible.current = visible;
+    if (!returning) return;
+    const sid = params.get('session');
+    if (params.has('new')) newThread();
+    else if (sid && sid !== currentSessionId) openThread(sid, null, true);
+  }, [visible, params]);
 
   const prepareMessage = (rawText: string): ChatMessageDraft => {
-    const sid = sessionForNewMessage(currentSessionId, sessions, () => `sess_${Date.now().toString(36)}`);
-    // 上传上下文注入：明确告诉 agent 用户刚传了哪些文件（消除与磁盘旧文件的歧义）
-    const attached = uploadedFiles; // 发送瞬间的快照（await 期间新上传的不属于本条消息）
-    const uploadNote = attached.length > 0
-      ? `## 用户刚上传的文件（工作区根目录）\n${attached.map(f => `- ${f}`).join('\n')}\n当用户提到"这份文件 / 我上传的文件 / 刚传的文件"时，优先指上述文件（而非工作区里的其他旧文件）。`
-      : undefined;
-    // @ 引用注入：把消息里的 @文件 解析为工作区路径，指示 agent 开工前先读
-    //（若该文件在本会话已分析过，会话上下文已有摘要 — 指令同时覆盖两种情况）
-    const rawGoal = rawText.trim();
-    const atRefs: string[] = [];
-    const goalWithRefs = rawGoal.replace(/@([^\s@，。,]+)/g, (whole, token: string) => {
+    const sid = sessionForNewMessage(automation ? null : currentSessionId, sessions, () => `sess_${Date.now().toString(36)}`);
+    const text = rawText.trim();
+    const files = new Set(uploadedFiles);
+    for (const match of text.matchAll(/(?<![\w.])@(?:"([^"\r\n]+)"|([^\s@，。,]+))/g)) {
+      const token = match[1] ?? match[2];
       const hit = wsFiles.find(f => f.rel === token || f.name === token)
         ?? wsFiles.find(f => f.rel.toLowerCase() === token.toLowerCase() || f.name.toLowerCase() === token.toLowerCase());
-      if (!hit) return whole; // 解析不到（可能是邮箱等）— 原样保留
-      atRefs.push(hit.rel);
-      return `@${hit.rel}`;
-    });
-    const refNote = atRefs.length > 0
-      ? `\n\n## 本消息引用的文件（@ 引用）\n${atRefs.map(r => `- ${r}`).join('\n')}\n开工前先读取上述文件（.docx 用 docx_read，其余用 fs_read）；若其中某些在本会话已分析过且内容未变，可直接利用已有结论不必重读全文。`
-      : '';
+      if (hit) files.add(hit.rel);
+    }
     return {
-      text: rawGoal, runId: activeRunId, attachments: attached, references: atRefs,
+      text, runId: activeRunId, attachments: uploadedFiles,
       request: {
-        goal: atRefs.length > 0 ? goalWithRefs + refNote : rawGoal,
-        sessionId: sid, workspaceId: workspaceId || undefined, continueSession: true, extraSystem: uploadNote,
+        goal: text, sessionId: sid, workspaceId: workspaceId || undefined, continueSession: true,
+        ...(files.size ? { files: [...files] } : {}),
       },
     };
   };
 
+  const consumeDraft = (message: ChatMessageDraft) => {
+    updateDraft(d => ({
+      ...d, text: d.text.trim() === message.text ? '' : d.text,
+      files: d.files.filter(f => !message.attachments.includes(f)),
+    }));
+  };
+
+  const restoreQueued = (message: ChatMessageDraft) => {
+    updateDraft(d => ({
+      text: [message.text, d.text].filter(Boolean).join('\n'),
+      files: [...new Set([...message.attachments, ...d.files])],
+      workspaceId: message.request.workspaceId ?? '',
+    }), message.request.sessionId);
+  };
+
   const sendGoal = async (message: ChatMessageDraft, queued = false) => {
-    const { request, attachments, references } = message;
-    if (!queued) {
-      setSubmitting(true);
-      setCurrentSessionId(request.sessionId);
-      if (request.sessionId !== currentSessionId) setActiveRunId(null);
-    }
+    const { request } = message;
+    if (queued) setSendingQueued(n => n + 1);
+    else setSubmitting(true);
     try {
       const res = await api.createRun(request);
-      if (attachments.length || references.length) {
-        setRunAttachments(prev => ({ ...prev, [res.runId]: [...attachments, ...references] }));
+      const files = request.files;
+      if (files?.length) setRunAttachments(prev => ({ ...prev, [res.runId]: files }));
+      if (!queued) consumeDraft(message);
+      if (selection.current.sessionId === (queued ? request.sessionId : currentSessionId)
+          && selection.current.runId === message.runId) {
+        openThread(request.sessionId, res.runId);
+        if (!queued) focusComposer();
       }
-      if (selection.current.sessionId === request.sessionId &&
-          (!queued || selection.current.runId === message.runId)) {
-        if (!queued) {
-          setGoal(prev => prev.trim() === message.text ? '' : prev);
-          setUploadedFiles(prev => prev.filter(f => !attachments.includes(f)));
-        }
-        setActiveRunId(res.runId);
-      }
-      loadSessions();
+      void loadSessions();
     } catch (err: any) {
+      if (queued) restoreQueued(message);
       alert(t('chat.createRunFailed', { message: err.message }));
-      if (queued) setPending(message);
     } finally {
-      if (!queued) setSubmitting(false);
+      if (queued) setSendingQueued(n => n - 1);
+      else setSubmitting(false);
     }
   };
 
   const submit = () => {
-    if (!goal.trim() || submitting) return;
+    if (!goal.trim() || submitting || uploading) return;
+    if (!automation && view.runStatus === 'cancelled' && /^(继续|继续任务|继续执行|resume|continue(?: task)?)[。！!]?$/i.test(goal.trim()) && !uploadedFiles.length) {
+      void continueRun(true);
+      return;
+    }
     const message = prepareMessage(goal);
     if (runExecuting && message.request.sessionId === currentSessionId) {
       setPending(message);
-      setGoal('');
       return;
     }
     void sendGoal(message);
   };
 
   const chooseInject = async () => {
-    if (!pendingSend || !pendingSend.runId) return;
+    if (!pendingSend?.runId || submitting) return;
+    setSubmitting(true);
     setPending(null);
     try {
-      const r = await api.injectRunInput(pendingSend.runId, pendingSend.text);
-      setInjectNote(t('chat.injectDone', { n: r.queued }));
-    } catch {
-      setInjectNote(t('chat.injectFallback'));
-      void sendGoal(pendingSend, true);
-    }
-    setTimeout(() => setInjectNote(null), 6000);
+      const { goal: text, files } = pendingSend.request;
+      const note = files?.length ? '\n\n' + t('chat.reference') + ' ' + JSON.stringify(files) : '';
+      const r = await api.injectRunInput(pendingSend.runId, text + note);
+      consumeDraft(pendingSend);
+      if (selection.current.runId === pendingSend.runId) setInjectNote(t('chat.injectDone', { n: r.queued }));
+    } catch (err: any) {
+      if (selection.current.runId === pendingSend.runId) setInjectNote(t('chat.injectFailed', { message: err.message }));
+    } finally { setSubmitting(false); }
   };
 
   const chooseQueue = () => {
     if (!pendingSend || queuedFollowUp) return;
     setQueue(prev => [...prev, pendingSend]);
-    setUploadedFiles(prev => prev.filter(f => !pendingSend.attachments.includes(f)));
+    consumeDraft(pendingSend);
     setPending(null);
-    setInjectNote(t('chat.queuedDone'));
-    setTimeout(() => setInjectNote(null), 6000);
   };
 
   const cancelPendingSend = () => {
-    if (!pendingSend) return;
-    setGoal(pendingSend.text);
     setPending(null);
+    focusComposer();
   };
 
   // 拒绝时可以留一句说明：模型据此改做法，而不是硬失败或放弃
@@ -651,85 +755,98 @@ export default function ChatPage() {
     } catch (err: any) { alert(t('chat.deleteFailed', { message: err.message })); }
   };
 
-  // 预算超限后续接：同会话新 run，checkpoint 续接上一轮进度，预算按 run 重置。
-  // 不注入 uploadNote — 续接围绕上一轮任务，附件若需要会由用户随下一条消息再发。
-  const continueRun = async () => {
+  const followUp = async (runId: string, action: 'continue' | 'revise', text: string) => {
     if (!currentSessionId || submitting) return;
     setSubmitting(true);
     try {
-      const res = await api.createRun({
-        // 终审 P2：续接 goal 聚焦"完成剩余项"（配合 checkpoint 续接，模型直接从断点继续）。
-        // 不写中断原因：预算耗尽 / 原地打转被终止 / 网络不可用都会走到这里
-        goal: '继续：上一轮中途中断了，请直接从上次进度继续（已完成的部分不要重做），完成剩余步骤并产出最终成果。若中途需要长篇输出，请分步写盘再合并，避免单次超长。',
-        sessionId: currentSessionId,
-        workspaceId: workspaceId || undefined,
-        continueSession: true,
-      });
-      setActiveRunId(res.runId);
-      loadSessions();
-    } catch (err: any) {
-      alert(t('chat.continueFailed', { message: err.message }));
-    } finally {
-      setSubmitting(false);
-    }
+      const result = await api.createRun(supportsFollowUp
+        ? { sessionId: currentSessionId, goal: text, followUp: { runId, action } }
+        : { sessionId: currentSessionId, goal: t('chat.resumeLegacy'), continueSession: true, workspaceId: workspaceId || undefined });
+      const sid = result.sessionId ?? currentSessionId;
+      setQueue(prev => prev.map(m => m.runId === runId
+        ? { ...m, runId: result.runId, request: { ...m.request, sessionId: sid } } : m));
+      if (selection.current.sessionId === currentSessionId && selection.current.runId === activeRunId) {
+        openThread(sid, result.runId);
+        if (sid === currentSessionId) void loadSessionThread(sid);
+      }
+      void loadSessions();
+    } finally { setSubmitting(false); }
   };
 
-  // 先汇报：长任务跑到一半，用户想立刻看到目前的结论 — 走"运行中补充"的同一条通道，
-  // 在下一个步边界送达模型（不是打断：正在执行的工具照常跑完）。8 秒内只发一次，防连点刷屏
-  const reportSentAt = useRef(0);
-  const reportNow = async () => {
-    if (!activeRunId || Date.now() - reportSentAt.current < 8000) return;
-    reportSentAt.current = Date.now();
+  const continueRun = async (typed = false) => {
+    if (!activeRunId) return;
     try {
-      await api.injectRunInput(activeRunId, t('chat.reportNowMessage'));
+      await followUp(activeRunId, 'continue', t('chat.continueRun'));
+      if (typed) updateDraft(d => d.text === goal ? { ...d, text: '' } : d);
+    } catch (err: any) { alert(t('chat.continueFailed', { message: err.message })); }
+  };
+
+  const reportNow = async () => {
+    if (!activeRunId) return;
+    try {
+      await api.injectRunInput(activeRunId, supportsFollowUp ? '' : t('chat.reportLegacy'), supportsFollowUp);
+      if (selection.current.runId !== activeRunId) return;
       setInjectNote(t('chat.reportNowSent'));
-      setTimeout(() => setInjectNote(null), 4000);
-    } catch { /* 点下去的瞬间任务刚好结束：什么都不用做 */ }
+    } catch { alert(t('chat.reportFailed')); }
   };
 
   const cancel = async () => {
     if (!activeRunId) return;
-    try {
-      await api.cancelRun(activeRunId);
-    } catch { /* ignore */ }
+    try { await api.cancelRun(activeRunId); }
+    catch { alert(t('chat.pauseFailed')); }
   };
+
+  const checking = view.pendingApprovals.length > 0 || Boolean(activeQ);
+  const pendingReport = events.slice().reverse().find(e => e.type === 'loop.progress_report' || e.type === 'run.report_requested')?.type === 'run.report_requested';
+  const query = search.trim().toLowerCase();
+  const visibleCollections = useMemo(() => !query ? collections : collections.map(c => ({
+    ...c, sessions: c.sessions.filter(s => s.runs.some(r => r.goal.toLowerCase().includes(query))),
+  })).filter(c => c.sessions.length), [collections, query]);
+  const newDrafts = unsent.filter(([id, d]) => !sessions.some(s => s.sessionId === id)
+    && (!query || d.text.toLowerCase().includes(query)));
+  const workspaceLocked = uploading || uploadedFiles.length > 0 || Boolean(queuedFollowUp);
+  const activeGoal = activeRun?.goal ?? activeSummary?.goal ?? '';
+  const heading = session?.runs.at(-1)?.goal ?? sessionRuns[0]?.goal ?? activeGoal;
+  const selectedRun = params.get('run');
+
+  useEffect(() => {
+    if (!visible || !preview) return;
+    const esc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setPreview(null);
+    };
+    window.addEventListener('keydown', esc);
+    return () => window.removeEventListener('keydown', esc);
+  }, [visible, preview]);
 
   /** 侧栏单条会话条目（集合内嵌入时缩进） */
   const renderSessionItem = (s: SessionItem, nested = false) => {
     const isSession = Boolean(s.sessionId);
     const active = isSession ? currentSessionId === s.sessionId : activeRunId === s.runs[0]?.id;
-    const title = s.runs[0]?.goal?.slice(0, 24) || t('chat.conversation');
+    const status = (s.runs[0]?.id === activeRunId && view.runStatus) || s.runs[0]?.status || '';
+    const title = (query && s.runs.find(r => r.goal.toLowerCase().includes(query))?.goal) || s.runs.at(-1)?.goal || t('chat.conversation');
     return (
       <div
         key={s.sessionId ?? `ungrouped-${s.runs[0]?.id}`}
-        className={`group flex items-center gap-2 w-full text-left p-2.5 text-xs transition-colors cursor-pointer ${nested ? 'pl-4' : ''} ${
-          active ? 'bg-brand-soft text-brand border border-brand/20' : 'text-fg-secondary hover:bg-bg-elev/40 border border-transparent'
-        }`}
-        onClick={() => {
-          if (isSession) {
-            setCurrentSessionId(s.sessionId);
-            setActiveRunId(s.runs[0]?.id ?? null);
-          } else {
-            setActiveRunId(s.runs[0]?.id ?? null);
-            setCurrentSessionId(null);
-          }
-        }}
+        className={`group flex items-center w-full rounded-xl pr-1 ${nested ? 'pl-2' : ''} ${active ? 'bg-bg-elev' : 'hover:bg-bg-raise'}`}
       >
-        <MessageSquare className="w-3.5 h-3.5 shrink-0" />
-        <div className="flex-1 min-w-0">
-          <p className="truncate">{title}</p>
-          <p className="text-[10px] text-fg-muted mt-0.5">
-            {s.runs.length > 1 ? `${t('chat.turns', { count: s.runs.length })} · ` : ''}{t(statusLabel(s.runs[0]?.status ?? ''))} · {new Date(s.runs[0]?.createdAt ?? 0).toLocaleDateString('zh-CN')}
+        <button className="flex-1 min-w-0 text-left py-2.5 pl-3 cursor-pointer rounded-xl" title={title}
+          aria-current={active ? 'true' : undefined} onClick={() => openThread(s.sessionId, s.runs[0]?.id ?? null)}>
+          <p className={`truncate text-[13px] ${active ? 'text-fg-primary font-medium' : 'text-fg-secondary'}`}>{title}</p>
+          <p className="flex items-center gap-1.5 mt-1 text-[11px] text-fg-muted">
+            <span className={`status-dot ${status}`} />
+            {unsent.some(([id]) => id === s.sessionId) && <span className="text-brand">{t('chat.draft')}</span>}
+            {t(statusLabel(status))}
+            {s.runs.length > 1 && <span>· {t('chat.turns', { count: s.runs.length })}</span>}
+            <span className="ml-auto">{new Date(s.runs[0]?.createdAt ?? 0).toLocaleDateString(undefined, { month: 'numeric', day: 'numeric' })}</span>
           </p>
-        </div>
+        </button>
         <button
-          onClick={e => {
-            e.stopPropagation();
+          onClick={() => {
             if (isSession) handleDeleteSession(s.sessionId);
             else handleDeleteRun(s.runs[0]?.id ?? '');
           }}
           title={isSession ? t('chat.deleteThread') : t('chat.deleteConversation')}
-          className="opacity-0 group-hover:opacity-100 text-fg-disabled hover:text-status-danger cursor-pointer shrink-0 transition-opacity"
+          className="chat-icon opacity-0 group-hover:opacity-100 focus-visible:opacity-100 hover:text-status-danger transition-opacity"
         >
           <Trash2 className="w-3.5 h-3.5" />
         </button>
@@ -738,7 +855,7 @@ export default function ChatPage() {
   };
 
   return (
-    <div className="flex h-screen">
+    <div className="chat-shell flex h-dvh">
       {queue.map(message => (
         <WaitForRun key={message.runId} runId={message.runId!} visibleEvents={message.runId === activeRunId ? events : undefined} onFinish={() => {
           setQueue(prev => prev.filter(item => item !== message));
@@ -746,30 +863,43 @@ export default function ChatPage() {
         }} />
       ))}
       {/* 左侧：历史会话 */}
-      <aside className="w-64 shrink-0 border-r border-glass-border glass rounded-none flex flex-col">
-        <div className="p-3 border-b border-glass-border flex items-center justify-between">
-          <span className="text-xs text-fg-muted flex items-center gap-1"><History className="w-3.5 h-3.5" /> {t('chat.history')}</span>
-          <button
-            onClick={() => { setActiveRunId(null); setCurrentSessionId(`sess_${Date.now().toString(36)}`); setUploadedFiles([]); }}
-            className="text-xs text-brand hover:text-brand-hover flex items-center gap-1 cursor-pointer"
-            title={t('chat.startNewSession')}
-          >
-            <Plus className="w-3.5 h-3.5" /> {t('chat.new')}
-          </button>
+      <aside aria-label={t('chat.history')} className={`history-pane shrink-0 bg-bg-panel flex-col relative ${collapsed ? 'hidden' : 'flex'}`}>
+        <PaneHandle />
+        <div className="px-4 h-16 flex items-center justify-between shrink-0">
+          <span className="text-sm font-semibold">{t('chat.history')}</span>
+          <button className="chat-icon" title={t('chat.hideHistory')} aria-label={t('chat.hideHistory')} onClick={() => setCollapsed(true)}><PanelLeft className="w-4 h-4" /></button>
         </div>
-        <div className="flex-1 overflow-y-auto p-2 space-y-1">
-          {sessions.length === 0 && <p className="text-xs text-fg-muted p-2">{t('chat.noHistory')}</p>}
-          {collections.map(col => {
+        <div className="px-3 space-y-2 pb-3">
+          <button onClick={newThread} className="w-full flex items-center gap-2 py-2.5 px-3 rounded-xl bg-brand-soft text-brand hover:bg-brand/15 text-sm font-medium" title={t('chat.startNewSession')}>
+            <SquarePen className="w-4 h-4" />{t('chat.new')}
+          </button>
+          <label className="relative flex items-center">
+            <Search className="pointer-events-none absolute left-3 w-3.5 h-3.5 text-fg-muted" />
+            <input type="search" placeholder={t('chat.searchHistory')} aria-label={t('chat.searchHistory')} className="min-w-0 w-full text-xs py-2.5 pl-9 pr-3 rounded-xl" value={search} onChange={e => setSearch(e.target.value)} />
+          </label>
+        </div>
+        <div className="flex-1 overflow-y-auto px-2 pb-3 space-y-1">
+          {newDrafts.map(([id, d]) => (
+            <button key={id} className="w-full text-left py-2.5 px-3 rounded-xl hover:bg-bg-raise aria-[current=true]:bg-bg-elev"
+              aria-current={currentSessionId === id ? 'true' : undefined}
+              onClick={() => { openThread(id, null); focusComposer(); }}>
+              <p className="text-[13px] truncate">{d.text.trim() || d.files[0]}</p>
+              <span className="text-brand text-[11px]">{t('chat.draft')}</span>
+            </button>
+          ))}
+          {!newDrafts.length && visibleCollections.length === 0 && <p className="text-xs text-fg-muted p-2">{t(query ? 'chat.noMatch' : 'chat.noHistory')}</p>}
+          {visibleCollections.map(col => {
             // 单会话 = 单条目；多会话 = 可折叠对话集（点开看全部对话线：原对话 + 分支）
             if (col.sessions.length <= 1) {
               const s = col.sessions[0];
               return renderSessionItem(s);
             }
-            const expanded = expandedSets.has(col.root);
+            const expanded = Boolean(query) || expandedSets.has(col.root);
             const totalRuns = col.sessions.reduce((n, s) => n + s.runs.length, 0);
             return (
               <div key={col.root} className="rounded-lg border border-glass-border/60 overflow-hidden">
                 <button
+                  aria-expanded={expanded}
                   onClick={() => setExpandedSets(prev => {
                     const next = new Set(prev);
                     next.has(col.root) ? next.delete(col.root) : next.add(col.root);
@@ -781,12 +911,12 @@ export default function ChatPage() {
                   <span className="truncate flex-1 font-medium">{col.topic.slice(0, 22)}…</span>
                   <span className="text-fg-muted shrink-0">{t('chat.threadsRuns', { threads: col.sessions.length, runs: totalRuns })}</span>
                 </button>
-                {expanded && (
+                <Fold open={expanded}>
                   <div className="pb-1">
                     <p className="px-3 pt-1 text-[10px] text-fg-muted">{t('chat.threadListHint')}</p>
                     {col.sessions.map(s => renderSessionItem(s, true))}
                   </div>
-                )}
+                </Fold>
               </div>
             );
           })}
@@ -795,18 +925,20 @@ export default function ChatPage() {
       </aside>
 
       {/* 主区 */}
-      <div className="flex-1 flex flex-col min-w-0">
-        <div className="p-5 border-b border-glass-border glass rounded-none flex items-center gap-3">
-          <Bot className="w-6 h-6 text-brand" />
-          <div className="flex-1">
-            <h1 className="text-lg font-heading font-bold text-fg-primary">{t('chat.title')}</h1>
-            <p className="text-xs text-fg-muted">
-              {t('chat.subtitle')} {connected ? t('chat.liveConnected') : ''}
-              {ctxUsage && ctxUsage.contextMax > 0 && (() => {
+      <div className="chat-main flex-1 flex flex-col min-w-0" data-empty={!activeRunId}>
+        <div className="chat-heading">
+          {collapsed && <button className="chat-icon" title={t('chat.showHistory')} aria-label={t('chat.showHistory')} onClick={() => setCollapsed(false)}>
+            <PanelLeft className="w-4 h-4" />
+          </button>}
+          <div className="min-w-0 flex-1">
+            <h1 className="text-sm font-semibold text-fg-primary truncate" title={heading}>{heading || t('chat.title')}</h1>
+            <div className="flex items-center gap-2 text-[11px] text-fg-muted truncate">
+              {activeRunId && <span className="shrink-0" title={connected ? t('chat.liveConnected') : undefined}>{t(statusLabel(view.runStatus || (checking ? 'waiting_human' : activeSummary?.status || 'running')))}</span>}
+              {activeRunId && ctxUsage && ctxUsage.contextMax > 0 && ctxUsage.contextChars > 0 && (() => {
                 const pct = Math.min(100, Math.round((ctxUsage.contextChars / ctxUsage.contextMax) * 100));
                 const kb = Math.round(ctxUsage.contextChars / 1024);
                 const maxKb = Math.round(ctxUsage.contextMax / 1024);
-                const color = pct > 85 ? 'text-status-danger' : pct > 60 ? 'text-status-warning' : 'text-fg-muted';
+                const color = pct > 85 ? 'text-status-danger' : pct > 60 ? 'text-status-warn' : 'text-fg-muted';
                 return (
                   <span className={`ml-2 inline-flex items-center gap-1 ${color}`} title={t('chat.contextUsageTooltip', { messages: ctxUsage.messageCount, files: ctxUsage.sessionContext?.fileCount ?? 0 })}>
                     <Database className="w-3 h-3" />
@@ -817,7 +949,7 @@ export default function ChatPage() {
               {tokenUsage && (() => {
                 const pct = Math.min(100, Math.round((tokenUsage.used / tokenUsage.budget) * 100));
                 const wan = (n: number) => (n >= 10000 ? `${(n / 10000).toFixed(1)}${t('chat.wanUnit')}` : String(n));
-                const color = pct > 85 ? 'text-status-danger' : pct > 60 ? 'text-status-warning' : 'text-fg-muted';
+                const color = pct > 85 ? 'text-status-danger' : pct > 60 ? 'text-status-warn' : 'text-fg-muted';
                 return (
                   <span className={`ml-2 inline-flex items-center gap-1 ${color}`} title={t('chat.tokenUsageTooltip')}>
                     <Coins className="w-3 h-3" />
@@ -825,18 +957,21 @@ export default function ChatPage() {
                   </span>
                 );
               })()}
-            </p>
+            </div>
           </div>
           {/* 工作区选择器 + 快捷新建 + 权限快改 */}
-          <div className="flex items-center gap-2 text-xs">
+          <div className="workspace-controls" title={workspaceLocked ? t('chat.workspaceLock') : t('chat.workspace')}>
             <FolderOpen className="w-4 h-4 text-fg-muted" />
             <Select
               value={workspaceId}
+              aria-label={t('chat.workspace')}
+              disabled={workspaceLocked}
               onChange={e => {
                 if (e.target.value === '__new__') { setWsModal({ open: true, name: '', dir: '', permission: 'ask', error: '' }); return; }
+                setPending(null);
                 setWorkspaceId(e.target.value);
               }}
-              className="!w-52 text-xs"
+              className="workspace-choice min-w-0 !text-xs"
             >
               <option value="">{workspaces.length === 0 ? t('chat.workspaceUnbound') : t('chat.workspaceDontBind')}</option>
               {workspaces.map(w => (
@@ -848,37 +983,40 @@ export default function ChatPage() {
               <Select
                 value={workspaces.find(w => w.id === workspaceId)?.permission ?? 'ask'}
                 onChange={e => changePermission(e.target.value)}
-                className="!w-24 text-xs"
-              title={t('chat.permissionTitle')}
-            >
-              <option value="readonly">{t('chat.permReadonly')}</option>
-              <option value="ask">{t('chat.permAsk')}</option>
-              <option value="auto">{t('chat.permAuto')}</option>
+                className="workspace-permission !text-xs"
+                aria-label={t('chat.permissionTitle')}
+                title={t('chat.permissionTitle')}
+              >
+                <option value="readonly">{t('chat.permReadonly')}</option>
+                <option value="ask">{t('chat.permAsk')}</option>
+                <option value="auto">{t('chat.permAuto')}</option>
               </Select>
             )}
             <button
+              disabled={workspaceLocked}
               onClick={() => setWsModal({ open: true, name: '', dir: '', permission: 'ask', error: '' })}
-              className="p-1 rounded-md text-fg-muted hover:text-brand hover:bg-bg-elev/40 cursor-pointer"
+              className="chat-icon"
               title={t('chat.newWorkspaceTitle')}
             >
               <FolderPlus className="w-4 h-4" />
             </button>
           </div>
+          {collapsed && <button className="chat-icon" onClick={newThread} title={t('chat.new')} aria-label={t('chat.new')}><SquarePen className="w-4 h-4" /></button>}
         </div>
 
         {/* 运行视图 */}
-        <div className="flex-1 overflow-y-auto px-4 md:px-12 py-6 space-y-4 w-full">
-          {!activeRunId && (
-            <div className="text-center py-16">
+        <ConversationScroll runId={activeRunId} targetRunId={selectedRun}>
+          {!activeRunId && !threadFailed && (
+            <div className="text-center py-2">
               <div className="w-14 h-14 bg-brand-soft rounded-2xl flex items-center justify-center mx-auto mb-3 border border-brand/30">
                 <Bot className="w-7 h-7 text-brand" />
               </div>
-              <h2 className="text-base font-heading font-medium text-fg-primary mb-1">{t('chat.emptyGoalTitle')}</h2>
+              <h2 className="text-2xl font-heading font-semibold text-fg-primary mb-2">{t('chat.emptyGoalTitle')}</h2>
               <p className="text-fg-muted text-sm mb-5">{t('chat.emptyGoalDesc')}</p>
               <div className="flex flex-wrap justify-center gap-2 max-w-xl mx-auto">
                 {[t('chat.exampleSummarize'), t('chat.exampleWorkspaceFiles'), t('chat.exampleNotesToTable')].map(ex => (
-                  <button key={ex} onClick={() => setGoal(ex)}
-                    className="px-3 py-1.5 glass border border-glass-border rounded-full text-xs text-fg-secondary hover:border-brand/40 hover:text-brand cursor-pointer">
+                  <button key={ex} onClick={() => { setGoal(ex); focusComposer(); }}
+                    className="px-4 py-2 bg-bg-panel rounded-full text-sm text-fg-secondary hover:bg-bg-raise hover:text-brand cursor-pointer">
                     {ex}
                   </button>
                 ))}
@@ -890,8 +1028,9 @@ export default function ChatPage() {
           {sessionRuns
             .filter(r => r.id !== activeRunId)
             .map(r => (
-              <div key={r.id} className={`space-y-3 msg-enter ${r.parent_run_id ? 'ml-8 border-l-2 border-brand/30 pl-3' : ''}`}>
-                {r.parent_run_id && (
+              <div key={r.id} data-turn={r.id} className={`space-y-3 msg-enter ${r.fork_from_seq != null ? 'ml-8 border-l-2 border-brand/30 pl-3' : ''}`}>
+                {r.id === selectedRun && <p className="text-xs text-brand font-medium">{t('chat.taskTarget')}</p>}
+                {r.parent_run_id && r.fork_from_seq != null && (
                   <div className="text-[11px] text-brand/80 flex items-center gap-1">
                     <GitBranch className="w-3 h-3" /> {t('chat.branchLine', { seq: r.fork_from_seq ?? '?' })}
                     {r.inherited && r.inherited.length > 0 && <span className="text-fg-muted">{t('chat.inheritedReadonly')}</span>}
@@ -902,15 +1041,17 @@ export default function ChatPage() {
                     <div className="max-w-[80%] bg-bg-raise text-fg-secondary rounded-3xl px-4 py-2 text-xs whitespace-pre-wrap break-words border border-glass-border/40 opacity-70">{b.goal}</div>
                   </div>
                 ))}
-                <div className="flex justify-end">
-                  <div className="max-w-[80%] bg-bg-raise text-fg-primary rounded-3xl px-5 py-3 text-sm whitespace-pre-wrap break-words border border-glass-border/50">{(() => { const g = String(r.goal); const cut = g.indexOf('\n\n（本对话继承自'); return cut >= 0 ? g.slice(0, cut) : g; })()}</div>
-                </div>
-                <SentAttachments names={runAttachments[r.id]} />
+                <PromptBubble goal={r.goal.split('\n\n（本对话继承自')[0]}
+                  save={!supportsFollowUp || automation ? undefined : value => followUp(r.id, 'revise', value)} />
+                <SentAttachments names={runAttachments[r.id]} preview={name => openPreview(name, r.workspace_id)} />
                 <ProcessSection runId={r.id} defaultOpen={false} />
-                {(r.final_content || '').trim() && (
+                {r.status === 'cancelled' && r.final_content
+                  ? <ProgressNote text={r.final_content} label={t('chat.earlierDraft')} />
+                  : r.final_content?.trim() && (
                   <div className="flex justify-start">
-                    <div className="max-w-[85%] chat-bubble-ai text-sm leading-relaxed">
-                      <p className="text-sm text-fg-primary whitespace-pre-wrap break-words">{r.final_content}</p>
+                    <div className="min-w-0 w-full chat-bubble-ai">
+                      <Markdown text={r.final_content} />
+                      <ReplyActions runId={r.id} text={r.final_content} />
                     </div>
                   </div>
                 )}
@@ -924,7 +1065,7 @@ export default function ChatPage() {
                         {arts.map(a => (
                           <button
                             key={a.rel}
-                            onClick={() => openPreview(a.rel)}
+                            onClick={() => openPreview(a.rel, r.workspace_id)}
                             title={t('chat.clickToPreview', { file: a.rel })}
                             className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs bg-brand-soft/50 text-brand border border-brand/25 hover:bg-brand-soft cursor-pointer"
                           >
@@ -939,7 +1080,13 @@ export default function ChatPage() {
                 })()}
               </div>
             ))}
-          {activeRunId && <RunLiveView goal={(() => { const g = sessions.flatMap(s => s.runs).find(r => r.id === activeRunId)?.goal ?? sessionRuns.find(r => r.id === activeRunId)?.goal ?? ''; const cut = g.indexOf('\n\n（本对话继承从'); return cut >= 0 ? g.slice(0, cut) : g; })()} attachments={runAttachments[activeRunId]} inherited={sessionRuns.find(r => r.id === activeRunId)?.inherited} view={view} events={events} streamingText={streamingText} fullFinal={fullFinal} thinking={thinking} reasoning={thinking && reasoning && reasoning.step === thinking.step ? reasoning : null} onReportNow={runExecuting ? reportNow : undefined} onDecide={decide} onContinue={continueRun} />}
+          {activeRunId && <RunLiveView key={activeRunId} runId={activeRunId}
+            onEdit={!supportsFollowUp || automation ? undefined : value => followUp(activeRunId, 'revise', value)}
+            goal={activeGoal.split('\n\n（本对话继承从')[0]} attachments={runAttachments[activeRunId]} inherited={activeRun?.inherited}
+            preview={name => openPreview(name, sourceWorkspace)}
+            view={view} events={events} streamingText={streamingText} replay={!deltas.at(-1)?.receivedAt} fullFinal={fullFinal} thinking={thinking}
+            reasoning={thinking && reasoning && reasoning.step === thinking.step ? reasoning : null}
+            onDecide={decide} onContinue={automation ? undefined : () => continueRun()} />}
           {/* 活跃 run 的产物 chips（实时 — 事件流派生，不等终态刷新） */}
           {(() => {
             const arts = activeRunId ? allArtifacts[activeRunId] : null;
@@ -947,9 +1094,9 @@ export default function ChatPage() {
             return (
               <div className="flex justify-start">
                 <div className="flex flex-wrap gap-1.5 items-center">
-                  <span className="text-[10px] text-fg-muted">{t('chat.artifactsInProgress')}</span>
+                  <span className="text-[10px] text-fg-muted">{t(view.runStatus ? 'chat.artifactsProduced' : 'chat.artifactsInProgress')}</span>
                   {arts.map(a => (
-                    <button key={a.rel} onClick={() => openPreview(a.rel)} title={t('chat.clickToPreview', { file: a.rel })} className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs bg-brand-soft/50 text-brand border border-brand/25 hover:bg-brand-soft cursor-pointer">
+                    <button key={a.rel} onClick={() => openPreview(a.rel, sourceWorkspace)} title={t('chat.clickToPreview', { file: a.rel })} className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs bg-brand-soft/50 text-brand border border-brand/25 hover:bg-brand-soft cursor-pointer">
                       <FileText className="w-3 h-3 shrink-0" /><span className="truncate max-w-40">{a.name}</span>
                     </button>
                   ))}
@@ -957,12 +1104,47 @@ export default function ChatPage() {
               </div>
             );
           })()}
-          <div ref={bottomRef} />
-        </div>
+          {/* 验证判决卡：级别徽章 + 逐行结果；失败行一键采纳为永久检查（一错一规） */}
+          {verifyVerdict && verifyVerdict.totalCount > 0 && (
+            <div className={`p-2.5 rounded-xl [overflow-wrap:anywhere] ${verifyVerdict.passed ? 'border-emerald-400/40 bg-emerald-400/5' : 'border-orange-400/40 bg-orange-400/5'}`}>
+              <button className="flex w-full items-center gap-2 text-left" aria-expanded={checksOpen} onClick={() => setShowChecks(!checksOpen)}>
+                {verifyVerdict.passed
+                  ? <ShieldCheck className="w-4 h-4 text-status-success shrink-0" />
+                  : <ShieldAlert className="w-4 h-4 text-status-warn shrink-0" />}
+                <span className="text-xs font-medium text-fg-primary">
+                  {t('chat.verifyTitle', { p: verifyVerdict.passedCount, n: verifyVerdict.totalCount })}
+                </span>
+                <span className={`text-[10px] px-1.5 py-px rounded ${verifyVerdict.level >= 4 ? 'bg-emerald-400/15 text-status-success' : 'bg-orange-400/15 text-status-warn'}`}>
+                  {t('chat.verifyLevel', { l: verifyVerdict.level })}
+                </span>
+                {verifyVerdict.rounds > 1 && <span className="text-[10px] text-fg-muted">{t('chat.verifyRounds', { r: verifyVerdict.rounds })}</span>}
+                <ChevronDown className={`ml-auto w-4 h-4 text-fg-muted transition-transform ${checksOpen ? 'rotate-180' : ''}`} />
+              </button>
+              <Fold open={checksOpen}><div className="space-y-1 pt-2">
+                {(verifyVerdict.results ?? []).map((r: any, i: number) => (
+                  <div key={i} className={`flex items-start gap-1.5 text-[11px] ${r.pass ? 'text-fg-muted' : 'text-fg-secondary'}`}>
+                    <span className="shrink-0">{r.pass ? '✓' : r.unverifiable ? '？' : '✗'}</span>
+                    <span className="flex-1">{r.line}{!r.pass && r.evidence ? <span className="text-fg-muted"> — {r.evidence}</span> : null}</span>
+                    {!r.pass && (
+                      <button
+                        onClick={() => promoteLine(r.line)}
+                        disabled={promotedLines.has(r.line)}
+                        className="shrink-0 text-[10px] px-1.5 py-px rounded bg-bg-elev/60 text-fg-muted hover:text-brand cursor-pointer disabled:opacity-50"
+                      >
+                        {promotedLines.has(r.line) ? t('chat.verifyPromoted') : t('chat.verifyPromote')}
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div></Fold>
+            </div>
+          )}
+        </ConversationScroll>
 
         {/* 右侧产物预览抽屉（md/txt/json/csv 直读；docx 提取全文；pdf/图片浏览器原生渲染） */}
         {preview?.open && (
-          <div className="fixed inset-y-0 right-0 w-[460px] max-w-[94vw] bg-bg-panel border-l border-glass-border shadow-2xl z-40 flex flex-col">
+          <div className="preview-pane fixed inset-y-0 right-0 max-w-[94vw] bg-bg-panel shadow-2xl z-40 flex flex-col">
+            <PaneHandle preview />
             <div className="flex items-center gap-2 px-4 py-3 border-b border-glass-border shrink-0">
               <FileText className="w-4 h-4 text-brand shrink-0" />
               <span className="text-sm font-medium text-fg-primary truncate flex-1" title={preview.name}>{preview.name}</span>
@@ -983,7 +1165,9 @@ export default function ChatPage() {
               )}
               {preview.error && <p className="p-4 text-xs text-status-danger">{preview.error}</p>}
               {!preview.loading && !preview.error && preview.kind === 'text' && (
-                <pre className="p-4 text-xs font-mono text-fg-secondary whitespace-pre-wrap break-words leading-5">{preview.content}</pre>
+                /\.(md|markdown)$/i.test(preview.name ?? '')
+                  ? <div className="p-4"><Markdown text={preview.content ?? ''} /></div>
+                  : <pre className="p-4 text-xs font-mono text-fg-secondary whitespace-pre-wrap break-words leading-5">{preview.content}</pre>
               )}
               {!preview.loading && !preview.error && preview.kind === 'pdf' && preview.rawUrl && (
                 <iframe src={preview.rawUrl} title={t('chat.pdfPreview')} className="w-full h-full border-0" />
@@ -1002,22 +1186,37 @@ export default function ChatPage() {
         )}
 
         {/* 输入区 */}
-        <div className="p-4 bg-bg-panel border-t border-glass-border input-glow">
+        <div className="composer-area">
+          {threadFailed && <div className="chat-column mb-2 flex items-center gap-3 text-sm text-status-warn" role="alert">
+            {t('chat.threadFailed')}
+            <button className="underline" onClick={() => loadSessionThread(currentSessionId)}>{t('tasks.retry')}</button>
+          </div>}
+          {runExecuting && (
+            <div className="chat-column run-controls">
+              <span role="status" className="flex items-center gap-2 min-w-0">
+                <span className={`status-dot ${checking ? 'waiting_human' : 'running'}`} />
+                <span className="truncate">{t(checking ? 'chat.needsInput' : 'chat.inProgress')}</span>
+              </span>
+              {!checking && <button onClick={reportNow} disabled={pendingReport} className="shrink-0 rounded-lg px-2 py-1.5 hover:bg-bg-raise">
+                {t(pendingReport ? 'chat.interimPending' : 'chat.reportNow')}
+              </button>}
+            </div>
+          )}
           {uploadedFiles.length > 0 && (
-            <div className="max-w-4xl mx-auto mb-2 flex flex-wrap gap-1.5 items-center">
+            <div className="chat-column max-h-[12dvh] overflow-y-auto mb-2 flex flex-wrap gap-1.5 items-center">
               {uploadedFiles.map(name => (
                 <span key={name} className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs bg-status-success/10 text-status-success border border-status-success/30">
                   <Type className="w-3 h-3" /> {name}
-                  <button className="text-status-success/60 hover:text-status-danger cursor-pointer" title={t('chat.removeFromList')} onClick={() => setUploadedFiles(prev => prev.filter(f => f !== name))}>×</button>
+                  <button className="text-status-success/60 hover:text-status-danger cursor-pointer" title={t('chat.removeFromList')} onClick={() => updateDraft(d => ({ ...d, files: d.files.filter(f => f !== name) }))}>×</button>
                 </span>
               ))}
               <span className="text-[11px] text-fg-muted ml-1">{t('chat.attachmentStagingHint')}</span>
             </div>
           )}
-          <div className="max-w-4xl mx-auto flex gap-3 items-end relative">
+          <div className="chat-column relative">
             {/* 斜杠命令弹窗（输入 "/" 触发；实时过滤 + 键盘选择） */}
             {slashOpen && (
-              <div className="absolute bottom-full left-0 right-24 mb-2 bg-bg-panel border border-glass-border rounded-xl shadow-xl overflow-hidden z-20 expand-anim">
+              <div className="absolute bottom-full left-0 right-0 mb-2 bg-bg-panel rounded-xl shadow-xl max-h-[40dvh] overflow-y-auto z-20 expand-anim">
                 <div className="px-3 py-1.5 text-[10px] text-fg-muted border-b border-glass-border/60 bg-bg-elev/40">
                   {t('chat.slashHint')}
                 </div>
@@ -1039,7 +1238,7 @@ export default function ChatPage() {
             )}
             {/* @ 文件引用弹窗（引用工作区文件作为上下文） */}
             {atOpen && (
-              <div className="absolute bottom-full left-0 right-24 mb-2 bg-bg-panel border border-glass-border rounded-xl shadow-xl overflow-hidden z-20 expand-anim">
+              <div className="absolute bottom-full left-0 right-0 mb-2 bg-bg-panel rounded-xl shadow-xl max-h-[40dvh] overflow-y-auto z-20 expand-anim">
                 <div className="px-3 py-1.5 text-[10px] text-fg-muted border-b border-glass-border/60 bg-bg-elev/40">
                   {t('chat.atFileHint')}
                 </div>
@@ -1052,7 +1251,7 @@ export default function ChatPage() {
                   >
                     <FileText className={`w-3.5 h-3.5 shrink-0 ${i === atIndex ? 'text-brand' : 'text-fg-muted'}`} />
                     <span className="font-mono text-xs text-fg-primary truncate">{f.rel}</span>
-                    <span className="ml-auto text-[10px] text-fg-disabled shrink-0">{(f.size / 1024).toFixed(1)}KB</span>
+                    <span className="ml-auto text-[10px] text-fg-muted shrink-0">{(f.size / 1024).toFixed(1)}KB</span>
                   </button>
                 ))}
               </div>
@@ -1084,7 +1283,7 @@ export default function ChatPage() {
                       />
                       <div className="flex gap-2 mt-2 justify-end">
                         <Button variant="ghost" onClick={() => setOptimizer(null)}>{t('chat.discard')}</Button>
-                        <Button onClick={() => { setGoal(optimizer.optimized ?? ''); setOptimizer(null); requestAnimationFrame(() => { const el = document.querySelector('textarea') as HTMLTextAreaElement | null; el?.focus(); }); }}>
+                        <Button onClick={() => { setGoal(optimizer.optimized ?? ''); setOptimizer(null); focusComposer(); }}>
                           {t('chat.applyOptimized')}
                         </Button>
                       </div>
@@ -1093,40 +1292,7 @@ export default function ChatPage() {
                 </div>
               </div>
             )}
-            {/* 验证判决卡：级别徽章 + 逐行结果；失败行一键采纳为永久检查（一错一规） */}
-            {verifyVerdict && verifyVerdict.totalCount > 0 && (
-              <div className={`mb-2 p-3 rounded-lg border ${verifyVerdict.passed ? 'border-emerald-400/40 bg-emerald-400/5' : 'border-orange-400/40 bg-orange-400/5'}`}>
-                <div className="flex items-center gap-2 mb-1.5">
-                  {verifyVerdict.passed
-                    ? <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0" />
-                    : <ShieldAlert className="w-4 h-4 text-orange-400 shrink-0" />}
-                  <span className="text-xs font-medium text-fg-primary">
-                    {t('chat.verifyTitle', { p: verifyVerdict.passedCount, n: verifyVerdict.totalCount })}
-                  </span>
-                  <span className={`text-[10px] px-1.5 py-px rounded ${verifyVerdict.level >= 4 ? 'bg-emerald-400/15 text-emerald-400' : 'bg-orange-400/15 text-orange-400'}`}>
-                    {t('chat.verifyLevel', { l: verifyVerdict.level })}
-                  </span>
-                  {verifyVerdict.rounds > 1 && <span className="text-[10px] text-fg-muted">{t('chat.verifyRounds', { r: verifyVerdict.rounds })}</span>}
-                </div>
-                <div className="space-y-1">
-                  {(verifyVerdict.results ?? []).map((r: any, i: number) => (
-                    <div key={i} className={`flex items-start gap-1.5 text-[11px] ${r.pass ? 'text-fg-muted' : 'text-fg-secondary'}`}>
-                      <span className="shrink-0">{r.pass ? '✓' : r.unverifiable ? '？' : '✗'}</span>
-                      <span className="flex-1">{r.line}{!r.pass && r.evidence ? <span className="text-fg-disabled"> — {r.evidence}</span> : null}</span>
-                      {!r.pass && (
-                        <button
-                          onClick={() => promoteLine(r.line)}
-                          disabled={promotedLines.has(r.line)}
-                          className="shrink-0 text-[10px] px-1.5 py-px rounded bg-bg-elev/60 text-fg-muted hover:text-brand cursor-pointer disabled:opacity-50"
-                        >
-                          {promotedLines.has(r.line) ? t('chat.verifyPromoted') : t('chat.verifyPromote')}
-                        </button>
-                      )}
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
+            <div className="max-h-[32dvh] overflow-y-auto [overflow-wrap:anywhere]">
             {/* 反问问题卡：选择题 + 推荐位 + 自由补充；多问共存可切换。
                 任务已终态就不显示 — 等待中的问题只对"还在跑的任务"有意义
                 （服务重启被中断的任务，事件流里可能留着没有下文的 question.asked） */}
@@ -1212,29 +1378,38 @@ export default function ChatPage() {
                   “{pendingSend.text.length > 80 ? pendingSend.text.slice(0, 80) + '…' : pendingSend.text}”
                 </p>
                 <div className="flex items-center gap-2 flex-wrap">
-                  <Button size="sm" onClick={chooseInject} icon={<Zap className="w-3.5 h-3.5" />}>{t('chat.injectNow')}</Button>
+                  <Button size="sm" disabled={sourceWorkspace !== undefined && (sourceWorkspace ?? '') !== workspaceId} onClick={chooseInject} icon={<Zap className="w-3.5 h-3.5" />}>{t('chat.injectNow')}</Button>
                   <Button size="sm" variant="ghost" disabled={Boolean(queuedFollowUp)} onClick={chooseQueue} icon={<Inbox className="w-3.5 h-3.5" />}>{t('chat.injectQueue')}</Button>
                   <Button size="sm" variant="ghost" onClick={cancelPendingSend}>{t('chat.injectCancel')}</Button>
-                  <span className="ml-auto text-[11px] text-fg-muted">{t('chat.injectHint')}</span>
+                  <span className="ml-auto text-[11px] text-fg-muted">{t(sourceWorkspace !== undefined && (sourceWorkspace ?? '') !== workspaceId ? 'chat.workspaceMismatch' : 'chat.injectHint')}</span>
                 </div>
               </div>
             )}
             {queuedFollowUp && (
-              <p className="mb-1.5 text-[11px] text-fg-muted flex items-center gap-1">
-                <Inbox className="w-3 h-3" /> {t('chat.queuedWaiting')}：“{queuedFollowUp.text.length > 40 ? queuedFollowUp.text.slice(0, 40) + '…' : queuedFollowUp.text}”
-              </p>
+              <div className="mb-2 flex gap-2 items-center text-xs text-fg-secondary">
+                <Inbox className="w-4 h-4 shrink-0" />
+                <span className="flex-1 truncate">{t('chat.queuedWaiting')} · {queuedFollowUp.text}</span>
+                <button className="text-brand p-1" onClick={() => {
+                  setQueue(prev => prev.filter(m => m !== queuedFollowUp));
+                  restoreQueued(queuedFollowUp);
+                  focusComposer();
+                }}>{t('chat.withdraw')}</button>
+              </div>
             )}
-            {injectNote && <p className="mb-1.5 text-[11px] text-status-success">{injectNote}</p>}
-            <Textarea
+            {injectNote && <p role="status" className="mb-2 text-xs text-fg-secondary">{injectNote}</p>}
+            </div>
+            <div className="composer-box">
+            <textarea
+              ref={composer}
+              aria-label={t('chat.compose')}
               value={goal}
               onChange={e => {
                 setGoal(e.target.value);
+                setPending(null);
+                setCommandPicker(false);
+                setOptimizer(null);
                 setSlashDismissed(false);
                 setAtDismissed(false);
-                // 输入框自适应高度（2~12 行）
-                const el = e.target as HTMLTextAreaElement;
-                el.style.height = 'auto';
-                el.style.height = Math.min(el.scrollHeight, 288) + 'px';
               }}
               onKeyDown={e => {
                 // @ 文件引用弹窗（与斜杠弹窗互斥 — 触发条件不同天然互斥）
@@ -1249,35 +1424,39 @@ export default function ChatPage() {
                   if (e.key === 'ArrowDown') { e.preventDefault(); setSlashIndex(i => (i + 1) % slashMatches.length); return; }
                   if (e.key === 'ArrowUp') { e.preventDefault(); setSlashIndex(i => (i - 1 + slashMatches.length) % slashMatches.length); return; }
                   if (e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey)) { e.preventDefault(); pickSlash(slashMatches[slashIndex].name); return; }
-                  if (e.key === 'Escape') { e.preventDefault(); setSlashDismissed(true); return; }
+                  if (e.key === 'Escape') { e.preventDefault(); setCommandPicker(false); setSlashDismissed(true); return; }
                 }
                 if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); submit(); }
               }}
-              placeholder={t(isAutomationSession(currentSessionId, sessions) ? 'chat.goalPlaceholderAutomation' : 'chat.goalPlaceholder')}
+              placeholder={t(automation ? 'chat.goalPlaceholderAutomation' : 'chat.goalPlaceholder')}
               rows={2}
-              className="flex-1 resize-none"
+              className="chat-input w-full resize-none"
             />
-            <label
-              className="cursor-pointer p-2 rounded-lg hover:bg-bg-elev/40 text-fg-muted hover:text-brand"
-              title={workspaceId ? t('chat.uploadToWorkspace') : t('chat.uploadNeedWorkspaceFirst')}
-              onClick={e => { if (!workspaceId) { e.preventDefault(); alert(t('chat.uploadNeedWorkspaceAlert')); } }}
-            >
-              <Upload className="w-4 h-4" />
-              <input type="file" className="hidden" onChange={e => { const f = e.target.files?.[0]; if (f) handleUpload(f); e.target.value = ''; }} />
-            </label>
-            <button
-              onClick={runOptimize}
-              disabled={submitting}
-              className="p-2 rounded-lg hover:bg-bg-elev/40 text-fg-muted hover:text-brand cursor-pointer disabled:opacity-50"
-              title={t('chat.optimizeButtonTitle')}
-            >
-              {optimizer?.loading ? <Loader2 className="w-4 h-4 animate-spin text-brand" /> : <Wand2 className="w-4 h-4" />}
-            </button>
-            {activeRunId && !view.runStatus ? (
-              <button onClick={cancel} className="w-9 h-9 rounded-full bg-status-danger text-white flex items-center justify-center cursor-pointer hover:opacity-80 btn-press shrink-0"><Square className="w-3.5 h-3.5" /></button>
-            ) : (
-              <button onClick={submit} disabled={submitting} className="w-9 h-9 rounded-full bg-brand text-white flex items-center justify-center cursor-pointer hover:bg-brand-hover disabled:opacity-50 btn-press shrink-0"><Send className="w-4 h-4" /></button>
-            )}
+            <div className="composer-tools">
+              <input ref={filePicker} type="file" hidden onChange={e => { const f = e.target.files?.[0]; if (f) void handleUpload(f); e.target.value = ''; }} />
+              <button className="chat-icon" disabled={uploading} onClick={chooseFile} aria-label={t('chat.file')}
+                title={t(uploading ? 'chat.uploading' : workspaceId ? 'chat.uploadToWorkspace' : 'chat.uploadNeedWorkspaceFirst')}>
+                {uploading ? <Loader2 className="w-[18px] h-[18px] animate-spin" /> : <Paperclip className="w-[18px] h-[18px]" />}
+              </button>
+              {slashCommands.length > 0 && <button className="chat-icon" title={t('chat.commands')} aria-label={t('chat.commands')} aria-expanded={slashOpen} onClick={() => {
+                setCommandPicker(!slashOpen); setSlashDismissed(slashOpen); setAtDismissed(true); setOptimizer(null); focusComposer();
+              }}><Slash className="w-4 h-4" /></button>}
+              {workspaceId && wsFiles.length > 0 && <button className="chat-icon" title={t('chat.reference')} aria-label={t('chat.reference')} onClick={() => {
+                setGoal(goal + (goal && !goal.endsWith(' ') ? ' @' : '@')); setAtDismissed(false); setCommandPicker(false); setOptimizer(null); focusComposer();
+              }}><AtSign className="w-[18px] h-[18px]" /></button>}
+              <button onClick={runOptimize} disabled={submitting || !goal.trim() || optimizer?.loading}
+                className="chat-icon" title={t('chat.optimizeButtonTitle')} aria-label={t('chat.optimize')}>
+                {optimizer?.loading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Wand2 className="w-[18px] h-[18px]" />}
+              </button>
+              {visible && <ModelPicker />}
+              <span className="flex-1" />
+              <span className="composer-hint">{t('chat.hint')}</span>
+              {runExecuting && <button onClick={cancel} title={t('chat.pause')} aria-label={t('chat.pause')} className="pause-button"><Pause className="w-4 h-4" fill="currentColor" /></button>}
+              <button onClick={submit} title={t('chat.send')} aria-label={t('chat.send')} disabled={!goal.trim() || submitting || uploading} className="send-button">
+                {submitting ? <Loader2 className="w-4 h-4 animate-spin" /> : <ArrowUp className="w-5 h-5" strokeWidth={2.4} />}
+              </button>
+            </div>
+            </div>
           </div>
         </div>
 
@@ -1327,23 +1506,20 @@ function ProcessSection({
   runId,
   liveView,
   defaultOpen = false,
-  onReportNow,
 }: {
   runId?: string;
   liveView?: ReturnType<typeof deriveRunView>;
   defaultOpen?: boolean;
-  /** 运行中可用：让模型先给出目前的结论（长任务不用干等到结束） */
-  onReportNow?: () => void;
 }) {
   const [open, setOpen] = useState(defaultOpen);
-  const [loaded, setLoaded] = useState<ReturnType<typeof deriveRunView> | null>(null);
+  const [loaded, setLoaded] = useState<RunEventItem[] | null>(null);
   const { t } = useI18n();
 
   useEffect(() => {
     if (!open || liveView || loaded || !runId) return;
     let cancelled = false;
     api.getRun(runId).then((d: any) => {
-      if (!cancelled) setLoaded(deriveRunView(d.events ?? []));
+      if (!cancelled) setLoaded(d.events ?? []);
     }).catch(() => {});
     return () => { cancelled = true; };
   }, [open, runId, liveView, loaded]);
@@ -1355,7 +1531,7 @@ function ProcessSection({
     prevTerminal.current = isTerminal;
   }, [isTerminal]);
 
-  const v = liveView ?? loaded;
+  const v = useMemo(() => liveView ?? (loaded && deriveRunView(loaded)), [liveView, loaded]);
   const toolCount = v?.toolCards.length ?? 0;
   const running = Boolean(liveView) && !liveView!.runStatus;
 
@@ -1364,6 +1540,7 @@ function ProcessSection({
       <div className="flex items-center">
       <button
         className="flex-1 min-w-0 flex items-center gap-2 px-3 py-2 text-xs cursor-pointer text-left hover:bg-bg-elev/30"
+        aria-expanded={open}
         onClick={() => setOpen(o => !o)}
       >
         {running
@@ -1378,21 +1555,15 @@ function ProcessSection({
         <span className="flex-1" />
         {open ? <ChevronDownIcon className="w-3.5 h-3.5 text-fg-muted" /> : <ChevronRight className="w-3.5 h-3.5 text-fg-muted" />}
       </button>
-      {running && onReportNow && (
-        <button
-          className="shrink-0 mr-2 px-2 py-1 rounded-md text-[11px] text-fg-secondary hover:text-fg-primary hover:bg-bg-elev/40 border border-glass-border cursor-pointer"
-          onClick={onReportNow}
-        >
-          {t('chat.reportNow')}
-        </button>
-      )}
       </div>
-      {open && (
-        <div className="px-3 pb-3 space-y-2 max-h-[480px] overflow-y-auto">
+      <Fold open={open}>
+        <div className="px-3 pb-3 space-y-2 max-h-[min(45dvh,480px)] overflow-y-auto">
           {!v && <p className="text-xs text-fg-muted py-2">{t('chat.loadingEvents')}</p>}
           {v && <ExecutionLogView todos={v.todos} toolCards={v.toolCards} running={running} />}
+          {loaded?.filter(e => e.type === 'loop.progress_report' && e.payload.text).map(e =>
+            <ProgressNote key={e.eventId} label={t('chat.interim')} text={e.payload.text} />)}
         </div>
-      )}
+      </Fold>
     </div>
   );
 }
@@ -1424,6 +1595,7 @@ function ThinkingIndicator({ since, reasoning }: { since: number; reasoning: Rea
           {text && (
             <button
               className="underline decoration-dotted cursor-pointer text-fg-muted hover:text-fg-primary"
+              aria-expanded={expanded}
               onClick={() => setExpanded(v => !v)}
             >
               {t(expanded ? 'chat.reasoningHide' : 'chat.reasoningShow')}
@@ -1433,27 +1605,28 @@ function ThinkingIndicator({ since, reasoning }: { since: number; reasoning: Rea
         {text && !expanded && (
           <p className="mt-1 text-fg-muted whitespace-pre-wrap break-words line-clamp-2">{text.slice(-160)}</p>
         )}
-        {text && expanded && (
+        <Fold open={!!text && expanded}>
           <div className="mt-2">
             <pre className="max-h-48 overflow-y-auto whitespace-pre-wrap break-words text-[11px] font-mono text-fg-secondary bg-bg-panel/60 rounded-lg p-3 border border-glass-border">{text}</pre>
             <p className="mt-1 text-[11px] text-fg-muted">{t('chat.reasoningHint')}</p>
           </div>
-        )}
+        </Fold>
       </div>
     </div>
   );
 }
 
 /** 已发送消息的附件标记（只读、弱化样式 — 告诉用户文件跟着哪条消息走了） */
-function SentAttachments({ names }: { names?: string[] }) {
+function SentAttachments({ names, preview }: { names?: string[]; preview: (name: string) => void }) {
   if (!names || names.length === 0) return null;
   return (
     <div className="flex justify-end">
       <div className="flex flex-wrap gap-1.5 justify-end">
         {names.map(name => (
-          <span key={name} className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] text-fg-muted bg-bg-elev/40 border border-glass-border">
-            <Upload className="w-3 h-3" /> {name}
-          </span>
+          <button key={name} onClick={() => preview(name)}
+            className="inline-flex items-center gap-1 px-2 py-1 rounded-full text-xs text-fg-secondary bg-bg-panel hover:text-brand cursor-pointer break-all">
+            <Paperclip className="w-3 h-3" /> {name}
+          </button>
         ))}
       </div>
     </div>
@@ -1509,31 +1682,37 @@ function PendingApprovalCard({ a, onDecide }: {
 }
 
 function RunLiveView({
+  runId,
+  onEdit,
   goal,
   attachments,
+  preview,
   inherited,
   view,
   events,
   streamingText,
+  replay,
   fullFinal,
   thinking,
   reasoning,
-  onReportNow,
   onDecide,
   onContinue,
 }: {
+  runId: string;
+  onEdit?: (text: string) => Promise<void>;
   goal: string;
   attachments?: string[];
+  preview: (name: string) => void;
   inherited?: Array<{ goal: string; answer: string }>;
   view: ReturnType<typeof deriveRunView>;
   events: RunEventItem[];
   streamingText: string;
+  replay: boolean;
   fullFinal: string | null;
   /** 模型调用在途（思考计时）；null = 不在思考 / 已终态 */
   thinking?: { since: number; step: number } | null;
   /** 当前这一步的思考过程直播；没有（模型不输出思考过程）或不是同一步时为 null */
   reasoning?: ReasoningLive | null;
-  onReportNow?: () => void;
   onDecide: (approvalId: string, approved: boolean, reason?: string) => void;
   onContinue?: () => void;
 }) {
@@ -1545,9 +1724,14 @@ function RunLiveView({
     return next;
   });
 
-  const statusTag = view.runStatus
-    ? <Tag variant={view.runStatus === 'completed' ? 'success' : view.runStatus === 'failed' ? 'danger' : 'info'}>{t(statusLabel(view.runStatus))}</Tag>
-    : <Tag variant="info">{t('chat.statusRunning')}</Tag>;
+  const follow = events.find(e => e.type === 'run.created')?.payload.followUp;
+  const reports = events.filter(e => e.type === 'loop.progress_report' && e.payload.text);
+  const paused = view.runStatus === 'cancelled' && view.endReason !== 'time_limit';
+  const draft = fullFinal && fullFinal.length >= streamingText.length ? fullFinal : streamingText;
+  // 完成事件只带前 500 字。在会话全文拉取成功前不显示可复制的截断版。
+  const waitingForAnswer = !fullFinal && view.finalContent?.length === 500;
+  const final = fullFinal || (waitingForAnswer ? null : view.finalContent);
+  const partial = Boolean(view.endReason && view.endReason !== 'final_answer');
 
   // 失败原因归类成人话：用户先看到"额度用完了"，原始报错另起一行（认不出的原样显示）
   const failureClass = view.runStatus === 'failed' ? classifyRunError(view.runError) : null;
@@ -1572,14 +1756,14 @@ function RunLiveView({
           <div className="max-w-[80%] bg-bg-raise text-fg-secondary rounded-3xl px-4 py-2 text-xs whitespace-pre-wrap break-words border border-glass-border/40 opacity-70">{b.goal}</div>
         </div>
       ))}
-      {/* 目标 */}
-      <div className="flex justify-end">
-        <div className="max-w-[80%] bg-bg-raise text-fg-primary rounded-3xl px-5 py-3 text-sm whitespace-pre-wrap break-words border border-glass-border/50">{goal}</div>
-      </div>
-      <SentAttachments names={attachments} />
+      <PromptBubble goal={goal} save={onEdit} />
+      <SentAttachments names={attachments} preview={preview} />
+      {follow && <p className="text-xs text-fg-muted">{t(follow === 'revise' ? 'chat.revision' : 'chat.resuming')}</p>}
 
       {/* 执行过程（深度思考式：运行中实时展开，完成后折叠可回看） */}
-      <ProcessSection liveView={view} defaultOpen={!view.runStatus} onReportNow={onReportNow} />
+      <ProcessSection liveView={view} defaultOpen={!view.runStatus} />
+      {reports.map(e => <ProgressNote key={e.eventId + (view.runStatus ?? 'live')} text={e.payload.text}
+        label={t('chat.interim')} expanded={!view.runStatus} />)}
 
       {/* 等待可见：模型调用在途时显示"思考中 · N 秒"与思考过程直播 */}
       {thinking && !view.runStatus && <ThinkingIndicator since={thinking.since} reasoning={reasoning ?? null} />}
@@ -1589,19 +1773,31 @@ function RunLiveView({
       ))}
 
       {/* 创新①：流式直播中的回答 */}
-      {streamingText && !view.finalContent && (
+      {streamingText && !view.runStatus && (
         <div className="flex justify-start">
-          <div className="max-w-[85%] chat-bubble-ai text-sm leading-relaxed">
-            <p className="text-sm text-fg-primary whitespace-pre-wrap break-words">{streamingText}<span className="animate-pulse">▍</span></p>
+          <div className="min-w-0 w-full chat-bubble-ai">
+            <Markdown text={streamingText} streaming replay={replay} />
           </div>
         </div>
       )}
 
       {/* 最终回答 */}
-      {(fullFinal ?? view.finalContent) && (
+      {paused && (
+        <div className="space-y-2">
+          <p role="status" className="text-sm text-fg-secondary">{t(draft ? 'chat.paused' : 'chat.pausedEmpty')}</p>
+          {draft && <div className="chat-bubble-ai"><Markdown text={draft} /></div>}
+          {onContinue && <Button size="sm" onClick={onContinue}>{t('chat.continueRun')}</Button>}
+        </div>
+      )}
+      {waitingForAnswer && <p role="status" className="text-xs text-fg-muted">{t('chat.pendingFullAnswer')}</p>}
+      {!paused && (final || partial) && (
         <div className="flex justify-start">
-          <div className="max-w-[85%] chat-bubble-ai text-sm leading-relaxed">
-            <p className="text-sm text-fg-primary whitespace-pre-wrap break-words">{fullFinal ?? view.finalContent}</p>
+          <div className="min-w-0 w-full chat-bubble-ai text-sm leading-relaxed">
+            <p role="status" className="mb-2 text-xs font-medium text-fg-muted">{t(view.endReason === 'final_answer' ? 'chat.finalAnswer' : 'chat.partial')}</p>
+            {final && <>
+              <Markdown text={final} />
+              <ReplyActions key={runId} runId={runId} text={final} />
+            </>}
             {view.endReason === 'budget_exceeded' && (
               <div className="mt-2 flex items-center gap-2">
                 <p className="text-xs text-status-warn">{t('chat.budgetExceeded')}</p>
@@ -1641,7 +1837,7 @@ function RunLiveView({
 
       {/* 事件计数 */}
       {events.length > 0 && (
-        <p className="text-center text-[10px] text-fg-disabled">
+        <p className="text-center text-[11px] text-fg-muted">
           {t('chat.eventCount', { count: events.length })} · {t('chat.toolCallsCount', { count: view.toolCards.length })}
         </p>
       )}

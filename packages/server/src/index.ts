@@ -5,7 +5,7 @@ import { resolve } from 'path';
 import { existsSync, mkdirSync } from 'fs';
 
 import { platformConfig, PROJECT_ROOT } from './services/config.js';
-import { eventBus } from './event/event-bus.js';
+import { eventBus, wsMessage } from './event/event-bus.js';
 import { FilesystemSkillRegistry } from './skill-runtime/filesystem-registry.js';
 import { SkillWatcher } from './skill-runtime/skill-watcher.js';
 import { SkillExecutor } from './skill-runtime/skill-executor.js';
@@ -245,12 +245,14 @@ async function main() {
     () => corsOrigins,
     reason => console.warn(`[WebSocket] 已拒绝连接: ${reason}`),
   );
-  app.get('/ws/events', { websocket: true, preValidation: wsOriginGuard }, (socket, _request) => {
+  app.get('/ws/events', { websocket: true, preValidation: wsOriginGuard }, (socket, request) => {
     console.log('[WebSocket] 客户端已连接');
 
+    const tasksOnly = (request.query as { scope?: string }).scope === 'tasks';
     const sender = (event: any) => {
       try {
-        socket.send(JSON.stringify(event));
+        const message = wsMessage(event, tasksOnly);
+        if (message) socket.send(message);
       } catch { /* 连接已关闭 */ }
     };
 

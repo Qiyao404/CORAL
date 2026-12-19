@@ -1,7 +1,7 @@
 /** tasks 命名空间（zh 权威）*/
 export const zh: Record<string, string> = {
   'tasks.title': '任务中心',
-  'tasks.subtitle': '管理和监控所有提交的任务',
+  'tasks.subtitle': '查看进度、处理待确认事项，或回到原对话继续。',
   'tasks.newTask': '新建任务',
   'tasks.filterAll': '全部',
   'tasks.filterPlanning': '规划中',
@@ -17,5 +17,14 @@ export const zh: Record<string, string> = {
   'tasks.statusCompleted': '已完成',
   'tasks.statusFailed': '已失败',
   'tasks.statusCancelled': '已取消',
-  'tasks.statusWaitingHuman': '等待审批',
+  'tasks.statusWaitingHuman': '待处理',
+  'tasks.statusPaused': '已暂停',
+  'tasks.loadFailed': '任务列表加载失败',
+  'tasks.retry': '重试',
+  'tasks.previous': '上一页',
+  'tasks.next': '下一页',
+  'tasks.refresh': '刷新任务',
+  'tasks.conversation': '对话',
+  'tasks.workflow': '工作流',
+  'tasks.legacy': '任务',
 };

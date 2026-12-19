@@ -106,6 +106,19 @@ export class RunEventStore {
     return rows.map(r => this.fromRow(r));
   }
 
+  /** 暂停交接只读主代理对外的文字，独立于 UI 的事件窗口。 */
+  progress(runId: string): string[] {
+    const rows = this.stmt(
+      "SELECT type, payload_json FROM events WHERE run_id = ? AND agent_id = 'main' AND type IN ('loop.delta','loop.progress_report') ORDER BY seq"
+    ).all(runId) as Pick<RunEventRow, 'type' | 'payload_json'>[];
+    const steps = new Map<number, string>();
+    for (const row of rows) {
+      const { step, delta, text } = JSON.parse(row.payload_json);
+      steps.set(step, row.type === 'loop.progress_report' ? text : (steps.get(step) ?? '') + (delta ?? ''));
+    }
+    return [...steps.values()].map(s => s.split(/<｜|<</, 1)[0].trim()).filter(Boolean);
+  }
+
   countByRun(runId: string): number {
     const row = this.stmt(`SELECT COUNT(*) AS n FROM events WHERE run_id = ?`).get(runId) as any;
     return row.n;
