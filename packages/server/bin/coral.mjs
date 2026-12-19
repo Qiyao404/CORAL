@@ -39,9 +39,11 @@ if (process.argv[2] === 'install') {
   const source = process.argv[3];
   const repoRoot = join(serverRoot, '..', '..');
   if (!source) {
-    fail('用法: coral install <npm:包名 | git URL | 本地目录> [--overwrite]');
+    fail('用法: coral install <npm:包名 | git URL | 本地目录> [--overwrite] [--allow-effect-drop]');
   }
   const overwrite = process.argv.includes('--overwrite');
+  // 覆盖已有的技能时，新版清单不许丢掉效果声明（接收模型代码 / 沙箱 / 带回外部内容）；确实要去掉才加这个参数
+  const allowEffectDrop = process.argv.includes('--allow-effect-drop');
   const distImporter = join(serverRoot, 'dist', 'skill-runtime', 'skill-importer.js');
   if (!existsSync(distImporter)) {
     fail(`构建产物缺失: ${distImporter}\n  请先运行: npm run build -w packages/server`);
@@ -51,7 +53,7 @@ if (process.argv[2] === 'install') {
     const skillsDir = process.env.SKILLS_DIR && isAbsolute(process.env.SKILLS_DIR)
       ? process.env.SKILLS_DIR
       : join(repoRoot, 'skills');
-    const reports = await importSkills(source, { skillsDir, overwrite });
+    const reports = await importSkills(source, { skillsDir, overwrite, allowEffectDrop });
     for (const r of reports) {
       const icon = r.status === 'imported' ? '✓' : r.status === 'skipped' ? '·' : '✗';
       console.log(`${icon} ${r.skillName ?? '—'} → ${r.status}${r.error ? ` — ${r.error}` : ''}`);

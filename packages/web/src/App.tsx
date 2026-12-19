@@ -168,7 +168,7 @@ export default function App() {
   return <BrowserRouter><Layout /></BrowserRouter>;
 }
 
-function Layout() {
+export function Layout() {
   const { t } = useI18n();
   const chat = useLocation().pathname === '/chat';
   const [keepChat, setKeepChat] = useState(false);
@@ -176,7 +176,8 @@ function Layout() {
   return (
     <div className="flex min-h-dvh bg-bg-base text-fg-primary">
       <Sidebar {...stream} />
-      <main className="flex-1 min-w-0 overflow-auto h-dvh">
+      {/* 对话页自己一屏高、内部各自滚动：主区域在对话页上不可滚动，页面整体永远不会被滚走 */}
+      <main className={`flex-1 min-w-0 h-dvh ${chat ? 'overflow-hidden' : 'overflow-auto'}`}>
         <ErrorBoundary>
           <Suspense fallback={<div role="status" className="p-16 text-sm text-fg-muted">{t('chat.loadingEvents')}</div>}>
             {(chat || keepChat) && <div hidden={!chat}><ChatPage visible={chat} onRetain={setKeepChat} /></div>}

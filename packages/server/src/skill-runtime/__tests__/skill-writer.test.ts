@@ -1,5 +1,5 @@
 import { describe, it, expect, afterAll } from 'vitest';
-import { mkdtempSync, rmSync, existsSync, readFileSync, readdirSync } from 'fs';
+import { mkdtempSync, rmSync, existsSync, readFileSync, readdirSync, mkdirSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import matter from 'gray-matter';
@@ -11,7 +11,9 @@ import {
   SkillExistsError,
   SkillNameInvalidError,
   PathTraversalError,
+  SkillEffectsDroppedError,
 } from '../skill-writer.js';
+import { declaredEffects, droppedEffectDeclarations } from '../skill-effects.js';
 
 const tmp = mkdtempSync(join(tmpdir(), 'coral-writer-'));
 afterAll(() => rmSync(tmp, { recursive: true, force: true }));
@@ -131,5 +133,104 @@ describe('moveToTrash — 物理删除走回收站', () => {
 
   it('不存在的技能 → 抛错', () => {
     expect(() => moveToTrash(tmp, 'never-exists')).toThrow(/不存在/);
+  });
+});
+
+describe('覆盖已有技能：效果声明不许在修订里丢掉', () => {
+  /**
+   * 背景（2026-12-20）：一次"平台推荐、用户接受"的技能修订，把清单里的 brings_external_content 整行丢了。
+   * 这三行不是普通元数据——accepts_code / sandboxed 决定模型代码是自动执行还是要人工审批，
+   * brings_external_content 决定搜到的内容写进记忆时带不带"外部来源"。修订时顺手丢掉，防护就没了，
+   * 而界面上看不出任何异常。所以：覆盖已有的技能时，这些行只许保留（或新增）。
+   */
+
+  const EFFECTS = ['accepts_code', 'sandboxed', 'brings_external_content'];
+  const skillWith = (name: string, effects: string[]) => ({
+    ...payload(name),
+    frontmatter: {
+      ...payload(name).frontmatter,
+      execution_mode: 'script',
+      ...Object.fromEntries(effects.map(e => [e, true])),
+    },
+  });
+  const mdOf = (name: string) => join(tmp, name, 'SKILL.md');
+  /** 落盘函数的临时目录（skills/.tmp.<name>.<时间戳>）：被拒时一个都不该留下 */
+  const tmpDirs = (name: string) => readdirSync(tmp).filter(f => f.startsWith(`.tmp.${name}`));
+
+  for (const effect of EFFECTS) {
+    it(`修订后的清单里没有 ${effect} → 抛 SkillEffectsDroppedError；文件一个字节没动，没有备份、没有临时目录`, () => {
+      const name = `guard-${effect.replace(/_/g, '-')}`;   // 技能名只许 kebab-case
+      writeSkillAtomic(tmp, name, skillWith(name, [effect]));
+      const before = readFileSync(mdOf(name), 'utf-8');
+
+      expect(() => writeSkillAtomic(tmp, name, skillWith(name, []), { overwrite: true, keepHistory: true })).toThrow(SkillEffectsDroppedError);
+
+      expect(readFileSync(mdOf(name), 'utf-8')).toBe(before);
+      expect(existsSync(join(tmp, '.history', name))).toBe(false);
+      expect(tmpDirs(name)).toEqual([]);
+    });
+  }
+
+  it('一次丢了几行：错误码固定，错误里逐个点名这几行', () => {
+    const name = 'guard-many';
+    writeSkillAtomic(tmp, name, skillWith(name, EFFECTS));
+    let caught: any;
+    try { writeSkillAtomic(tmp, name, payload(name), { overwrite: true }); } catch (err) { caught = err; }
+
+    expect(caught).toBeInstanceOf(SkillEffectsDroppedError);
+    expect(caught.code).toBe('SKILL_EFFECTS_DROPPED');
+    expect(caught.dropped).toEqual(EFFECTS);
+    for (const effect of EFFECTS) expect(caught.message).toContain(effect);
+  });
+
+  it('声明原样保留 → 照常覆盖，旧版进 .history', () => {
+    const name = 'guard-kept';
+    writeSkillAtomic(tmp, name, skillWith(name, ['accepts_code', 'sandboxed']));
+    const dir = writeSkillAtomic(tmp, name, { ...skillWith(name, ['accepts_code', 'sandboxed']), promptContent: '# 第二版' }, { overwrite: true });
+    expect(readFileSync(join(dir, 'SKILL.md'), 'utf-8')).toContain('# 第二版');
+    expect(existsSync(join(tmp, '.history', name))).toBe(true);
+  });
+
+  it('写成 false 等于丢掉 → 同样被拒；原来没有、这次新加的声明不算丢', () => {
+    const name = 'guard-false';
+    writeSkillAtomic(tmp, name, skillWith(name, ['brings_external_content']));
+    const turnedOff = { ...skillWith(name, []), frontmatter: { ...skillWith(name, []).frontmatter, brings_external_content: false, accepts_code: true, sandboxed: true } };
+    expect(() => writeSkillAtomic(tmp, name, turnedOff, { overwrite: true })).toThrow(SkillEffectsDroppedError);
+
+    const fresh = 'guard-added';
+    writeSkillAtomic(tmp, fresh, payload(fresh));
+    expect(() => writeSkillAtomic(tmp, fresh, skillWith(fresh, EFFECTS), { overwrite: true })).not.toThrow();
+  });
+
+  it('allowEffectDrop: true（明确允许）→ 放行', () => {
+    const name = 'guard-allowed';
+    writeSkillAtomic(tmp, name, skillWith(name, EFFECTS));
+    const dir = writeSkillAtomic(tmp, name, payload(name), { overwrite: true, allowEffectDrop: true });
+    expect(readFileSync(join(dir, 'SKILL.md'), 'utf-8')).not.toContain('brings_external_content');
+  });
+
+  it('新建技能（目标还不存在）不受影响；不覆盖时还是原来的 SkillExistsError', () => {
+    expect(() => writeSkillAtomic(tmp, 'guard-fresh', payload('guard-fresh'))).not.toThrow();
+    expect(() => writeSkillAtomic(tmp, 'guard-fresh', skillWith('guard-fresh', []), { overwrite: false })).toThrow(SkillExistsError);
+  });
+
+  it('旧清单读不出来（没有 frontmatter / YAML 是坏的）→ 无从比较，不拦——别把修好一份坏清单的路也堵死', () => {
+    const plain = 'guard-unreadable';
+    mkdirSync(join(tmp, plain));
+    writeFileSync(join(mdOf(plain)), '这不是一份清单，只是几行字', 'utf-8');
+    expect(readFileSync(join(writeSkillAtomic(tmp, plain, payload(plain), { overwrite: true }), 'SKILL.md'), 'utf-8')).toContain('测试技能');
+
+    const broken = 'guard-broken-yaml';
+    mkdirSync(join(tmp, broken));
+    writeFileSync(join(mdOf(broken)), '---\nname: [没闭合的括号\n  bad: : :\n---\n\n正文', 'utf-8');
+    expect(readFileSync(join(writeSkillAtomic(tmp, broken, payload(broken), { overwrite: true }), 'SKILL.md'), 'utf-8')).toContain('测试技能');
+  });
+
+  it('纯函数：哪些算声明过、哪些算丢掉', () => {
+    expect(declaredEffects({ accepts_code: true, sandboxed: false, brings_external_content: 'yes' })).toEqual(['accepts_code']);
+    expect(declaredEffects(undefined)).toEqual([]);
+    expect(droppedEffectDeclarations({ accepts_code: true, sandboxed: true }, { sandboxed: true, brings_external_content: true })).toEqual(['accepts_code']);
+    expect(droppedEffectDeclarations({ accepts_code: true }, undefined)).toEqual(['accepts_code']);
+    expect(droppedEffectDeclarations({}, { accepts_code: false })).toEqual([]);
   });
 });

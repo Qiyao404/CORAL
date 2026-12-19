@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
-import { mkdtempSync, rmSync, mkdirSync, writeFileSync, existsSync, readFileSync } from 'fs';
+import { mkdtempSync, rmSync, mkdirSync, writeFileSync, existsSync, readFileSync, readdirSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import matter from 'gray-matter';
@@ -180,6 +180,45 @@ describe('importSkills — Agent Skills 标准格式导入（M1-6）', () => {
     expect(report.copiedFiles).toEqual(['keep.txt']);
     expect(existsSync(join(skillsRoot, 'clean-skill', '.git'))).toBe(false);
     expect(existsSync(join(skillsRoot, 'clean-skill', '__pycache__'))).toBe(false);
+  });
+});
+
+describe('导入覆盖：效果声明不许丢（与落盘函数是同一条规矩）', () => {
+  // 背景：这些声明决定模型代码要不要人工审批、外部内容带不带来源标记——
+  // 导入一个不带声明的新版去覆盖旧技能，同样不能让它们悄悄消失（见 skill-effects.ts）
+  const src = (version: string, extra: string) => {
+    const dir = join(tmp, `effects-src-${version}`, 'guard-import');
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'SKILL.md'), `---\nname: guard-import\nversion: "${version}"\ndescription: "带效果声明"\nexecution_mode: script\nscript_entry: scripts/main.mjs\n${extra}---\n\n# body`, 'utf-8');
+    return dir;
+  };
+  const DECLS = 'accepts_code: true\nsandboxed: true\nbrings_external_content: true\n';
+  const installed = () => join(skillsRoot, 'guard-import', 'SKILL.md');
+
+  it('前提：第一次导入成功，三个声明都读得到', async () => {
+    const [r] = await importSkills(src('1.0.0', DECLS), { skillsDir: skillsRoot });
+    expect(r.status).toBe('imported');
+    const m = parseSkillMd(join(skillsRoot, 'guard-import'))!;
+    expect([m.acceptsCode, m.sandboxed, m.bringsExternalContent]).toEqual([true, true, true]);
+  });
+
+  it('覆盖导入的新版丢了声明 → 失败报告并逐个点名；旧技能一个字节没动，没有留下临时目录', async () => {
+    const before = readFileSync(installed(), 'utf-8');
+    const [r] = await importSkills(src('2.0.0', ''), { skillsDir: skillsRoot, overwrite: true });
+    expect(r.status).toBe('failed');
+    for (const key of ['accepts_code', 'sandboxed', 'brings_external_content']) expect(r.error).toContain(key);
+    expect(readFileSync(installed(), 'utf-8')).toBe(before);
+    expect(readdirSync(skillsRoot).filter(f => f.startsWith('.tmp.import.'))).toEqual([]);
+  });
+
+  it('新版保留了声明 → 照常覆盖；allowEffectDrop: true（明确允许）→ 丢掉也放行', async () => {
+    const kept = await importSkills(src('2.1.0', DECLS), { skillsDir: skillsRoot, overwrite: true });
+    expect(kept[0].status).toBe('imported');
+    expect(parseSkillMd(join(skillsRoot, 'guard-import'))!.version).toBe('2.1.0');
+
+    const allowed = await importSkills(src('3.0.0', ''), { skillsDir: skillsRoot, overwrite: true, allowEffectDrop: true });
+    expect(allowed[0].status).toBe('imported');
+    expect(parseSkillMd(join(skillsRoot, 'guard-import'))!.acceptsCode).toBe(false);
   });
 });
 

@@ -222,3 +222,64 @@ describe('不变量②：提议库到上限时不丢待处理的提议', () => {
     expect(svc.list().some((x) => x.id === 'seed-000')).toBe(true);
   });
 });
+
+describe('采纳技能修订：修订稿把效果声明弄丢的，不落地', () => {
+  // 背景（2026-12-20）：联网搜索技能的一份修订提议被采纳后，清单里的 brings_external_content 整行没了。
+  // 修订稿是模型照提示词整份重写的清单——提示词没要求保留这一行，它就丢了；采纳时界面上看不出任何异常。
+  const CURRENT = ['---', 'name: demo-skill', 'version: "1.0.0"', 'description: "测试技能 demo-skill"', 'execution_mode: llm_only', 'brings_external_content: true', '---', '', '# demo-skill', '', '原来的正文'].join('\n');
+
+  /** 现有技能带着声明；让（替身）模型起草一份清单里没有这一行的修订稿，停在"待裁决" */
+  async function pendingRevision(revisedBody = '修订后的正文', revisedExtra = '') {
+    mkdirSync(join(skillsDir, 'demo-skill'));
+    writeFileSync(join(skillsDir, 'demo-skill', 'SKILL.md'), CURRENT, 'utf-8');
+    const revised = ['---', 'name: demo-skill', 'version: "1.0.0"', `description: "测试技能 demo-skill"`, 'execution_mode: llm_only', revisedExtra + '---', '', '# demo-skill', '', revisedBody].join('\n');
+    const revision = JSON.stringify({ rationale: '修正边界条件', revisedSkillMd: revised, experience: { cue: '场景', lesson: '教训', evidence: '依据', confidence: 0.6 } });
+    const svc = await newService(scriptedLLM([revision]));
+    await svc.considerRun({
+      runId: 'run-x', goal: '任务', steps: 10, toolCalls: 5,
+      skillsUsed: ['demo-skill'],
+      skillFailures: [{ tool: 'skill_demo-skill', errorPreview: '第一次出错' }, { tool: 'skill_demo-skill', errorPreview: '第二次出错' }],
+      gateRejections: 0, subagentFailures: 0, transcriptTail: '……',
+    });
+    const p = svc.list('pending').find(q => q.kind === 'skill_revision')!;
+    expect(p, '前提：修订提议已生成、待裁决').toBeDefined();
+    return { svc, p };
+  }
+
+  it('前提：这份修订稿确实丢了那一行（否则下面的用例是空转）', async () => {
+    const { p } = await pendingRevision();
+    expect(String(p.content)).toContain('修订后的正文');
+    expect(String(p.content)).not.toContain('brings_external_content');
+  });
+
+  it('接受这样的修订稿 → 不落盘（技能目录里一个文件都没变），提议留在待裁决里，回话说清是哪一行', async () => {
+    const { svc, p } = await pendingRevision();
+    const before = snapshot(skillsDir);
+
+    const r = await svc.decide(p.id, true);
+
+    expect(r.ok).toBe(false);
+    expect(r.message).toContain('brings_external_content');
+    expect(changedPaths(before, snapshot(skillsDir))).toEqual([]);
+    // 不作废：提议卡随"待裁决"列表清空而整体消失，直接作废的话拒绝的原因就看不到了——留在列表里等用户拒绝
+    expect(svc.list('pending').some(x => x.id === p.id)).toBe(true);
+    expect(svc.list('rejected').some(x => x.id === p.id)).toBe(false);
+    // 用户照常可以拒绝它归档
+    expect(await svc.decide(p.id, false)).toMatchObject({ ok: true });
+    expect(svc.list('pending')).toEqual([]);
+  });
+
+  it('修订稿保留了那一行 → 照常落地', async () => {
+    const { svc, p } = await pendingRevision('修订后的正文', 'brings_external_content: true\n');
+    expect(await svc.decide(p.id, true)).toMatchObject({ ok: true });
+    const saved = readFileSync(join(skillsDir, 'demo-skill', 'SKILL.md'), 'utf-8');
+    expect(saved).toContain('修订后的正文');
+    expect(saved).toContain('brings_external_content: true');
+  });
+
+  it('明确允许（allowEffectDrop: true）→ 落地，声明按修订稿走', async () => {
+    const { svc, p } = await pendingRevision();
+    expect(await svc.decide(p.id, true, { allowEffectDrop: true })).toMatchObject({ ok: true });
+    expect(readFileSync(join(skillsDir, 'demo-skill', 'SKILL.md'), 'utf-8')).toContain('修订后的正文');
+  });
+});

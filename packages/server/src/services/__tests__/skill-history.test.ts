@@ -54,6 +54,52 @@ describe('rollback', () => {
   });
 });
 
+describe('回滚：效果声明不许被旧版本带掉', () => {
+  // 回滚是用一份旧清单整份替换当前清单——旧版本里没有的声明，回滚后就没了。
+  // 这些声明决定模型代码要不要人工审批、外部内容带不带来源标记（见 skill-effects.ts），和编辑 / 导入是同一条规矩
+  const fm = (version: string, extra: string, body: string) =>
+    `---\nname: demo-skill\nversion: "${version}"\ndescription: "测试技能"\nexecution_mode: llm_only\n${extra}---\n\n${body}\n`;
+  const WITH = fm('2.0.0', 'brings_external_content: true\n', 'v2 内容');
+  const WITHOUT = fm('1.0.0', '', 'v1 内容');
+  const current = () => join(skillsDir, 'demo-skill', 'SKILL.md');
+  const historyNames = () => readdirSync(join(skillsDir, 'demo-skill', '.history')).sort();
+
+  it('当前版本带着声明、要恢复的旧版本没有 → 拒绝：当前文件没动、没有产生备份，错误里点名', () => {
+    writeFileSync(current(), WITH, 'utf-8');
+    writeFileSync(join(skillsDir, 'demo-skill', '.history', 'old.md'), WITHOUT, 'utf-8');
+
+    const r = rollback(skillsDir, 'demo-skill', 'old.md');
+
+    expect(r.ok).toBe(false);
+    if (!r.ok) { expect(r.error).toContain('brings_external_content'); expect(r.dropped).toEqual(['brings_external_content']); }
+    expect(readFileSync(current(), 'utf-8')).toBe(WITH);
+    expect(historyNames()).toEqual(['old.md']);
+  });
+
+  it('明确允许（allowEffectDrop: true）→ 照常回滚，当前版本先备份', () => {
+    writeFileSync(current(), WITH, 'utf-8');
+    writeFileSync(join(skillsDir, 'demo-skill', '.history', 'old.md'), WITHOUT, 'utf-8');
+
+    expect(rollback(skillsDir, 'demo-skill', 'old.md', { allowEffectDrop: true }).ok).toBe(true);
+
+    expect(readFileSync(current(), 'utf-8')).toBe(WITHOUT);
+    expect(historyNames().some(n => n.startsWith('pre-rollback-'))).toBe(true);
+  });
+
+  it('旧版本也带着声明、或当前版本本来就没有声明 → 不受影响', () => {
+    writeFileSync(current(), WITHOUT, 'utf-8');
+    writeFileSync(join(skillsDir, 'demo-skill', '.history', 'newer.md'), WITH, 'utf-8');
+    writeFileSync(join(skillsDir, 'demo-skill', '.history', 'older.md'), fm('0.9.0', '', 'v0.9 内容'), 'utf-8');
+
+    expect(rollback(skillsDir, 'demo-skill', 'newer.md').ok).toBe(true);
+    expect(readFileSync(current(), 'utf-8')).toBe(WITH);
+
+    writeFileSync(current(), WITHOUT, 'utf-8');   // 换一个场景：当前版本本来就没有声明
+    expect(rollback(skillsDir, 'demo-skill', 'older.md').ok).toBe(true);
+    expect(readFileSync(current(), 'utf-8')).toContain('v0.9 内容');
+  });
+});
+
 /** 手动编辑保存的集中式备份（skills/.history/<name>/<时间戳>/SKILL.md）与演化备份的合并视图 */
 describe('listHistory + 手动编辑备份', () => {
   const payloadOf = (prompt: string) => ({

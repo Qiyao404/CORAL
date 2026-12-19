@@ -13,9 +13,11 @@ CORAL 运行时本身：
 - 本机管理接口（`packages/server/src/api/`）与它的守卫（自我标记、路由分级登记）
 - 内置工具（`packages/server/src/tools/builtin/`）与出站检查（`packages/server/src/security/`）
 - 技能运行时与代码执行沙箱（`skills/code-exec`）
+- 技能清单的效果声明守卫（`packages/server/src/skill-runtime/skill-effects.ts`：修订、导入覆盖、采纳提议、版本回滚都不许弄丢 `accepts_code` / `sandboxed` / `brings_external_content`）
+- 脚本技能自己发请求时带的目的地检查（例如联网搜索技能抓结果页：`skills/_lib/outbound-guard.mjs`）
 - 前端（`packages/web/`）
 
-典型的、欢迎报告的问题：网页里的提示词注入让模型绕过守卫改到了本机数据；出站检查被绕过（重定向、域名解析、等价地址写法）；代码执行沙箱被逃逸；别的网页能连上事件通道或操作本机接口。
+典型的、欢迎报告的问题：网页里的提示词注入让模型绕过守卫改到了本机数据；出站检查被绕过（重定向、域名解析、等价地址写法）；某条路径替换技能清单时绕过了效果声明守卫；代码执行沙箱被逃逸；别的网页能连上事件通道或操作本机接口。
 
 ## 不在范围内（设计如此，不算漏洞）
 

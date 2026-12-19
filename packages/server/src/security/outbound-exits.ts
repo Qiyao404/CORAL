@@ -20,6 +20,8 @@ export interface OutboundExit {
 }
 
 const SKILL_INPUT_GUARD = '技能执行器把入参里出现的全部网址过一遍目的地检查（本机 / 内网地址一律拒绝）';
+/** 网址不是来自入参的技能脚本：平台那一层看不到它要访问的地址，脚本自己带一份同款目的地检查 */
+const IN_SCRIPT_GUARD = '脚本内的同款目的地检查（skills/_lib/outbound-guard.mjs，与平台那份有对照用例钉在一起）：本机 / 内网地址一律拒绝，每一跳重定向都查';
 
 export const OUTBOUND_EXITS: Readonly<Record<string, OutboundExit>> = {
   'packages/server/src/tools/builtin/http.ts': {
@@ -39,5 +41,8 @@ export const OUTBOUND_EXITS: Readonly<Record<string, OutboundExit>> = {
   'skills/information-filter/scripts/normalize.py': { what: '信息筛选：抓取列表里各网址的标题与摘要', guard: SKILL_INPUT_GUARD },
   'skills/web-digest/scripts/main.mjs': { what: '网页摘要：抓取给定的网址', guard: SKILL_INPUT_GUARD },
   'skills/web-reader/scripts/main.mjs': { what: '网页阅读：抓取给定的网址', guard: SKILL_INPUT_GUARD },
-  'skills/web-search/scripts/main.mjs': { what: '站内搜索：访问搜索服务', guard: SKILL_INPUT_GUARD },
+  'skills/web-search/scripts/main.mjs': {
+    what: '联网搜索：访问搜索服务；可选把搜索结果页的正文抓回来',
+    guard: '搜索后端地址写死；结果页的网址来自搜索引擎（入参检查看不到）→ ' + IN_SCRIPT_GUARD,
+  },
 };

@@ -73,11 +73,11 @@ for page in reader.pages:
     print(page.extract_text())
 ```
 
-## 方法 3：http_fetch 下载 PDF 后处理
+## 方法 3：网上的 PDF
 
 如果 PDF 在网上：
-1. 先用 http_fetch 下载（设置 `output_file` 参数保存到工作区）
-2. 再用 code-exec 提取
+1. http_fetch 对 PDF 只会返回 binary:true（内容不回传），不能直接抓取。先把文件下载到工作区（需要可写工作区）：用 `shell_run` 执行 `curl -L -o 文件名.pdf "<地址>"`
+2. 再按上面的方法 1 / 2 用 code-exec 提取文字
 
 ## 限制
 - 扫描版 PDF（纯图片）无法用此方法提取文字

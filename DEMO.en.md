@@ -4,7 +4,7 @@
 
 > Audience: you (verification) and friends/colleagues (demo). Ordered by "performance impact" — each act takes 1-3 minutes, all doable in a browser + one terminal.
 > Prereq: service running (http://127.0.0.1:3001) with a real model in `.env` (demo mode halves the effect).
-> Covers: v2.8.4. The sidebar has a one-click EN/中文 switch — the whole UI is bilingual.
+> Covers: v2.8.5. The sidebar has a one-click EN/中文 switch — the whole UI is bilingual.
 
 ---
 
@@ -62,6 +62,8 @@ Change the headings in notes.md to uppercase. Edit directly — do NOT read it f
 
 **Why it's impressive**: when the final answer contains phrases like "fix later / skipped in tests / out of scope" (a bilingual pattern library), the **Wrap-up Gate** bounces it with a system-level follow-up: either actually finish, or honestly list "unfinished items". `loop.gate_rejected` events trace everything. Simple tasks pass without gating (zero friction).
 
+**Then the continuation gate**: if the final answer honestly lists "unfinished items" while plenty of budget actually remains (≥15% of steps or tokens), the runtime does not wrap up there — it bounces once more, asking that the remaining budget be spent on everything that can still be done and that only truly blocked items stay in the list (`loop.unfinished_rejected` is logged; at most twice). Honest reporting is still required; "could do it but stopped" no longer counts as finished.
+
 ## Act 5: Time travel + exact replay (four-layer checkpoint navigation)
 
 **Play**: run a multi-step task on the Chat page → open Time-Travel → pick conversation → question → run variant → find the "summary done" checkpoint → fork with "turn it into a comparison table".
@@ -113,6 +115,7 @@ conclusion of the task we forked into a table?
 2. Every skill-kind proposal carries a **four-field experience entry** (applies-when / lesson / run evidence / confidence %) — judge "what situation, what change, on what grounds, how sure" without reading the full draft
 3. **Proposals never take effect by themselves** — accepting applies: the old skill version is backed up to `.history/` and hot-reloaded; profile additions merge in. Rejecting archives. At most one distillation call per run (cost-bounded)
 4. This is the full loop: **skills improve through use + complex experience crystallizes into new skills + the profile keeps evolving — with a human gate on every step**. The agent proposes; you decide
+5. If a revision draft drops one of the manifest's effect declarations (accepts code / sandboxed / brings external content), accepting it is refused — the original skill is untouched, the proposal stays pending and says which line was lost; the same holds for manual edits, import-overwrites and version rollbacks
 
 **Shortcut**: to induce a skill revision — make some skill fail twice (e.g. give web-search an unreachable proxy), then check the Skills page after the next run.
 
@@ -230,6 +233,20 @@ Search for plain-language explanations of these four concepts — entropy, photo
 2. Default deny: missing verdicts count as failed; unverifiable lines are marked honestly rather than guessed PASS; after 3 failing rounds it force-passes and escalates to the human
 3. One rule per mistake: every error you catch by hand becomes a permanent check line — the same mistake never happens twice
 
-## Act 19 (closing line)
+## Act 19: Task center × pause & continue × progress reports
 
-> "Other agent demos show 'what the model can do'. CORAL shows 'how the runtime makes sure the model does it right — and gets better with use' — blind edits refused, rhetoric bounced, oversized results archived, teams under a budget watchdog, mid-budget runs told to converge, wrong memories caught by the offline audit, stalls get broken up, restarts leave no zombies, model-written code cannot leave its sandbox. None of it depends on model discipline; all of it is deterministic code, event-logged, and time-replayable. And every task it runs feeds three flywheels: skills revised through use, complex experience crystallizing into new skills, and the entire conversation history becoming full-text searchable — the agent proposes, the human decides."
+**Play**:
+1. Start a multi-step task (e.g. Act 1's /research). While it runs, click **Pause task** above the composer: the run stops at the current step, the output so far stays in the conversation, and the status shows "Paused"
+2. Click **Continue task**: a new turn picks up from the last saved checkpoint and the output so far — the conversation is marked "Resumed from previous progress", and the final answer integrates the valid progress with the new results
+3. To change the request: click **Edit**, rewrite the sentence, then **Save and continue** — the original run stops and the valid progress carries into a new version (the original conversation is kept; files already written and external actions are not undone)
+4. Start another task and click **Interim report** while it runs: at the next step the model reports the stage conclusions verified so far, then continues automatically; what you end up with is one integrated, complete answer
+5. Open the **Tasks** page in the sidebar: chats, workflows and scheduled/triggered tasks share one paginated list — paused runs show "Paused", runs awaiting confirmation show "Needs input"; click one to return to its conversation
+
+**Why it's impressive**:
+1. Long tasks no longer have to run in one breath: they can be stopped, resumed and revised — continuation restores from checkpoints, not from the model's memory
+2. An interim report costs no extra step of "asking for status": you get verified interim conclusions whenever you want, and the task keeps going
+3. "Edit" is changing your mind with the progress kept: the old run's execution record stays available for fact-checking, its instructions are void, and the new request is authoritative
+
+## Act 20 (closing line)
+
+> "Other agent demos show 'what the model can do'. CORAL shows 'how the runtime makes sure the model does it right — and gets better with use' — blind edits refused, rhetoric bounced, runs that list unfinished work yet stop get sent back to finish it, oversized results archived, teams under a budget watchdog, mid-budget runs told to converge, wrong memories caught by the offline audit, long runs that can be paused and picked up again, stalls get broken up, restarts leave no zombies, model-written code cannot leave its sandbox, and a skill's safeguard lines cannot be dropped by a revision. None of it depends on model discipline; all of it is deterministic code, event-logged, and time-replayable. And every task it runs feeds three flywheels: skills revised through use, complex experience crystallizing into new skills, and the entire conversation history becoming full-text searchable — the agent proposes, the human decides."

@@ -19,7 +19,8 @@ vi.mock('../../api/client', () => {
     createRun, injectRunInput,
     listRuns: vi.fn(async () => ({ items: rows, supportsFollowUp: true })),
     getRun: async (id: string) => ({ run: rows.find(row => row.id === id),
-      events: id === 'past' ? [{ type: 'loop.progress_report', payload: { text: '上一轮汇报' } }] : [] }),
+      // 历史事件带上 eventId（服务端每条事件都有；回看汇报的条目用它做 key）
+      events: id === 'past' ? [{ eventId: 'past-1', seq: 1, type: 'loop.progress_report', payload: { text: '上一轮汇报' } }] : [] }),
     listWorkspaces: async () => ({ items: [] }),
     commands: async () => ({ items: [] }),
     sessionArtifacts: async () => ({ byRun: {} }),

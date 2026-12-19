@@ -5,7 +5,7 @@
 [![CI](https://github.com/Qiyao404/CORAL/actions/workflows/ci.yml/badge.svg)](https://github.com/Qiyao404/CORAL/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 
-> **Version: v2.8.4** · [Guided tour (DEMO.en.md)](DEMO.en.md) · [CHANGELOG](CHANGELOG.md)
+> **Version: v2.8.5** · [Guided tour (DEMO.en.md)](DEMO.en.md) · [CHANGELOG](CHANGELOG.md)
 > **Positioning: a local-first, single-command, single-file-storage personal agent runtime**
 
 ---
@@ -16,18 +16,19 @@ CORAL is an LLM-powered personal agent runtime: it takes a natural-language goal
 
 - **Autonomous planning**: a checklist before work starts, updated live; long tasks get periodic nudges to persist reusable knowledge
 - **Tool calling**: 25 built-in tools (files / Word / web / long-term memory / sub-agents / multi-agent teams / full-text search, …) + a 42-skill ecosystem
-- **Deterministic discipline**: Fact Gate (read-before-write), Wrap-up Gate (rhetoric audit), tool effects contract (approval tiers derived from effects), external command guards (8 lifecycle points, pluggable)
+- **Deterministic discipline**: Fact Gate (read-before-write), Wrap-up Gate (rhetoric audit), unfinished-work continuation (a final answer that lists unfinished items while budget remains is sent back to finish them), tool effects contract (approval tiers derived from effects), external command guards (8 lifecycle points, pluggable)
 
 - **Runtime reliability**: stall breaker, truncation continuation, end-of-run drain, startup reconciliation — deterministic, model-independent safety nets around a model-driven loop; model-written code cannot leave its sandbox
 - **Self-evolution loop**: post-run distillation drafts skill revisions / new-skill proposals / profile additions from real experience — all human-reviewed before landing; version history + diff + one-click rollback
 - **Long-term memory**: full lifecycle governance — admission gate → auto-filing → consolidation → automation isolation → usage tracking (hit count / possibly-misleading / stale badges) → offline audit (cross-check against run history with the user-maintained profile as the baseline, rewrites go through human review); memory is plain editable Markdown
 - **Experience recall**: `session_search` full-text search across ALL past conversations (FTS5, CN/EN) — "that plan we discussed" hits the original trail
 - **Runtime convergence**: tiered budget reminders at 70%/85% of steps (consolidate / stop exploring and deliver); compression summaries carry recall signposts; runs resumed with history get a verify-before-side-effects note
-- **Full-duplex collaboration**: interject anytime while a task runs (inject-now = step-boundary delivery without interrupting; queue = continue next turn); the model asks back at high-impact forks (choice + recommended + free text, ≤3/task, configurable timeout); Time-Travel fork to re-run with a different answer
+- **Full-duplex collaboration**: interject anytime while a task runs (inject-now = step-boundary delivery without interrupting; queue = continue next turn); pause a run, continue it from the saved progress after it ends, or revise the request and carry the valid progress into a new version; ask for a progress report mid-run (the run resumes automatically afterwards); the model asks back at high-impact forks (choice + recommended + free text, ≤3/task, configurable timeout); Time-Travel fork to re-run with a different answer
 - **Delivery verification**: workspace tasks generate an acceptance checklist at start and verify before delivery (default-deny, evidence-backed failures, bounded pushbacks) — completion carries a verification level with per-line results; failed lines can be promoted to permanent checks (CHECKS.md accumulates through use and auto-loads for similar tasks)
 - **Storage governance**: content-addressed checkpoint messages (per-run O(steps²)→O(n)) + one-command `coral compact` (measured 2.1GB→223MB)
 - **Memory retrieval**: recency weighting (current-state queries return the newest entry) + entity index (scattered records of the same entity threaded together; threshold auto-activation, backfillable)
 - **Multi-agent teams**: background named teammates running in parallel, step-boundary messaging, acyclic task board (CAS + optimistic locking), team-token watchdog
+- **Task center & run controls**: chats, workflows and scheduled/triggered tasks in one place — see progress, handle pending confirmations, or jump back into the conversation; pause a run, continue from where it stopped, revise the request and carry on, or ask for a progress report while it runs
 - **Exact replay**: every checkpoint carries the system prompt + model config; Time-Travel forks reproduce historical context verbatim
 - **Observability**: streaming + event sourcing (fully persisted, replayable, exportable as Markdown or training-ready JSONL trajectories)
 - **Local-first**: single-file SQLite, listens on 127.0.0.1 by default, keys never leave the machine, zero cloud dependency; bilingual UI (CN/EN one-click)
@@ -79,6 +80,9 @@ Before modifying or overwriting an existing file, that file must have been read 
 **13. Wrap-up Gate**
 Final answers of complex tasks (≥3 write operations or ≥5 tool calls) are audited against a pattern library of rationalization phrasing (bilingual regex set): on hits like "legacy issue / skipped in tests / will fix later", the runtime injects a system-level follow-up demanding the work be done or the unfinished items be listed honestly (`loop.gate_rejected` event); at most two rejections, the third passes with a warning.
 
+**Unfinished-work continuation**
+After the Wrap-up Gate, the final answer gets one more look: if it lists "unfinished items" while at least 15% of the step or token budget remains — work that could still be done, yet the run stopped — the runtime injects a system-level instruction (use the remaining budget on everything that can still be pursued; keep in the list only what is truly blocked) and sends the run back to work (`loop.unfinished_rejected` event); at most twice, the third pass goes through with a warning (`loop.unfinished_forced_pass`). Runs whose budget is genuinely almost exhausted wrap up as usual; the requirement to report unfinished work honestly is unchanged, and evaluation sessions are not exempt.
+
 **14. Habit learning**
 Every tool call is recorded to an observation log (`data/habits/observations.jsonl`, rotated on overflow); past a threshold, an LLM distills "trigger → action" collaboration habits into `habits.json`. Confidence grows with cross-session repetition (from 0.3, capped at 0.9); habits ≥0.7 are injected into the system prompt automatically; promotion to a skill (generating a SKILL.md) requires confidence ≥0.8 across ≥2 sessions, and habits decay after 30 days without recurrence.
 
@@ -126,7 +130,7 @@ The `team_*` tool group upgrades one-shot delegation into a collaborating team: 
 **27. Self-evolution loop (post-run distillation + memory governance)**
 Two loops turn every run into fuel for improvement:
 
-**Evolution pipeline**: after a run completes, at most one LLM call produces at most one evolution proposal by priority — (1) skill revision (skills used × negative signals ≥2 → LLM drafts a revision against the failure evidence); (2) new-skill draft (complex tasks distilled into reusable skills, deduplicated); (3) profile additions (≥24h throttle). Proposals never touch anything directly — the Skills and Settings pages review them; accepting applies (old version backed up to `.history/` + hot-reload). Paired with a **version safety net**: every skill's "History" button shows all versions with unified diff vs current, one-click rollback (the current version is auto-backed up before rollback — rollback itself is rollback-able); versions saved before a manual edit appear in the same list and can be restored too.
+**Evolution pipeline**: after a run completes, at most one LLM call produces at most one evolution proposal by priority — (1) skill revision (skills used × negative signals ≥2 → LLM drafts a revision against the failure evidence); (2) new-skill draft (complex tasks distilled into reusable skills, deduplicated); (3) profile additions (≥24h throttle). Proposals never touch anything directly — the Skills and Settings pages review them; accepting applies (old version backed up to `.history/` + hot-reload). Paired with a **version safety net**: every skill's "History" button shows all versions with unified diff vs current, one-click rollback (the current version is auto-backed up before rollback — rollback itself is rollback-able); versions saved before a manual edit appear in the same list and can be restored too. Revisions, manual edits, import-overwrites and rollbacks may never drop a manifest's effect declarations (accepts code / sandboxed / brings external content) — a revision that drops them does not land and says which line was lost; every write path that can replace an existing manifest is registered and checked by tests.
 
 **Memory governance system** (four defense layers keeping the library small and valuable):
 - **Admission gate**: before creating a new memory file, an LLM checks admission rules — environment snapshots (rebuildable via fs_list) / conversation recaps (already covered by session_search) / volatile state → rejected with reason; user preferences, corrections, conventions, problem→solution lessons → accepted; user-instructed "remember this" bypasses the gate (pass `source=user` when writing)
@@ -151,8 +155,9 @@ Six incremental mechanisms covering loss-stopping within a single run, compressi
 - **Recovery note**: runs that resume with history (Time-Travel fork / session continuation) and have a workspace bound get a system note injected after the goal — history is a snapshot, not the present: verify the current real state before any externally-visible side effect (writing files, sending messages, creating issues/PRs), and never blindly repeat an action that may already have been applied; the note persists in checkpoints.
 
 **30. Runtime input & ask-back (full-duplex human-agent collaboration)**
-Two complementary channels turn "wait until it finishes" into bidirectional collaboration:
+Three complementary channels turn "wait until it finishes" into bidirectional collaboration:
 
+- **Pause / continue / revise & progress reports**: a run can be paused while it executes (what was already output is kept); after it ends, "Continue" resumes from the last saved checkpoint and the output so far; "Revise" stops the original run and carries the valid progress into a new version (the original conversation is kept; files already written and external actions are not undone); "Progress report" has the model report the stage conclusions verified so far at the next step, then continue automatically. The task center lists chats, workflows and scheduled/triggered tasks together; paused runs show as "paused".
 - **Runtime follow-ups**: sending while a run executes no longer silently starts a second parallel run — a choice bar lets the user decide: **Inject now** (the message enters that run's injection inbox and is delivered at the next step boundary through the same gate as teammate messages — never lost, never interrupting the current step, zero prefix-cache invalidation; if the follow-up changes direction significantly, the injection carries a "rewrite your todo list first" nudge and the UI shows the re-plan live) or **Queue** (auto-sent as the next continuation turn after terminal state; a queued message keeps its own session, run and attachments, so after a session switch it still goes to the original session and workspace once that run ends). Fully event-logged (`run.user_input_received/injected`).
 - **Ask-back (ask_user tool)**: the model proactively asks the user at high-impact decision points where guessing is expensive — multiple choice + recommended marker + free-text pseudo-option, multiple questions coexist with switching. Designed as a **tool, not a skill** (tool definitions are present on every request — no "should have asked but never invoked the skill" miss); shares the approval lifecycle (suspend waiting_human → human answers → resume). Guardrails: ≤3 questions per task (asking can't become an escape hatch), evaluation/automation sessions and scheduled/triggered runs never block (proceed with a stated best-guess assumption), user-configurable wait timeout (default: wait indefinitely); the "don't ask what you can look up yourself" discipline lives in the tool description (verified live: when long-term memory already held the preference, the model declined to ask and explained why). Q&A lands in checkpoints as tool results — fork from before the question to re-run with a different answer (fromSeq=0 origin replay supported when the question was the first step).
 
@@ -205,12 +210,14 @@ Open the Chat page, describe a goal in one sentence, and the agent works autonom
 - **Local file I/O**: bind a workspace folder, then list/read/write files — writes show a diff approval card first (three permission tiers: read-only / ask / auto)
 - **Command execution**: optional shell tool (every execution requires approval)
 - **Web access**: fetch any URL and read its main content; blocked pages automatically walk a recovery ladder (archived copies → same-site API → alternate sources)
-- **Runtime reliability**: stall breaker (15 consecutive / 30 cumulative identical calls force a wrap-up), truncation continuation, end-of-run drain (terminal paths never drop a runtime follow-up), startup reconciliation (in-flight runs plus dangling questions/approvals closed out), scheduled/triggered runs that never ask or wait for approval; model-written code runs inside a restricted interpreter (code-exec)
+- **Runtime reliability**: stall breaker (15 consecutive / 30 cumulative identical calls force a wrap-up), truncation continuation, unfinished-work continuation (a final answer that lists unfinished items while ≥15% of the budget remains is sent back to finish them), end-of-run drain (terminal paths never drop a runtime follow-up), startup reconciliation (in-flight runs plus dangling questions/approvals closed out), scheduled/triggered runs that never ask or wait for approval; model-written code runs inside a restricted interpreter (code-exec)
 - **Multi-agent teams**: `team_spawn` background named teammates in parallel, step-boundary messaging, shared task board (acyclic DAG + optimistic locking), `team_wait` harvesting — team-token watchdog prevents runaway
 - **Experience recall**: `session_search` full-text search across all past conversations — "that plan we discussed" hits the original trail and final answer
-- **Self-evolution**: post-run distillation drafts skill revisions from failures, new skills from complex tasks, profile additions from conversations — all human-reviewed; version history + diff + one-click rollback
+- **Self-evolution**: post-run distillation drafts skill revisions from failures, new skills from complex tasks, profile additions from conversations — all human-reviewed; version history + diff + one-click rollback; revisions, import-overwrites, accepted proposals and rollbacks may never drop a manifest's effect declarations (a revision that drops them does not land)
 - **Long-term memory**: four-layer governance (admission gate → auto-filing → consolidation → automation isolation) keeps the library small and valuable; memory is plain editable Markdown
 - **Scheduled tasks**: cron / interval / webhook triggers; with a session ID, recurring tasks land on the same conversation line forming a continuous record
+- **Task center**: chats, workflows and scheduled/triggered tasks in one paginated list — handle pending confirmations or return to the original conversation; paused runs show as "paused"
+- **Attachments**: reference files of the current workspace with `@` when starting a run; the run record keeps the list of referenced files
 - **Skill ecosystem**: 42 built-in skills + conversational creation + `coral install` npm/git packages + evolution proposals for continuous improvement
 - **SDK embedding**: `@coral/sdk` `runAgent()` runs the kernel loop without a server; `createRuntime()` brings full persistence
 - **Interface language**: one-click Chinese/English switching (sidebar and settings; preference persisted)
@@ -251,7 +258,7 @@ Verified against DeepSeek and DashScope; any OpenAI-compatible endpoint (OpenRou
 │  Web UI                                                               │
 │  Chat (agent sessions: todo list / tool cards / diff approvals /      │
 │  artifact preview) Skills (list/edit/import/conversational creation) │
-│  Tasks (v1 DAG orchestration) Settings (model/workspace/memory/budget)│
+│  Tasks (task center / DAG) Settings (model/workspace/memory/budget)   │
 └──────────────────────────────┬───────────────────────────────────────┘
                                │ REST + WS + SSE
 ┌──────────────────────────────▼───────────────────────────────────────┐
@@ -261,7 +268,8 @@ Verified against DeepSeek and DashScope; any OpenAI-compatible endpoint (OpenRou
 │  │  compression check → LLM → tool exec (Fact Gate→guards→approval)│ │
 │  │  → budget → checkpoint                                          │ │
 │  │  ├─ todo safeguards (mandatory start / skip reminder / closeout)│ │
-│  │  ├─ fake-final guards (empty answer / pending todos / rhetoric) │ │
+│  │  ├─ fake-final guards (empty answer / pending todos / rhetoric /│ │
+│  │  │  unfinished-work continuation)                                │ │
 │  │  ├─ sub-agents + team (background mates / step-boundary msg /   │ │
 │  │  │  task board / watchdog)                                       │ │
 │  │  ├─ context management (clip + shelve + summarize + cooldown)   │ │
@@ -391,7 +399,7 @@ Data stays local (`data/personalization/`); one-click wipe.
 | `research-discipline` | llm_only | Research discipline: API-first counting, historical verification, multi-source parameter identification, precision assurance methodology |
 | `web-reader` | script | Web main-content extraction (zero-dependency readability) |
 | `agent-reach` | llm_only | Multi-platform search & reading (13 platforms; needs the agent-reach CLI installed locally) |
-| `web-search` | script | Web search (three-tier backends: Tavily / SearXNG / keyless fallback) |
+| `web-search` | script | Web search (three-tier backends: Tavily / SearXNG / keyless fallback; batch queries, site restriction, fetching the top results' text) |
 | `web-digest` | script | Web summary archiving |
 | `api-finder` | llm_only | API-first strategy (quick-reference for PubChem/Wikipedia/GitHub APIs) |
 | `archive-search` | llm_only | Archive retrieval (government documents / historical databases) |
@@ -531,12 +539,12 @@ Design intent of the tiering: lightweight scenarios carry no persistence depende
 | Method | Path | Description |
 |------|------|------|
 | GET | `/api/health` · `/api/stats` · `/api/config` | Health / stats / config (keys masked) |
-| POST | `/api/runs` | Start a run (goal + sessionId + workspaceId + budget) |
+| POST | `/api/runs` | Start a run (goal + sessionId + workspaceId + budget; may carry `files` referencing workspace files, or `followUp` to continue / revise an existing run) |
 | GET | `/api/runs/:id` · `/events` · `/stream` | Detail / event delta / SSE live stream |
 | GET | `/api/runs/:id/export.md` · `/export.trajectory.jsonl` · `/artifacts` | Export run report / training trajectory (metadata + messages) / artifact list |
-| POST | `/api/runs/:id/cancel` · `/approvals/:aid` | Cancel / approval decision (scope=session supported) |
+| POST | `/api/runs/:id/cancel` · `/input` · `/approvals/:aid` | Cancel / runtime follow-up & progress report / approval decision (scope=session supported) |
 | GET/POST/PATCH/DELETE | `/api/workspaces` | Workspace CRUD + file upload / preview |
-| GET/PUT/DELETE | `/api/skills/:name` | Skill query / edit / delete (built-ins need double confirmation) |
+| GET/PUT/DELETE | `/api/skills/:name` · POST `/rollback` | Skill query / edit / delete (built-ins need double confirmation) / rollback (a revision that drops effect declarations does not land) |
 | POST | `/api/skills/import` | Import Agent Skills (directory / git URL / npm:) |
 | POST | `/api/skill-builder/sessions…` | Conversational skill creation |
 | GET/PUT/DELETE | `/api/memory…` | Memory management (same source as Settings UI) |
@@ -545,7 +553,7 @@ Design intent of the tiering: lightweight scenarios carry no persistence depende
 | GET | `/api/system/gc` · POST `/api/system/gc` | Config self-cleanup (scan / itemized confirm-and-clean) |
 | POST | `/api/prompt-optimize` | Prompt optimization |
 | GET/POST | `/api/evolution/proposals…` | Evolution proposals (list / human decision: skill revisions · new skills · profile) |
-| POST | `/api/tasks` (v1 DAG mode) | Plan → DAG → skill orchestration |
+| GET/POST | `/api/tasks` | Task center (chats / workflows / scheduled tasks in one list); v1 DAG mode: plan → DAG → skill orchestration |
 | WS | `/ws/events` | WebSocket global event stream |
 
 ---
@@ -588,6 +596,8 @@ CORAL is a **single-machine, single-user** runtime. This section answers three q
 - Web tools do not reach loopback / private / link-local / cloud-metadata addresses by default, and every redirect hop is checked; to reach a local service, allow that host under Settings → Web access.
 - The model cannot "confirm" on your behalf: marking a memory as "confirmed by the user" always needs the human, and the memory write API cannot raise a trust level.
 - Editing or deleting a built-in skill needs a one-time token issued by the server (bound to the skill and the action, void after one use); the runtime cannot obtain one.
+- A manifest's effect declarations (accepts code / sandboxed / brings external content) can only be kept when a skill is revised: manual edits, import-overwrites, accepted revision proposals and version rollbacks — whichever path drops one of these lines does not land, and says which line it was.
+- When the search skill fetches result pages, the URLs come from the search engine rather than the model's input — the script carries the same destination check as the platform (loopback / private addresses are never fetched, every redirect hop is checked), and parity tests keep the two implementations aligned.
 
 **Equivalent to the local user's full privileges**
 
@@ -600,7 +610,7 @@ CORAL is a **single-machine, single-user** runtime. This section answers three q
 - Multi-tenant or untrusted workloads — or anything after moving the listener to an untrusted network (the default is `127.0.0.1` only).
 - Defending against "the person at the keyboard" or other programs of the same user: the local API has no accounts, and that is not its goal.
 
-Tests keep the words and the code in agreement: every route is registered as read / write, every write route must reject stamped requests, every place that can send a request is registered, and none may turn certificate verification off. What this release verified — and did not — is in [docs/VERIFICATION.md](./docs/VERIFICATION.md); how to report a security problem privately is in [SECURITY.md](./SECURITY.md); finer boundaries (the DNS window, limits behind a proxy, what the sandbox can and cannot do) are under Limitations below.
+Tests keep the words and the code in agreement: every route is registered as read / write, every write route must reject stamped requests, every place that can send a request is registered, none may turn certificate verification off, and every write path that can replace an existing skill manifest is registered with how it keeps the effect declarations. What this release verified — and did not — is in [docs/VERIFICATION.md](./docs/VERIFICATION.md); how to report a security problem privately is in [SECURITY.md](./SECURITY.md); finer boundaries (the DNS window, limits behind a proxy, what the sandbox can and cannot do) are under Limitations below.
 
 ---
 

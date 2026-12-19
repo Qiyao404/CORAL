@@ -2,23 +2,26 @@
  * M1-6 先导 CLI：技能导入（正式 `coral skill import <src>` 子命令随 M4-3 的 cli.ts 落地）。
  *
  * 用法：
- *   npx tsx packages/server/src/cli/import-skill.ts <本地目录|git-url> [--overwrite]
+ *   npx tsx packages/server/src/cli/import-skill.ts <本地目录|git-url> [--overwrite] [--allow-effect-drop]
+ *   覆盖已有的技能时，新版清单不许丢掉效果声明（accepts_code / sandboxed / brings_external_content）；
+ *   确实要去掉，加 --allow-effect-drop。
  */
 import { importSkills } from '../skill-runtime/skill-importer.js';
 import { platformConfig } from '../services/config.js';
 
 async function main() {
-  const args = process.argv.slice(2).filter(a => a !== '--overwrite');
+  const args = process.argv.slice(2).filter(a => a !== '--overwrite' && a !== '--allow-effect-drop');
   const overwrite = process.argv.includes('--overwrite');
+  const allowEffectDrop = process.argv.includes('--allow-effect-drop');
   const source = args[0];
 
   if (!source) {
-    console.error('用法: import-skill <本地目录|git-url> [--overwrite]');
+    console.error('用法: import-skill <本地目录|git-url> [--overwrite] [--allow-effect-drop]');
     process.exit(1);
   }
 
   console.log(`[导入] 源: ${source}`);
-  const reports = await importSkills(source, { skillsDir: platformConfig.skillsDir, overwrite });
+  const reports = await importSkills(source, { skillsDir: platformConfig.skillsDir, overwrite, allowEffectDrop });
 
   for (const r of reports) {
     const icon = r.status === 'imported' ? '✓' : r.status === 'skipped' ? '⏭' : '✗';

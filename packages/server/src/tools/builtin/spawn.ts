@@ -213,8 +213,18 @@ export function makeSpawnTool(deps: SpawnDeps): Tool {
         },
       });
 
+      // 预算用完时说清是哪一种、用了多少：status 只给程序看，主控模型要靠它决定是减小每批的子问题还是调高预算
+      const spent = result.tokensIn + result.tokensOut;
+      const blocked = result.budgetReason === 'maxSteps'
+        ? `步数预算用尽（${result.steps}/${budget.maxSteps} 步）— 子任务没做完，不是出错`
+        : result.budgetReason === 'maxTokens'
+          ? `token 预算用尽（${spent}/${budget.maxTokens}）— 子任务没做完，不是出错`
+          : '';
       return toolOk({
         status: result.status,
+        ...(result.budgetReason ? { budgetReason: result.budgetReason } : {}),
+        budget: { maxSteps: budget.maxSteps, maxTokens: budget.maxTokens },
+        ...(blocked ? { note: blocked } : {}),
         finalContent: result.finalContent,
         steps: result.steps,
         toolCalls: result.toolCalls,

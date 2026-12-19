@@ -11,6 +11,7 @@ import {
   SkillExistsError,
   SkillNameInvalidError,
   PathTraversalError,
+  SkillEffectsDroppedError,
   manifestToFrontmatter,
 } from '../skill-runtime/skill-writer.js';
 import {
@@ -171,13 +172,14 @@ export function registerSkillRoutes(
     }
 
     try {
+      // 修订把清单里的效果声明弄丢 → 落盘函数直接拒绝（什么都没写）；确实要去掉声明要明确写 allowEffectDrop: true
       writeSkillAtomic(registry.getSkillsDir(), name, {
         frontmatter: body.frontmatter,
         promptContent: body.promptContent,
         referenceContent: body.referenceContent,
         scriptContent: body.scriptContent,
         scriptEntry: body.frontmatter.script_entry,
-      }, { overwrite: true, keepHistory: true });
+      }, { overwrite: true, keepHistory: true, allowEffectDrop: body.allowEffectDrop === true });
 
       await registry.reloadSkill(name);
       const updated = registry.getByName(name);
@@ -188,6 +190,9 @@ export function registerSkillRoutes(
       }
       if (err instanceof SkillNameInvalidError) {
         return reply.status(400).send({ error: err.message, code: err.code });
+      }
+      if (err instanceof SkillEffectsDroppedError) {
+        return reply.status(400).send({ error: err.message, code: err.code, dropped: err.dropped });
       }
       return reply.status(500).send({ error: `保存失败: ${err.message}` });
     }
@@ -243,7 +248,7 @@ export function registerSkillRoutes(
   // 回滚到指定历史版本（当前版本自动备份进 .history/ — 回滚本身可回滚）
   app.post('/api/skills/:name/rollback', async (request, reply) => {
     const { name } = request.params as any;
-    const body = (request.body || {}) as { file?: string };
+    const body = (request.body || {}) as { file?: string; allowEffectDrop?: boolean };
     if (typeof body.file !== 'string' || !body.file.trim()) {
       return reply.status(400).send({ error: '需要 file（.history 内的版本文件名）' });
     }
@@ -253,7 +258,11 @@ export function registerSkillRoutes(
       return reply.status(400).send({ error: 'Skill 名不合法' });
     }
     const { rollback } = await import('../services/skill-history-service.js');
-    const r = rollback(platformConfig.skillsDir, name, body.file);
+    const r = rollback(platformConfig.skillsDir, name, body.file, { allowEffectDrop: body.allowEffectDrop === true });
+    // 旧版本里没有当前版本的效果声明 → 不回滚（带错误码回去，界面据此提示）；确实要去掉声明要明确写 allowEffectDrop: true
+    if (!r.ok && 'dropped' in r) {
+      return reply.status(400).send({ error: r.error, code: 'SKILL_EFFECTS_DROPPED', dropped: r.dropped });
+    }
     if (!r.ok) return reply.status(404).send({ error: r.error });
     try {
       await registry.reloadSkill(name);

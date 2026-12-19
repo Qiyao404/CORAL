@@ -32,7 +32,9 @@ export function ConversationScroll({ runId, targetRunId, children }: { runId: st
   }, [runId, targetRunId]);
   return (
     <div className="relative flex-1 min-h-0">
-      <div ref={viewport} className="chat-scroll h-full overflow-y-auto" onScroll={e => {
+      {/* relative：让滚动区自己成为定位参照。回复里的绝对定位元素（如读屏文字）才会被它裁剪，
+          否则会把外层主区域撑出整段对话高度的可滚动空白，滚轮落在不滚动的区域就带动整页 */}
+      <div ref={viewport} className="chat-scroll relative h-full overflow-y-auto" onScroll={e => {
         const el = e.currentTarget;
         follow.current = el.scrollHeight - el.clientHeight - el.scrollTop <= 24;
         setAway(!follow.current);

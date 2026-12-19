@@ -227,23 +227,31 @@ describe('AgentLoop × 收工门 — 复杂任务的合理化话术被打回', (
     invoke: async (input: any) => ({ ok: true, data: { path: input.path } }),
   });
 
-  it('3 次写操作后交含话术的总结 → 打回一次；诚实重写后放行', async () => {
+  it('3 次写操作后交含话术的总结 → 话术打回一次；诚实重列不算话术，但还能做的要接着做完', async () => {
     const llm = new ScriptedLLM([
       { stopReason: 'tool_use', toolCalls: [toolCall('c1', 'fs_write', { path: 'a.md' })], content: '' },
       { stopReason: 'tool_use', toolCalls: [toolCall('c2', 'fs_write', { path: 'b.md' })], content: '' },
       { stopReason: 'tool_use', toolCalls: [toolCall('c3', 'fs_write', { path: 'c.md' })], content: '' },
       { stopReason: 'end', content: 'All done. The failing tests are a pre-existing issue, we will fix it later.' },
+      // 诚实重列：不再含话术（收工门放过），但"建议下轮补充"是预算还够、现在就能做的事 → 续跑门打回
       { stopReason: 'end', content: '## 完成\n三个文件已写入。\n\n## 未完成事项\n- 边界测试未覆盖，建议下轮补充。' },
+      { stopReason: 'tool_use', toolCalls: [toolCall('c4', 'fs_write', { path: 'edge.test.md' })], content: '' },
+      { stopReason: 'end', content: '## 完成\n三个文件已写入，边界测试已补充。' },
     ]);
     const { loop, events } = harness({ llm, tools: [writeStub()], workspaceDir: tmpDir });
     const r = await loop.run();
 
     expect(r.status).toBe('completed');
-    expect(r.finalContent).toContain('未完成事项');
-    expect(events.some(e => e.type === 'loop.gate_rejected')).toBe(true);
-    // 打回的追问进入了下一轮上下文
-    const pushbackCall = llm.calls[4];
-    expect(pushbackCall.messages.some(m => m.content?.includes('QUALITY GATE'))).toBe(true);
+    // 话术只打回一次；诚实重列没有再被当成话术
+    expect(events.filter(e => e.type === 'loop.gate_rejected')).toHaveLength(1);
+    expect(events.some(e => e.type === 'loop.gate_forced_pass')).toBe(false);
+    // 续跑门打回一次，做完的答案才是最终答案
+    expect(events.filter(e => e.type === 'loop.unfinished_rejected')).toHaveLength(1);
+    expect(r.finalContent).toContain('边界测试已补充');
+    expect(r.finalContent).not.toContain('未完成事项');
+    // 两段打回的话都进入了下一轮上下文
+    expect(llm.calls[4].messages.some(m => m.content?.includes('QUALITY GATE'))).toBe(true);
+    expect(llm.calls[5].messages.some(m => m.content?.includes('UNFINISHED WORK'))).toBe(true);
   });
 
   it('连续 3 次话术 → 强制放行 + 告警事件（门防偷懒不防交付）', async () => {

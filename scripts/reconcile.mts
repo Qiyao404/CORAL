@@ -98,11 +98,28 @@ export function parseSkillList(markdown: string): DocList {
   return parseListUnder(markdown, /^###\s+(?:内置\s*Skill\s*清单|内置技能|Built-in[ -]Skills?)\s*[（(][^）)]*[）)]/i);
 }
 
-/** 磁盘上的技能：skills/ 下一级目录里带 SKILL.md 的 */
+/** git 索引里的技能清单文件（skills/<名字>/SKILL.md）；不在 git 仓库里时返回 null */
+function trackedSkillManifests(root: string): Set<string> | null {
+  try {
+    const out = execFileSync('git', ['ls-files', '--cached', '-z', '--', 'skills'], { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+    return new Set(out.split('\0').filter(Boolean));
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 磁盘上随仓库发布的内置技能：skills/ 下一级目录里带 SKILL.md、且这份清单在 git 索引里的。
+ * 服务直接跑在仓库里时，运行时新建的技能也会落在 skills/ 下——没加进仓库的不算（README 的清单对的是"随仓库发布"）。
+ * 不在 git 仓库里（比如下载的压缩包）：退回"全部带清单的目录"。
+ * 不能拿清单里的 source 判断：随仓库发布的技能里也有写着 source: user 的。
+ */
 export function listSkillDirs(root: string = REPO_ROOT): string[] {
   const dir = join(root, 'skills');
+  const tracked = trackedSkillManifests(root);
   return readdirSync(dir, { withFileTypes: true })
     .filter(e => e.isDirectory() && !e.name.startsWith('.') && existsSync(join(dir, e.name, 'SKILL.md')))
+    .filter(e => tracked === null || tracked.has(`skills/${e.name}/SKILL.md`))
     .map(e => e.name)
     .sort();
 }

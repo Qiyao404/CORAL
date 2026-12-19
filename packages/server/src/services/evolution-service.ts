@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync, copyFil
 import { join, resolve, dirname } from 'path';
 import { parseSkillMd } from '../skill-runtime/skill-resolver.js';
 import { validateSkillName } from '../skill-runtime/skill-writer.js';
+import { droppedEffectDeclarations, readSkillFrontmatter, effectsDroppedMessage } from '../skill-runtime/skill-effects.js';
 import { applyProfileInsights, type ProfileInsight } from './user-profile-service.js';
 import type { FilesystemSkillRegistry } from '../skill-runtime/filesystem-registry.js';
 
@@ -339,7 +340,7 @@ export class EvolutionService {
   }
 
   /** 用户裁决：接受 → 落地（技能写盘 + 热重载 / 画像并入）；拒绝 → 归档 */
-  async decide(id: string, accept: boolean): Promise<{ ok: boolean; message: string }> {
+  async decide(id: string, accept: boolean, opts: { allowEffectDrop?: boolean } = {}): Promise<{ ok: boolean; message: string }> {
     const p = this.proposals.find(x => x.id === id);
     if (!p) return { ok: false, message: '提议不存在' };
     if (p.status !== 'pending') return { ok: false, message: `提议已处于 ${p.status} 状态` };
@@ -351,8 +352,23 @@ export class EvolutionService {
         const skillDir = resolve(this.deps.skillsDir, name);
         const target = join(skillDir, 'SKILL.md');
         const content = String(p.content);
-        if (parseSkillMd(skillDir, content)?.name !== name) {
+        const proposed = parseSkillMd(skillDir, content);
+        if (proposed?.name !== name) {
           return { ok: false, message: '技能清单无效或名称不匹配，提议仍待处理' };
+        }
+        // 修订稿把现有清单里的效果声明弄丢了 → 不落地（这些声明决定模型代码要不要人工审批、外部内容带不带
+        // 来源标记，见 skill-effects.ts）。修订稿是模型整份重写的清单，提示词没点名要保留的行就会丢。
+        // 放在一切落盘动作之前。这份修订稿没法改，也不直接作废——提议卡随"待裁决"列表清空而整体消失，
+        // 作废的话拒绝的原因就看不到了；留在列表里，由用户点「拒绝」归档
+        if (p.kind === 'skill_revision' && existsSync(target) && !opts.allowEffectDrop) {
+          const dropped = droppedEffectDeclarations(readSkillFrontmatter(target), {
+            accepts_code: proposed.acceptsCode,
+            sandboxed: proposed.sandboxed,
+            brings_external_content: proposed.bringsExternalContent,
+          });
+          if (dropped.length > 0) {
+            return { ok: false, message: `${effectsDroppedMessage(name, dropped)} 这份修订提议没法采纳，仍待处理（原技能未改动）——请点「拒绝」归档。` };
+          }
         }
         mkdirSync(skillDir, { recursive: true });
         // 旧版备份进 .history/（存在才备份）

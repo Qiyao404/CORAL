@@ -49,4 +49,10 @@ describe('buildSandboxEnv — 沙箱环境变量白名单（M0-6 / A13）', () =
       ['CORAL_AGENT_ID', 'CORAL_SKILL_NAME', 'CORAL_TASK_ID', 'PYTHONIOENCODING', 'PYTHONUNBUFFERED'].sort()
     );
   });
+
+  it('抓正文用的放行名单（CORAL_SEARCH_FETCH_ALLOWED_HOSTS）不透传——真实运行里技能脚本只抓公网，那个变量只给黑盒测试用', () => {
+    const hostHasIt = buildSandboxEnv({ name: 'web-search' }, { taskId: 't', agentId: 'a' }, { ...BASE, CORAL_SEARCH_FETCH_ALLOWED_HOSTS: '127.0.0.1:3001' });
+    expect(hostHasIt.CORAL_SEARCH_FETCH_ALLOWED_HOSTS).toBeUndefined();
+    expect(hostHasIt.CORAL_SEARXNG_URL).toBeUndefined();   // 白名单里的变量照旧：宿主没配就不出现
+  });
 });

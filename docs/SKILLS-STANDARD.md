@@ -91,6 +91,7 @@ description: >-
 | `human_gate` | ❌ | boolean | 是否需要人工审批 |
 | `accepts_code` | ❌ | boolean | 入参包含**模型生成的代码**（而非纯数据）。必须同时声明 `sandboxed`，否则工具层拒绝执行 |
 | `sandboxed` | ❌ | boolean | 技能脚本内部实现了执行沙箱（文件 / 进程 / 网络动作被拦截）。声明式契约，由技能自身负责 |
+| `brings_external_content` | ❌ | boolean | 技能把来源不可控的外部内容（网页、搜索结果）带回上下文。声明后，本次运行随后写入的记忆按"外部来源"记录 |
 | `estimated_duration_ms` | ❌ | number | 预计执行时间（毫秒） |
 | `cost_level` | ❌ | string | 成本等级：`low` / `medium` / `high` |
 | `status` | ❌ | string | 状态：`stable` / `beta` / `experimental` |
@@ -594,6 +595,8 @@ tags: [数据转换, JSON, 格式化]
 - [ ] `input_schema` 和 `output_schema` 定义完整
 - [ ] `execution_mode` 设置正确
 - [ ] 执行模型代码的技能同时声明了 `accepts_code` 与 `sandboxed`
+- [ ] `input_schema` 里写的每个参数、必填项，脚本都真的认（清单会原样变成模型看到的参数定义）
+- [ ] 修订已有的技能时，原有的 `accepts_code` / `sandboxed` / `brings_external_content` 原样保留——弄丢了保存会被拒
 - [ ] `cost_level` 和 `estimated_duration_ms` 合理评估
 - [ ] `status` 反映当前稳定程度
 - [ ] `tags` 覆盖主要搜索词

@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { mkdtempSync, rmSync, mkdirSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -75,6 +76,51 @@ describe('解析：README 里的清单', () => {
     const text = '共 25 个内置工具，25 built-in tools，另有 42 个技能 / 42-skill / 42 skills，图里写 Skills (42)';
     expect(countClaims(text)).toEqual({ builtinTools: [25], skills: [42] });
     expect(countClaims('版本 2.8.3 与 12345 无关')).toEqual({ builtinTools: [], skills: [] });
+  });
+});
+
+describe('数磁盘上随仓库发布的内置技能', () => {
+  // 这一项对的是 README 的"内置技能清单"，也就是"随仓库发布"的技能。服务直接跑在仓库里时，运行时新建的技能
+  // 也会落在 skills/ 下——那些没加进仓库，README 不列，对账也不该算（否则本地永远是红的）。
+  // 判断依据是 git 索引，不是清单里的 source：随仓库发布的技能里也有写着 source: user 的。
+  let root: string;
+  beforeAll(() => {
+    root = mkdtempSync(join(tmpdir(), 'coral-reconcile-skills-'));
+    const skill = (name: string, source: string) => {
+      mkdirSync(join(root, 'skills', name), { recursive: true });
+      writeFileSync(join(root, 'skills', name, 'SKILL.md'), `---\nname: ${name}\n${source}---\n\n# ${name}\n`, 'utf-8');
+    };
+    skill('alpha', '');                                   // 随仓库发布
+    skill('delta', 'source: user\n');                     // 随仓库发布、但清单写着 source: user（仓库里真实存在）
+    skill('beta', 'source: user\n');                      // 运行时新建、没加进仓库
+    mkdirSync(join(root, 'skills', 'no-manifest'), { recursive: true });
+    mkdirSync(join(root, 'skills', '.history', 'alpha'), { recursive: true });
+    writeFileSync(join(root, 'skills', '.history', 'alpha', 'SKILL.md'), '---\nname: alpha\n---\n\n旧版\n', 'utf-8');
+    const git = (args: string[]) => execFileSync('git', args, { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+    git(['init', '-q']);
+    git(['add', 'skills/alpha/SKILL.md', 'skills/delta/SKILL.md']);
+  });
+  afterAll(() => rmSync(root, { recursive: true, force: true }));
+
+  it('只数 git 索引里的：运行时新建的、没有清单的目录、隐藏目录都不算；清单写着 source: user 但已发布的照算', () => {
+    expect(listSkillDirs(root)).toEqual(['alpha', 'delta']);
+  });
+
+  it('加进索引之后才开始算（要发布一个新技能，就得同时把它写进 README）', () => {
+    execFileSync('git', ['add', 'skills/beta/SKILL.md'], { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+    expect(listSkillDirs(root)).toEqual(['alpha', 'beta', 'delta']);
+  });
+
+  it('不在 git 仓库里 → 退回"全部带清单的目录"', () => {
+    const plain = mkdtempSync(join(tmpdir(), 'coral-reconcile-plain-'));
+    try {
+      mkdirSync(join(plain, 'skills', 'one'), { recursive: true });
+      writeFileSync(join(plain, 'skills', 'one', 'SKILL.md'), '---\nname: one\nsource: user\n---\n', 'utf-8');
+      mkdirSync(join(plain, 'skills', 'two'), { recursive: true });
+      expect(listSkillDirs(plain)).toEqual(['one']);
+    } finally {
+      rmSync(plain, { recursive: true, force: true });
+    }
   });
 });
 

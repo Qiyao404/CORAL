@@ -17,11 +17,12 @@ export function registerEvolutionRoutes(app: FastifyInstance, evolution: Evoluti
 
   app.post('/api/evolution/proposals/:id/decide', async (request, reply) => {
     const { id } = request.params as any;
-    const body = (request.body || {}) as { accept?: boolean };
+    const body = (request.body || {}) as { accept?: boolean; allowEffectDrop?: boolean };
     if (typeof body.accept !== 'boolean') {
       return reply.status(400).send({ error: '需要 accept（boolean）' });
     }
-    const r = await evolution.decide(String(id), body.accept);
+    // 修订稿把现有技能的效果声明弄丢的，采纳时会被拒；确实要去掉声明要明确写 allowEffectDrop: true
+    const r = await evolution.decide(String(id), body.accept, { allowEffectDrop: body.allowEffectDrop === true });
     if (!r.ok) return reply.status(400).send({ error: r.message });
     return r;
   });

@@ -1,6 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import type { SkillBuilderService } from '../services/skill-builder-service.js';
-import { SkillExistsError } from '../skill-runtime/skill-writer.js';
+import { SkillExistsError, SkillEffectsDroppedError } from '../skill-runtime/skill-writer.js';
 
 export function registerSkillBuilderRoutes(app: FastifyInstance, service: SkillBuilderService) {
   // 创建会话
@@ -75,6 +75,10 @@ export function registerSkillBuilderRoutes(app: FastifyInstance, service: SkillB
     } catch (err: any) {
       if (err instanceof SkillExistsError) {
         return reply.status(409).send({ error: err.message, code: err.code });
+      }
+      // 覆盖提交把已有技能的效果声明弄丢了（生成器的清单里本来就写不了这几行）：落盘函数拒绝，这里带上错误码
+      if (err instanceof SkillEffectsDroppedError) {
+        return reply.status(400).send({ error: err.message, code: err.code, dropped: err.dropped });
       }
       return reply.status(400).send({ error: err.message });
     }

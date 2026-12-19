@@ -7,6 +7,7 @@ import { tmpdir } from 'os';
 import { join, resolve, basename, relative } from 'path';
 import matter from 'gray-matter';
 import { validateSkillName } from './skill-writer.js';
+import { droppedEffectDeclarations, readSkillFrontmatter, effectsDroppedMessage } from './skill-effects.js';
 import type { SkillSource } from '../types/index.js';
 
 const execFileAsync = promisify(execFile);
@@ -27,6 +28,8 @@ export interface ImportOptions {
   skillsDir: string;
   /** 同名已存在时覆盖（旧版备份进 skills/.history/） */
   overwrite?: boolean;
+  /** 明确允许覆盖时丢掉效果声明（accepts_code / sandboxed / brings_external_content）；缺省不允许，该技能导入失败 */
+  allowEffectDrop?: boolean;
 }
 
 export interface ImportReport {
@@ -323,6 +326,16 @@ function importOne(skillDir: string, options: ImportOptions, originalSource: str
     report.status = 'skipped';
     report.warnings.push(`技能 "${name}" 已存在（overwrite=true 可覆盖）`);
     return report;
+  }
+
+  // 覆盖已有的技能：效果声明只许保留，不许在新版里悄悄丢掉（与落盘函数是同一条规矩，见 skill-effects.ts）
+  if (existsSync(targetDir) && !options.allowEffectDrop) {
+    const dropped = droppedEffectDeclarations(readSkillFrontmatter(join(targetDir, 'SKILL.md')), fm);
+    if (dropped.length > 0) {
+      report.status = 'failed';
+      report.error = effectsDroppedMessage(name, dropped);
+      return report;
+    }
   }
 
   // 临时目录组装 → 原子换入（含 .history 备份，与 writeSkillAtomic 同约定）

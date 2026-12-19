@@ -2,6 +2,10 @@ import { existsSync, mkdirSync, renameSync, rmSync, writeFileSync, statSync, cpS
 import { dirname, join, resolve, isAbsolute } from 'path';
 import matter from 'gray-matter';
 import type { ParsedSkillManifest } from '../types/index.js';
+import { droppedEffectDeclarations, readSkillFrontmatter, SkillEffectsDroppedError } from './skill-effects.js';
+
+// 守卫抛的就是这个错；从落盘函数这里一并导出，调用方不必再认一个模块
+export { SkillEffectsDroppedError } from './skill-effects.js';
 
 /** 合法 Skill 名（DESIGN §5.5）：kebab-case，2-41 字符 */
 const NAME_REGEX = /^[a-z][a-z0-9-]{1,40}$/;
@@ -34,6 +38,11 @@ export interface WriteOptions {
   overwrite?: boolean;
   /** 是否在覆盖前把旧 SKILL.md 拷贝到 .history/ 下，便于回滚（P2，默认开启） */
   keepHistory?: boolean;
+  /**
+   * 明确允许这次覆盖丢掉效果声明（accepts_code / sandboxed / brings_external_content，见 skill-effects.ts）。
+   * 缺省不允许：修订把这几行弄丢 → 抛 SkillEffectsDroppedError，什么都没写。
+   */
+  allowEffectDrop?: boolean;
 }
 
 /**
@@ -81,6 +90,13 @@ export function writeSkillAtomic(
 
   if (existsSync(targetDir) && !options.overwrite) {
     throw new SkillExistsError(`Skill "${name}" 已存在`);
+  }
+
+  // 覆盖已有的技能：效果声明只许保留，不许在修订里悄悄丢掉（见 skill-effects.ts）。
+  // 放在一切落盘动作之前——被拒时旧文件、备份、临时目录都不动。
+  if (existsSync(targetDir) && !options.allowEffectDrop) {
+    const dropped = droppedEffectDeclarations(readSkillFrontmatter(join(targetDir, 'SKILL.md')), payload.frontmatter);
+    if (dropped.length > 0) throw new SkillEffectsDroppedError(name, dropped);
   }
 
   // 1. 先在 tmp 目录构建完整的 Skill 内容

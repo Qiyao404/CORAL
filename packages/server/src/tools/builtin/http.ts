@@ -135,11 +135,16 @@ export const httpFetchTool: Tool = {
     const page = fetched.page;
 
     if (page.binary) {
+      // PDF 是最常见的"其实读得到"的二进制：直接指路，模型就不会拿通用抓取去撞
+      const pdf = page.pdf === true || /\bpdf\b/i.test(page.contentType);
       return toolOk({
         status: page.status, ok: page.ok, url: page.url, contentType: page.contentType,
         binary: true,
+        ...(pdf ? { binaryKind: 'pdf' } : {}),
         byteLength: page.byteLength,
-        note: '二进制响应体未回传（可用 shell_run + curl 落盘处理）',
+        note: pdf
+          ? 'PDF 文件未回传。要读它的内容：先在可写工作区里用 shell_run 执行 curl -L -o 文件名.pdf 该地址 把文件存下来，再用 pdf-reader 技能提取文字；或者找同一份内容的网页版。'
+          : '二进制响应体未回传（可用 shell_run + curl 落盘处理）',
       });
     }
     const focus = typeof input?.focus === 'string' ? input.focus.trim() : '';
@@ -155,8 +160,9 @@ export const httpFetchTool: Tool = {
       );
     }
     ctx.runState?.set('external.read', true); // 同上：外部内容进入了上下文
+    const blocked = page.ok ? fetchBlockNotes(page.text, page.status, String(input?.method ?? 'GET').toUpperCase()) : [];
     return toolOk(
-      { status: page.status, ok: page.ok, url: page.url, contentType: page.contentType, body: page.text, truncated: page.truncated, byteLength: page.byteLength },
+      { status: page.status, ok: page.ok, url: page.url, contentType: page.contentType, body: page.text, truncated: page.truncated, byteLength: page.byteLength, ...(blocked.length ? { notes: blocked } : {}) },
       display
     );
   },
@@ -175,6 +181,8 @@ export interface FetchedPage {
   byteLength: number;
   truncated: boolean;
   binary: boolean;
+  /** 二进制里是不是 PDF（看内容类型，也看文件头） */
+  pdf?: boolean;
 }
 
 export type FetchOutcome = { ok: true; page: FetchedPage } | { ok: false; result: ToolResult };
@@ -284,6 +292,7 @@ export async function fetchWithRecovery(
       byteLength: read.byteLength,
       truncated: read.kind === 'text' ? read.truncated : false,
       binary: read.kind === 'binary',
+      ...(read.kind === 'binary' && read.pdf ? { pdf: true } : {}),
     },
   };
 }
@@ -402,7 +411,50 @@ function sleep(ms: number, signal: AbortSignal): Promise<boolean> {
 
 type BodyRead =
   | { kind: 'text'; text: string; byteLength: number; truncated: boolean }
-  | { kind: 'binary'; byteLength: number };
+  | { kind: 'binary'; byteLength: number; pdf: boolean };
+
+/** 是不是 PDF：内容类型写了 pdf，或首块以 PDF 文件头（%PDF-）开头 */
+function isPdfBody(firstChunk: Uint8Array, contentType: string): boolean {
+  return /\bpdf\b/i.test(contentType) || Buffer.from(firstChunk.subarray(0, 5)).toString('latin1') === '%PDF-';
+}
+
+/** 人机验证 / 反爬质询页的标题：整条标题就是这句，或以它开头再接分隔符（只在标题里找，正文里提到不算） */
+const CHALLENGE_TITLE_RE =
+  /^(?:just a moment\.{3}|attention required!?(?:\s*\|\s*cloudflare)?|access denied(?:\s*\|.*)?)$|^(?:百度安全验证|安全验证|验证码|人机验证|请完成安全验证|滑块验证|拖动验证)(?:$|[-_|—\s])/i;
+/** 质询页才有的脚本 / 控件特征与提示语 */
+const CHALLENGE_MARK_RE =
+  /_cf_chl_opt|cdn-cgi\/challenge-platform|challenge-platform\/|g-recaptcha|h-captcha|data-sitekey\s*=|px-captcha|arkose|funcaptcha|geetest|极验|百度安全验证|请完成安全验证|请完成下方验证|拖动滑块|滑块验证|滑动验证|请输入验证码|输入图中字符|verify (?:that )?you are (?:a )?human|are you a robot/i;
+const CHALLENGE_NOTE = '这像是人机验证 / 反爬质询页，不是目标内容 — 不要重试同一地址；改用搜索摘要、其他来源或该站点的接口';
+
+/**
+ * 这一页是不是人机验证 / 反爬质询页。传原始 HTML 字符串，或解析后的 { title, text }。
+ * 只认硬特征：验证服务自己的脚本与控件、页面让人去验证的提示语、以及"整条标题就是那句"的标题——
+ * 所以一篇讲验证码的百科条目不会被误判。
+ */
+export function detectChallengePage(page: string | { title?: string; text?: string }): boolean {
+  let title: string;
+  let body: string;
+  if (typeof page === 'string') {
+    title = /<title[^>]*>([\s\S]*?)<\/title>/i.exec(page)?.[1]?.trim() ?? '';
+    body = page;
+  } else {
+    title = (page.title ?? '').trim();
+    body = page.text ?? '';
+  }
+  if (!title && !body.trim()) return false;
+  if (title && CHALLENGE_TITLE_RE.test(title)) return true;
+  return CHALLENGE_MARK_RE.test(body.slice(0, 40_000));
+}
+
+/** 状态码算成功、其实没拿到内容时，给模型一句能直接换路的话（非 HTML 响应那一支；网页那一支在 pageResult 里） */
+function fetchBlockNotes(text: string, status: number, method: string): string[] {
+  const out: string[] = [];
+  if (method !== 'HEAD' && text.trim() === '') {
+    out.push(`响应体为空（HTTP ${status}）— 这通常不是页面内容，而是站点的反爬或异步应答；不要重复抓取同一地址，改用搜索摘要或其他来源`);
+  }
+  if (detectChallengePage(text)) out.push(CHALLENGE_NOTE);
+  return out;
+}
 
 /**
  * 读取响应体：流式、超限即断（审查 P2：原 response.text() 先全量进内存，大响应 OOM）；
@@ -438,7 +490,7 @@ async function readBody(response: Response, method: string, ctx: ToolContext): P
       // 二进制嗅探：首块前 8KB 出现 NUL 即判二进制
       if (chunks.length === 1 && Buffer.from(chunks[0].subarray(0, 8192)).includes(0)) {
         await reader.cancel().catch(() => {});
-        return { kind: 'binary', byteLength: total };
+        return { kind: 'binary', byteLength: total, pdf: isPdfBody(chunks[0], response.headers.get('content-type') ?? '') };
       }
     }
   } finally {
@@ -681,9 +733,12 @@ export function pageResult(
 
   if (page.foldedRegions > 0) notes.push(`已折叠 ${page.foldedRegions} 处导航链接区（这些链接仍在 links 里，带 nav 标记）`);
   if (page.hiddenDroppedChars > 0) notes.push(`已忽略 ${page.hiddenDroppedChars} 字符的隐藏内容（站点内嵌的数据或模板，不是给人读的）`);
+  // 状态码成功、内容却是质询页：比"页面文字很少"更具体，先判它
+  const challenged = base.ok && detectChallengePage({ title: page.title, text: page.text });
+  if (challenged) notes.push(CHALLENGE_NOTE);
   if (base.status === 401 || base.status === 403 || base.status === 429) {
     notes.push(`目标站点拒绝访问（HTTP ${base.status}）— 不要重复抓取同一地址；改用搜索摘要、存档副本或其他来源`);
-  } else if (base.ok && page.text.length < 300 && page.links.length < 10 && base.byteLength > 5000) {
+  } else if (!challenged && base.ok && page.text.length < 300 && page.links.length < 10 && base.byteLength > 5000) {
     // 几乎没有文字也没有链接才是空壳；通篇是链接的目录页文字本来就少
     notes.push('页面几乎没有可读文字 — 内容很可能要由浏览器执行脚本后才出现。可以改用搜索摘要、该站点的接口或存档副本；若已连接浏览器抓取类工具可改用它');
   }

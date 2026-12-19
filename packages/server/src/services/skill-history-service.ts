@@ -1,6 +1,7 @@
 import { existsSync, readFileSync, readdirSync, copyFileSync, writeFileSync, mkdirSync, renameSync, unlinkSync, statSync } from 'fs';
 import { join, resolve, basename } from 'path';
 import { unifiedDiff } from '../tools/diff.js';
+import { droppedEffectDeclarations, readSkillFrontmatter, effectsDroppedMessage, type EffectDeclaration } from '../skill-runtime/skill-effects.js';
 
 /**
  * 技能版本历史与回滚 — 演化提议"接受"之后的安全网：
@@ -95,7 +96,18 @@ export function listHistory(skillsDir: string, skillName: string): { versions: S
   return { versions, current };
 }
 
-export function rollback(skillsDir: string, skillName: string, historyFile: string): { ok: true; restoredFrom: string; backedUpAs: string } | { ok: false; error: string } {
+export type RollbackResult =
+  | { ok: true; restoredFrom: string; backedUpAs: string }
+  | { ok: false; error: string }
+  // 要恢复的旧版本里没有当前版本的效果声明（dropped = 丢了哪几行）；见 skill-effects.ts
+  | { ok: false; error: string; dropped: EffectDeclaration[] };
+
+export function rollback(
+  skillsDir: string,
+  skillName: string,
+  historyFile: string,
+  opts: { allowEffectDrop?: boolean } = {},
+): RollbackResult {
   const skillDir = resolve(skillsDir, skillName);
   const currentPath = join(skillDir, 'SKILL.md');
   const histDir = join(skillDir, '.history');
@@ -118,6 +130,13 @@ export function rollback(skillsDir: string, skillName: string, historyFile: stri
     return { ok: false, error: `历史版本不存在: ${historyFile}` };
   }
   const restoring = readFileSync(src, 'utf-8');
+  // 回滚是用旧清单整份替换当前清单——旧版本里没有的效果声明，回滚后就没了。这些声明决定模型代码
+  // 要不要人工审批、外部内容带不带来源标记（见 skill-effects.ts），所以不许被旧版本悄悄带掉。
+  // 放在备份之前：被拒时当前文件、历史目录都不动
+  const dropped = droppedEffectDeclarations(readSkillFrontmatter(currentPath), readSkillFrontmatter(src));
+  if (dropped.length > 0 && !opts.allowEffectDrop) {
+    return { ok: false, error: effectsDroppedMessage(skillName, dropped), dropped };
+  }
   // 当前版本先备份（回滚可回滚）
   let backedUpAs = '';
   mkdirSync(histDir, { recursive: true });

@@ -111,3 +111,49 @@ export function todoGatePushback(undone: Array<{ content: string; status: string
     `then write the real final answer. Only if truly blocked, finish with a "## 未完成事项" section naming what remains and why.`
   );
 }
+
+// ─── 未完成事项续跑（诚实列出未完成事项是对的；能做而不做才拦）────────────────
+
+/** 步数与 token 预算至少还剩这一比例才打回：剩下的不够真做事，打回只会撞预算上限 */
+export const UNFINISHED_MIN_LEFT = 0.15;
+
+const UNFINISHED_HEADING_RE =
+  /^[ \t]{0,3}(?:#{1,6}[ \t]*|\*\*)[^*\n#:：]{0,16}(?:(?:未完成事项|未竟事项)|(?:unfinished (?:items?|work|business)|remaining work|what(?:[`’']s| is) (?:left|not done)|not (?:yet )?done)\b)/im;
+
+/**
+ * 最终答复里有没有"未完成事项"这一节。只认标题行和加粗起头的行；正文里提到这句话不算。
+ * 这正是系统提示要求的诚实汇报格式，所以出现它 = 模型自己承认有活没干完。
+ */
+export function listsUnfinishedWork(text: string): boolean {
+  const t = String(text ?? '');
+  return t.trim() !== '' && UNFINISHED_HEADING_RE.test(t);
+}
+
+/** 预算用量：上限为 null = 没设上限 */
+export interface BudgetUsage {
+  steps: number;
+  maxSteps: number | null;
+  tokens: number;
+  maxTokens: number | null;
+}
+
+/** 步数与 token 预算是否都还有富余（没设上限的那一维不算拖累） */
+export function hasRoomToContinue(u: BudgetUsage): boolean {
+  const left = (used: number, max: number | null) => max === null || max <= 0 || (max - used) / max >= UNFINISHED_MIN_LEFT;
+  return left(u.steps, u.maxSteps) && left(u.tokens, u.maxTokens);
+}
+
+/** 续跑打回的话：说清预算还剩多少、还能打回几次、接下来做什么 */
+export function unfinishedPushback(u: BudgetUsage, remaining: number): string {
+  const stepsText = u.maxSteps === null || u.maxSteps <= 0 ? `${u.steps} used, no step cap` : `${u.steps} of ${u.maxSteps} steps used`;
+  const tokensText = u.maxTokens === null || u.maxTokens <= 0 ? `${u.tokens} used, no token cap` : `${Math.round((u.tokens / u.maxTokens) * 100)}% of the token budget used`;
+  return (
+    `[system] FINAL ANSWER LISTS UNFINISHED WORK THAT CAN STILL BE DONE. Your answer has an "未完成事项" section, ` +
+    `but this run still has room to work (${stepsText}; ${tokensText}). You have ${remaining} chance(s).\n` +
+    `Go through every listed item. If it can still be pursued with the tools and budget available, do it now: ` +
+    `try another source or route, split an oversized sub-task, or give a sub-agent a budget that fits the work ` +
+    `(a sub-agent that ended "budget_exceeded" ran out of steps (maxSteps) or tokens (maxTokens), not of things to do). ` +
+    `Keep in the unfinished list only what is truly blocked — a site or tool that refuses, information nobody has published, ` +
+    `a capability this runtime does not have — and state the concrete blocker for each. Then write the final answer.`
+  );
+}
