@@ -36,13 +36,24 @@ export const OUTBOUND_EXITS: Readonly<Record<string, OutboundExit>> = {
     what: '命令行自检：访问本机服务的健康接口',
     guard: '人运行的命令，只发 GET',
   },
+  'packages/server/src/skill-runtime/sandbox-env.ts': {
+    what: '脚本沙箱的环境变量：把代理组件的位置递给技能脚本（只解析路径，不加载、不发请求）',
+    guard: '解析不到就不给；真正发请求的是技能脚本，各自登记并把守',
+  },
   'skills/arxiv-daily/scripts/main.mjs': { what: '论文速递：访问公开的论文接口', guard: SKILL_INPUT_GUARD },
   'skills/github-repo-report/scripts/main.mjs': { what: '仓库报告：访问代码托管平台的公开接口', guard: '主机写死；' + SKILL_INPUT_GUARD },
   'skills/information-filter/scripts/normalize.py': { what: '信息筛选：抓取列表里各网址的标题与摘要', guard: SKILL_INPUT_GUARD },
   'skills/web-digest/scripts/main.mjs': { what: '网页摘要：抓取给定的网址', guard: SKILL_INPUT_GUARD },
-  'skills/web-reader/scripts/main.mjs': { what: '网页阅读：抓取给定的网址', guard: SKILL_INPUT_GUARD },
+  'skills/web-reader/scripts/main.mjs': {
+    what: '网页阅读：抓取给定的网址（走代理或直连），跟随跳转',
+    guard: SKILL_INPUT_GUARD + '；跳转的每一跳在脚本内查（换了主机的必须是公网地址，见 skills/_lib/proxy-fetch.mjs）',
+  },
   'skills/web-search/scripts/main.mjs': {
     what: '联网搜索：访问搜索服务；可选把搜索结果页的正文抓回来',
     guard: '搜索后端地址写死；结果页的网址来自搜索引擎（入参检查看不到）→ ' + IN_SCRIPT_GUARD,
+  },
+  'skills/_lib/proxy-fetch.mjs': {
+    what: '技能脚本共用的"带代理的 fetch"零件（web-reader 经它发请求）',
+    guard: '只提供通道、不决定访问哪里——调用它的脚本各自登记并把守；本机 / 内网地址与 NO_PROXY 里的主机不走代理；证书校验照常',
   },
 };

@@ -1,4 +1,6 @@
 import { describe, it, expect } from 'vitest';
+import { existsSync } from 'fs';
+import { isAbsolute } from 'path';
 import { buildSandboxEnv } from '../sandbox-env.js';
 
 const BASE: Record<string, string | undefined> = {
@@ -35,6 +37,11 @@ describe('buildSandboxEnv — 沙箱环境变量白名单（M0-6 / A13）', () =
     expect(env.APPDATA).toBeUndefined();
   });
 
+  it('代理设置 CORAL_HTTP_PROXY 也透传——http_fetch 读的就是它，自己发请求的技能脚本要能读到同一份设置', () => {
+    const withProxy = buildSandboxEnv({ name: 'web-reader' }, { taskId: 't1', agentId: 'a1' }, { ...BASE, CORAL_HTTP_PROXY: 'http://127.0.0.1:22307' });
+    expect(withProxy.CORAL_HTTP_PROXY).toBe('http://127.0.0.1:22307');
+  });
+
   it('平台上下文以 CORAL_* 注入并覆盖宿主同名变量；Python 编码强制', () => {
     expect(env.CORAL_SKILL_NAME).toBe('my-skill');
     expect(env.CORAL_TASK_ID).toBe('t1');
@@ -46,8 +53,13 @@ describe('buildSandboxEnv — 沙箱环境变量白名单（M0-6 / A13）', () =
   it('空 baseEnv 也能产出最小可用环境（仅注入项）', () => {
     const minimal = buildSandboxEnv({ name: 'x' }, { taskId: 't', agentId: 'a' }, {});
     expect(Object.keys(minimal).sort()).toEqual(
-      ['CORAL_AGENT_ID', 'CORAL_SKILL_NAME', 'CORAL_TASK_ID', 'PYTHONIOENCODING', 'PYTHONUNBUFFERED'].sort()
+      ['CORAL_AGENT_ID', 'CORAL_PROXY_MODULE', 'CORAL_SKILL_NAME', 'CORAL_TASK_ID', 'PYTHONIOENCODING', 'PYTHONUNBUFFERED'].sort()
     );
+  });
+
+  it('代理组件的位置也递过去：平台自己解析到的那一份（文件存在）——技能装在别处时，从脚本自己的位置往上找不到依赖', () => {
+    expect(isAbsolute(env.CORAL_PROXY_MODULE!)).toBe(true);
+    expect(existsSync(env.CORAL_PROXY_MODULE!)).toBe(true);
   });
 
   it('抓正文用的放行名单（CORAL_SEARCH_FETCH_ALLOWED_HOSTS）不透传——真实运行里技能脚本只抓公网，那个变量只给黑盒测试用', () => {

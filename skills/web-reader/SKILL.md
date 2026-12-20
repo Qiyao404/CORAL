@@ -1,6 +1,6 @@
 ---
 name: web-reader
-version: "1.2.0"
+version: "1.3.0"
 description: >-
   Fetch a web page with a desktop-browser client and extract its main readable content as Markdown
   (title, body with headings/lists, optional links). http_fetch already returns readable text + links
@@ -13,6 +13,7 @@ capabilities:
   - web_scraping
   - content_extraction
   - readability
+brings_external_content: true
 input_schema:
   type: object
   required: [url]
@@ -75,6 +76,8 @@ source: user
 
 抓取指定网页并抽取「正文」——过滤导航/广告/脚本，输出 Markdown 格式的标题、正文与可选外链。
 
+> 模型在运行时只看得到本清单开头的 `description` 与 `input_schema`（它们就是工具定义）；下面正文的读者是维护者。改 `description` 会改变模型什么时候选这个技能，改之前先想清楚。
+
 ## 什么时候用
 
 `http_fetch` 默认已经把网页转成可读正文（`text` + `links` + `meta`），多数页面直接用它即可，不必再走本技能。本技能用于两种情况：
@@ -95,6 +98,8 @@ source: user
 3. **仅对可重试错误做内部重试**：`network_error` / `timeout` / `http_5xx` 按指数退避重试（默认 2 次；装不进 45s 总超时就提前停止）；**403 及其他 4xx 绝不重试**——同参数重打反爬站点只会更糟。
 4. **截断**：正文按 `max_chars`（默认 20000）截断，置 `truncated: true` 并返回 `total_chars`。不要把数万字符原文直接灌给调用方（实测曾产生 86862 字符的结果，调用方被迫走证据分页）。需要全文时调用方可调大 `max_chars`，或改用 `http_fetch` + `evidence_read`。
 5. **降级而非报错**：抓取成功但没识别出正文容器时，返回去标签纯文本（同样截断）并置 `extraction: "raw"`；只有连抓取都失败才返回 `error`。
+6. **代理**：与 `http_fetch` 读同一份设置（`CORAL_HTTP_PROXY`，其次 `HTTPS_PROXY` / `HTTP_PROXY`），需要代理才能访问的站点同样抓得到；本机 / 内网地址与 `NO_PROXY` 里列出的主机直连。代理用不上时（Node 22 以下、组件缺失、地址不合法）照常直连，并在超时 / 连接失败的说明里写明"本次是直连"。
+7. **跳转**：最多跟随 5 跳。同一主机（端口相同）的跳转照常跟随；换了主机的每一跳先查地址，跳到本机 / 内网 / 链路本地的不跟（按 `blocked` 报告）。入参里的网址由技能执行器检查过，但"公开网页把请求引到本机接口"这一跳它看不到。
 
 ## 失败说明与调用方动作
 
@@ -109,11 +114,15 @@ source: user
 | `http_5xx` | true | 隔一拍再试 1 次，仍失败换源 |
 | `dns_error` | false | 域名不可达，换源 |
 
-> 教训（来自实际故障）：过去所有网络错误都被统一标成「不可重试的脚本错误」（就是一句 `fetch failed`），调用方仍对同一 URL 连续 3–4 次以完全相同的参数重打，全部浪费。
-> 这一版之前，本说明书写着"分类错误 + 重试 + 超时 + 截断"，脚本却一直是最初的简版——说明与实现脱节，模型拿到的始终是裸错误字符串。
+跳转被拦、重定向超过 5 跳、3xx 没给去向，都按不可重试处理。
+
+> 教训（来自实际故障）：
+> - 过去所有网络错误都被统一标成「不可重试的脚本错误」（就是一句 `fetch failed`），调用方仍对同一 URL 连续 3–4 次以完全相同的参数重打，全部浪费。
+> - 代理与跳转这两条是后来补的：脚本此前一直直连，同一个网址 `http_fetch` 抓得到、本技能抓不到（一次真实任务里对同一站点两次超时，`http_fetch` 二十一次全部成功）；跳转也不查地址，公开网页能把请求引到本机接口。
+> - 一次平台推荐的修订把简介从「`http_fetch` 的备用手段」改成「用户给了网址就用」，还写了脚本并没有的 `retryable` 标记——简介是模型选工具的唯一依据，改它之前先拿真实任务的数据看一眼。
 
 ## 调用方须知
 
 - 同一 URL 的调用方级重试 ≤ 1 次，且必须改变参数（提高 `timeout_ms` 或换 `user_agent`）。
-- 收到 `blocked` 即视为该站点不可抓：研究类任务应转向多源交叉验证（其他评测页 / 官方页），而不是死磕单页。
+- 收到 `blocked` 即视为该站点不可抓：研究类任务应转向多源交叉验证（别的来源 / 官方页），而不是死磕单页。
 - 需要完整 HTML 或分页读取时请直接用 `http_fetch`（必要时传 `raw: true`）；本技能定位是「干净的 Markdown 正文」。

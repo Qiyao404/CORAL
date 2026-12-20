@@ -14,10 +14,11 @@ const REPO_ROOT = fileURLToPath(new URL('../../../../../', import.meta.url));
 const SCAN_DIRS = ['packages/server/src', 'packages/sdk/src', 'skills'];
 const SCRIPT_EXT = /\.(ts|mts|mjs|js|cjs|py|sh)$/;
 
-/** "发请求"的写法（JS / TS 与 Python） */
+/** "发请求"的写法（JS / TS 与 Python）。经共用的请求零件（skills/_lib/proxy-fetch.mjs）发请求也算——调用方照样要登记
+ *  （只认 import 语句：出口清单自己的登记表里也写着这个文件名，那不是发请求） */
 const NETWORK_CALL = [
   /\bfetch\s*\(/, /\bhttps?\.request\s*\(/, /\bhttps?\.get\s*\(/, /\bnet\.(connect|createConnection)\s*\(/,
-  /\bnew\s+WebSocket\s*\(/, /\baxios\b/, /\bundici\b/, /\bnode-fetch\b/,
+  /\bnew\s+WebSocket\s*\(/, /\baxios\b/, /\bundici\b/, /\bnode-fetch\b/, /(?:from|import\s*\()\s*['"][^'"]*proxy-fetch\.mjs['"]/,
   /\brequests\.(get|post|put|patch|delete|head|request|Session)\b/, /\burlopen\s*\(/, /\bhttpx\./, /\baiohttp\./,
   /http\.client\.(HTTPS?Connection)/,
 ];

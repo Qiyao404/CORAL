@@ -1,3 +1,4 @@
+import { createRequire } from 'node:module';
 import type { ParsedSkillManifest } from '../types/index.js';
 
 /**
@@ -15,6 +16,9 @@ const SANDBOX_ENV_WHITELIST: ReadonlySet<string> = new Set([
   // 代理：脚本外呼网络需要（见 USE.md「代理友好」设计）
   'HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY', 'ALL_PROXY',
   'http_proxy', 'https_proxy', 'no_proxy', 'all_proxy',
+  // 平台自己的代理设置：http_fetch 读的就是它——自己发请求的技能脚本（web-reader 等）要能读到同一份，
+  // 否则同一个网址 http_fetch 抓得到、技能脚本抓不到
+  'CORAL_HTTP_PROXY',
   // CORAL 政策采集类 Skill 读取的扩展变量（.env）
   'POLICY_NO_PROXY_DOMAINS', 'POLICY_FORCE_DIRECT',
   // 审查 P2：企业 MITM 代理环境的 CA 证书（缺了 = 沙箱内 TLS 握手静默失败、采集 0 条）
@@ -24,6 +28,17 @@ const SANDBOX_ENV_WHITELIST: ReadonlySet<string> = new Set([
   // Windows 上 Python 管道输出默认 ANSI 代码页 — 中文输出直接 UnicodeEncodeError
   'PYTHONUTF8', 'PYTHONIOENCODING',
 ]);
+
+/** 平台自己用的代理组件（undici）的入口文件，技能脚本按需加载（skills/_lib/proxy-fetch.mjs）。
+ *  技能可能装在别处（自定义技能目录、安装包布局），从脚本自己的位置往上找不到依赖——所以由平台把自己解析到的那一份的位置递过去。
+ *  只解析路径、不加载；平台自己都解析不到就不给（脚本会照常直连，并在失败说明里写明原因） */
+const PROXY_MODULE: string | undefined = (() => {
+  try {
+    return createRequire(import.meta.url).resolve('undici');
+  } catch {
+    return undefined;
+  }
+})();
 
 export function buildSandboxEnv(
   manifest: Pick<ParsedSkillManifest, 'name'>,
@@ -41,6 +56,8 @@ export function buildSandboxEnv(
   env.CORAL_SKILL_NAME = manifest.name;
   env.CORAL_TASK_ID = ctx.taskId;
   env.CORAL_AGENT_ID = ctx.agentId;
+  // 代理组件在哪：与上面透传的代理设置配套，技能脚本才知道去哪儿加载它
+  if (PROXY_MODULE) env.CORAL_PROXY_MODULE = PROXY_MODULE;
 
   // Python 输出编码与无缓冲（stderr 实时进度协议依赖）
   env.PYTHONIOENCODING = 'utf-8';
