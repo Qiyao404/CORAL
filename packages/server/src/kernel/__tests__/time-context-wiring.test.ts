@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import { mkdtempSync, rmSync, mkdirSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
@@ -69,26 +69,34 @@ describe('RunEngine 装配 · 时间提醒', () => {
       () => ({ stopReason: 'end', content: '完成' }),
     ]);
     (engine as any).deps.llm = llm;
-    const { runId } = engine.startRun({ goal: '看看这周有什么安排' });
-    for (let i = 0; i < 60; i++) {
-      await new Promise(r => setTimeout(r, 200));
-      if (['completed', 'failed'].includes((engine as any).deps.runStore.get(runId).status)) break;
+    // 钉住时钟（只钉 Date，定时器照常走）：时间注记里的"已用时"按真实时钟算，不钉的话偶尔跨过 1 毫秒（0 → 1），
+    // 断言就成了掷硬币——机器忙的时候尤其容易
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-12-21T09:30:00+08:00'));
+    try {
+      const { runId } = engine.startRun({ goal: '看看这周有什么安排' });
+      for (let i = 0; i < 60; i++) {
+        await new Promise(r => setTimeout(r, 200));
+        if (['completed', 'failed'].includes((engine as any).deps.runStore.get(runId).status)) break;
+      }
+      // 前提：run 正常完成，模型至少被调用了一次
+      expect((engine as any).deps.runStore.get(runId).status).toBe('completed');
+      expect(llm.calls.length).toBeGreaterThanOrEqual(1);
+
+      const first = llm.calls[0].messages;
+      const notes = first.filter(m => String(m.content).startsWith('[system] Time context: it is now '));
+      expect(notes).toHaveLength(1);
+      expect(notes[0].content).toMatch(NOTE_RE);
+      // 排在最后：模型调用前看到的最后一条就是它（在目标之后）
+      expect(first[first.length - 1].content).toBe(notes[0].content);
+
+      const evs = (engine as any).deps.eventStore.listByRun(runId, 0, 500) as Array<{ type: string; payload: Record<string, any> }>;
+      const timeEvents = evs.filter(e => e.type === 'loop.time_context');
+      expect(timeEvents).toHaveLength(1);
+      expect(timeEvents[0].payload.elapsedMs).toBe(0);
+    } finally {
+      vi.useRealTimers();
     }
-    // 前提：run 正常完成，模型至少被调用了一次
-    expect((engine as any).deps.runStore.get(runId).status).toBe('completed');
-    expect(llm.calls.length).toBeGreaterThanOrEqual(1);
-
-    const first = llm.calls[0].messages;
-    const notes = first.filter(m => String(m.content).startsWith('[system] Time context: it is now '));
-    expect(notes).toHaveLength(1);
-    expect(notes[0].content).toMatch(NOTE_RE);
-    // 排在最后：模型调用前看到的最后一条就是它（在目标之后）
-    expect(first[first.length - 1].content).toBe(notes[0].content);
-
-    const evs = (engine as any).deps.eventStore.listByRun(runId, 0, 500) as Array<{ type: string; payload: Record<string, any> }>;
-    const timeEvents = evs.filter(e => e.type === 'loop.time_context');
-    expect(timeEvents).toHaveLength(1);
-    expect(timeEvents[0].payload.elapsedMs).toBe(0);
   });
 });
 
