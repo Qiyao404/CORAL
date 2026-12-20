@@ -192,7 +192,8 @@ describe('加载代理组件：先按脚本自己的位置找，找不到用平�
       const env = { CORAL_HTTP_PROXY: 'http://127.0.0.1:7890', CORAL_PROXY_MODULE: file };
       const api = await loadUndiciWithFallback({ tryLocal: missing, env });
       expect(typeof api.ProxyAgent).toBe('function');
-      const px = await createProxyFetch({ env, nodeVersion: process.versions.node, loadUndici: () => loadUndiciWithFallback({ tryLocal: missing, env }) });
+      // 这组测的是"去哪儿加载"，不是版本门槛——版本号写死成 22，在任何 Node 版本上结论都一样（门槛另有用例）
+      const px = await createProxyFetch({ env, nodeVersion: '22.20.0', loadUndici: () => loadUndiciWithFallback({ tryLocal: missing, env }) });
       expect(px.proxyActive).toBe(true);
       expect(px.note).toBe('');
       expect(globalThis.__coralFakeProxyAgents.at(-1)?.uri).toBe('http://127.0.0.1:7890');
@@ -206,7 +207,7 @@ describe('加载代理组件：先按脚本自己的位置找，找不到用平�
   it('自己找不到、平台也没给位置 → 把"找不到"抛出去（调用方据此写明"加载不了代理组件"）', async () => {
     await expect(loadUndiciWithFallback({ tryLocal: missing, env: {} })).rejects.toThrow("Cannot find package 'undici'");
     const px = await createProxyFetch({
-      env: { CORAL_HTTP_PROXY: 'http://127.0.0.1:7890' }, nodeVersion: process.versions.node,
+      env: { CORAL_HTTP_PROXY: 'http://127.0.0.1:7890' }, nodeVersion: '22.20.0',
       loadUndici: () => loadUndiciWithFallback({ tryLocal: missing, env: {} }),
     });
     expect(px.proxyActive).toBe(false);
