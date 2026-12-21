@@ -3,7 +3,7 @@ import { createServer } from 'node:http';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createProxyFetch, loadUndiciWithFallback, parseNoProxy, proxyUrlFromEnv, redirectHopAllowed, shouldBypassProxy } from './proxy-fetch.mjs';
+import { createProxyFetch, followRedirects, followRefusalText, loadUndiciWithFallback, parseNoProxy, proxyUrlFromEnv, redirectHopAllowed, shouldBypassProxy } from './proxy-fetch.mjs';
 
 /**
  * 带代理的 fetch（技能脚本版）。守住三件事：
@@ -218,6 +218,97 @@ describe('加载代理组件：先按脚本自己的位置找，找不到用平�
   it('自己找得到 → 不看平台给的位置', async () => {
     const api = await loadUndiciWithFallback({ tryLocal: async () => fakeUndici(), env: { CORAL_PROXY_MODULE: 'Z:/no/such/file.cjs' } });
     expect(typeof api.fetch).toBe('function');
+  });
+});
+
+describe('followRedirects：发请求并跟随跳转，每一跳先查地址', () => {
+  /** 假的"发一个请求"：按地址查表应答——字符串 = 302 到那里；{ status } = 只回状态码；没登记 = 200。
+   *  调用超过 50 次就报错：实现要是没了跳转次数上限，这里会先于"死循环"把用例变红 */
+  const fakeRequest = (script = {}) => {
+    const calls = [];
+    const request = async (url, init) => {
+      if (calls.length >= 50) throw new Error('请求次数超过预期（跳转次数上限没生效？）');
+      calls.push({ url: String(url), redirect: init.redirect });
+      const step = script[String(url)];
+      if (step === undefined) return new Response('ok', { status: 200 });
+      if (typeof step === 'string') return new Response(null, { status: 302, headers: { location: step } });
+      return new Response(null, step);
+    };
+    return { request, calls };
+  };
+
+  it('没有跳转：只发一次；请求里写的是"手动跟随"——跳转由这里管，不交给底层自动跟', async () => {
+    const { request, calls } = fakeRequest();
+    const r = await followRedirects(request, 'http://192.0.2.10/a');
+    expect(r.response.status).toBe(200);
+    expect(r.refused).toBeUndefined();
+    expect(calls).toEqual([{ url: 'http://192.0.2.10/a', redirect: 'manual' }]);
+  });
+
+  it('同一主机的跳转照常跟随；换了主机的公网地址也跟随', async () => {
+    const { request, calls } = fakeRequest({
+      'http://192.0.2.10/a': '/b',
+      'http://192.0.2.10/b': 'http://198.51.100.7/c',
+    });
+    const r = await followRedirects(request, 'http://192.0.2.10/a');
+    expect(r.response.status).toBe(200);
+    expect(calls.map(c => c.url)).toEqual(['http://192.0.2.10/a', 'http://192.0.2.10/b', 'http://198.51.100.7/c']);
+  });
+
+  it('跳到本机 / 内网 → 不跟：refused.kind = destination，说明是哪一类', async () => {
+    const { request, calls } = fakeRequest({ 'http://192.0.2.10/a': 'http://127.0.0.1:65535/secret' });
+    const r = await followRedirects(request, 'http://192.0.2.10/a');
+    expect(r.response).toBeUndefined();
+    expect(r.refused.kind).toBe('destination');
+    expect(r.refused.verdict.category).toBe('loopback');
+    expect(followRefusalText(r.refused)).toContain('本机');
+    expect(calls).toHaveLength(1);   // 被拦下的那一跳没有发出去
+  });
+
+  it('跳到非 http(s) 的地址 → 不跟', async () => {
+    const { request } = fakeRequest({ 'http://192.0.2.10/a': 'ftp://192.0.2.10/x' });
+    const r = await followRedirects(request, 'http://192.0.2.10/a');
+    expect(r.refused.kind).toBe('destination');
+    expect(followRefusalText(r.refused)).toContain('不是 http(s)');
+  });
+
+  it('超过上限 → refused.kind = too-many；一共发了"上限 + 1"次就停', async () => {
+    const { request, calls } = fakeRequest({ 'http://192.0.2.10/loop': '/loop' });
+    const r = await followRedirects(request, 'http://192.0.2.10/loop', {}, { maxRedirects: 3 });
+    expect(r.refused.kind).toBe('too-many');
+    expect(followRefusalText(r.refused)).toContain('重定向超过 3 跳');
+    expect(calls).toHaveLength(4);
+  });
+
+  it('跳转地址不合法 → refused.kind = invalid-location', async () => {
+    const { request } = fakeRequest({ 'http://192.0.2.10/a': 'http://[::1' });
+    const r = await followRedirects(request, 'http://192.0.2.10/a');
+    expect(r.refused.kind).toBe('invalid-location');
+    expect(followRefusalText(r.refused)).toContain('跳转地址无效');
+  });
+
+  it('3xx 却没给去向 → 把这个响应原样返回，由调用方按状态码处理', async () => {
+    const { request, calls } = fakeRequest({ 'http://192.0.2.10/a': { status: 302 } });
+    const r = await followRedirects(request, 'http://192.0.2.10/a');
+    expect(r.refused).toBeUndefined();
+    expect(r.response.status).toBe(302);
+    expect(calls).toHaveLength(1);
+  });
+
+  it('每跟一跳调用一次 onHop（脚本拿它写日志）', async () => {
+    const { request } = fakeRequest({ 'http://192.0.2.10/a': '/b' });
+    const hops = [];
+    await followRedirects(request, 'http://192.0.2.10/a', {}, { onHop: next => hops.push(next.host) });
+    expect(hops).toEqual(['192.0.2.10']);
+  });
+
+  it('发请求时带上的请求头与超时信号每一跳都原样带着', async () => {
+    const inits = [];
+    const request = async (url, init) => { inits.push(init); return new Response('ok'); };
+    const controller = new AbortController();
+    await followRedirects(request, 'http://192.0.2.10/a', { headers: { 'User-Agent': 'x' }, signal: controller.signal });
+    expect(inits[0].headers).toEqual({ 'User-Agent': 'x' });
+    expect(inits[0].signal).toBe(controller.signal);
   });
 });
 

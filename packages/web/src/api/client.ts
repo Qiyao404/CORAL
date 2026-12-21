@@ -1,5 +1,24 @@
 const BASE_URL = '/api';
 
+/** 技能提议改动说明里的一条：文字由界面按中英文字典渲染（code + params） */
+export type ExplainNoticeCode =
+  | 'NEW_SKILL' | 'DRAFT_INVALID' | 'MODEL_VISIBLE_CHANGED' | 'MODEL_VISIBLE_UNCHANGED' | 'BODY_IS_THE_INSTRUCTION'
+  | 'PARAM_ADDED' | 'PARAM_REMOVED' | 'PARAM_NOT_READ_BY_SCRIPT' | 'EFFECT_ADDED' | 'EFFECT_REMOVED'
+  | 'DESCRIPTION_TOO_LONG' | 'SCRIPT_ENTRY_CHANGED' | 'SCRIPT_MISSING' | 'VERSION_UNCHANGED';
+export interface ExplainNotice { code: ExplainNoticeCode; level: 'info' | 'warn'; params?: Record<string, string> }
+/** 采纳之前平台算出来的事实：模型看得到的部分变了没有、清单各部分的变化、风险、怎么回滚 */
+export interface SkillChangeExplanation {
+  kind: 'skill_revision' | 'skill_new';
+  skillName: string;
+  modelVisible: boolean;
+  parts: { description: boolean; inputSchema: boolean; effects: boolean; body: boolean; version: boolean };
+  before: { version: string; description: string; inputSchema: Record<string, any> } | null;
+  after: { version: string; description: string; inputSchema: Record<string, any>; executionMode: string };
+  lines: { added: number; removed: number };
+  notices: ExplainNotice[];
+  rollback: { historyVersions: number };
+}
+
 interface RequestOptions extends RequestInit {
   /**
    * 编辑 / 删除内置 Skill 时传技能名：先取一枚服务端签发的一次性令牌（绑定技能与动作、用一次就作废），
@@ -108,6 +127,9 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ accept }),
     }),
+  /** 技能提议的改动说明：采纳之前给用户看的事实（平台算出来的，只读） */
+  getEvolutionProposalExplanation: (id: string) =>
+    request<{ explanation: SkillChangeExplanation }>(`/evolution/proposals/${encodeURIComponent(id)}/explain`),
 
   // 技能版本历史与回滚（演化提议的安全网）
   getSkillHistory: (name: string) =>

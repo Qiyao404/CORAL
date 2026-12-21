@@ -8,11 +8,11 @@
 //  · 抓取成功但没识别出正文容器 → 降级为去标签文本（extraction: "raw"），不报错
 //  · 走代理：与 http_fetch 读同一份设置（CORAL_HTTP_PROXY / HTTPS_PROXY …）；本机与内网地址照常直连。
 //    此前脚本一直是直连——同一个网址 http_fetch 抓得到、本脚本抓不到（真实任务里对同一站点两次超时）
-//  · 跳转最多跟 5 跳；换了主机的每一跳先查地址，跳到本机 / 内网的不跟。入参里的网址平台查过，
-//    但"公开网页把人引到本机接口"这一跳，入参检查看不到
+//  · 跳转最多跟 5 跳；换了主机的每一跳先查地址，跳到本机 / 内网的不跟（由共用零件 proxy-fetch.mjs 负责）。入参里的网址
+//    平台查过，但"公开网页把人引到本机接口"这一跳，入参检查看不到
 import { emitProgress, emitLog } from '../../_lib/coral-progress.mjs';
 import { extractReadable } from '../../_lib/readability.mjs';
-import { createProxyFetch, redirectHopAllowed, redirectRefusalText } from '../../_lib/proxy-fetch.mjs';
+import { createProxyFetch, followRedirects, followRefusalText } from '../../_lib/proxy-fetch.mjs';
 
 const DEFAULT_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
 const DEFAULT_TIMEOUT_MS = 10_000;
@@ -22,7 +22,6 @@ const MAX_RETRIES = 3;
 const DEFAULT_MAX_CHARS = 20_000;
 const SCRIPT_TIMEOUT_MS = 45_000;
 const MAX_REDIRECTS = 5;
-const REDIRECT = new Set([301, 302, 303, 307, 308]);
 
 // 代理要在发第一个请求之前定好；收尾时要关掉（见文件末尾），不然连接会拖住进程不让它退出
 const proxy = await createProxyFetch();
@@ -105,42 +104,26 @@ async function main() {
     http_5xx: '服务端临时故障；隔一拍再试 1 次，仍失败换源',
   };
 
-  /** 发一次请求：跟随最多 MAX_REDIRECTS 跳，整趟（含所有跳转）共用一个时限。返回 { res } 或 { fail } */
+  /** 发一次请求：跟随最多 MAX_REDIRECTS 跳（逐跳查地址由共用零件负责），整趟共用一个时限。返回 { res } 或 { fail } */
   async function requestOnce() {
-    const signal = AbortSignal.timeout(timeoutMs);
-    let current = url;
-    for (let hop = 0; ; hop++) {
-      const init = {
-        headers: {
-          'User-Agent': userAgent,
-          Accept: 'text/html,application/xhtml+xml',
-          'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
-        },
-        redirect: 'manual',
-        signal,
-      };
-      // 该走代理的走代理通道，本机 / 内网地址直连（代理没生效时就是普通的直连）
-      const res = await proxy.request(current, init);
-      if (!REDIRECT.has(res.status)) return { res };
-      await res.body?.cancel().catch(() => {});
-      const location = res.headers.get('location');
-      if (!location) return { res }; // 3xx 却没给去向：交给上面按 HTTP 状态报错
-      let next;
-      try {
-        next = new URL(location, current);
-      } catch {
-        return { fail: { type: 'bad_url', retryable: false, text: `跳转地址无效（${location.slice(0, 80)}）` } };
-      }
-      if (hop >= MAX_REDIRECTS) {
-        return { fail: { type: 'http_4xx', retryable: false, text: `重定向超过 ${MAX_REDIRECTS} 跳（疑似循环跳转）: ${hostOf(url)} — 换源，勿重试` } };
-      }
-      const verdict = await redirectHopAllowed(current, next);
-      if (!verdict.ok) {
-        return { fail: { type: 'blocked', retryable: false, text: `${redirectRefusalText(verdict)} — 不跟随；不要重打同一 URL，改用替代来源或存档副本` } };
-      }
-      emitLog(`跟随跳转 → ${hostOf(next.href)}`, 'info');
-      current = next.href;
-    }
+    const init = {
+      headers: {
+        'User-Agent': userAgent,
+        Accept: 'text/html,application/xhtml+xml',
+        'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
+      },
+      signal: AbortSignal.timeout(timeoutMs),
+    };
+    // 该走代理的走代理通道，本机 / 内网地址直连（代理没生效时就是普通的直连）
+    const r = await followRedirects(proxy.request, url, init, {
+      maxRedirects: MAX_REDIRECTS,
+      onHop: next => emitLog(`跟随跳转 → ${hostOf(next.href)}`, 'info'),
+    });
+    if (!r.refused) return { res: r.response };
+    // 没跟下去，按原因归类：目标地址不允许是 blocked（不可重试）；超过上限按 4xx；跳转地址不合法按 bad_url
+    if (r.refused.kind === 'invalid-location') return { fail: { type: 'bad_url', retryable: false, text: followRefusalText(r.refused) } };
+    if (r.refused.kind === 'too-many') return { fail: { type: 'http_4xx', retryable: false, text: `${followRefusalText(r.refused)} — 换源，勿重试` } };
+    return { fail: { type: 'blocked', retryable: false, text: `${followRefusalText(r.refused)} — 不跟随；不要重打同一 URL，改用替代来源或存档副本` } };
   }
 
   // 重试的总耗时不能撞上脚本的 45 秒总超时：给抽取留 2 秒，装不下下一次（退避 + 请求超时）就不重试了

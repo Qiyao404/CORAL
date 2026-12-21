@@ -159,3 +159,42 @@ export function redirectRefusalText(verdict) {
   if (verdict.category === 'scheme') return `跳转后的地址不是 http(s)（${verdict.host}）`;
   return `跳转后的地址属于${CATEGORY_LABEL[verdict.category] ?? verdict.category}（${verdict.host}）`;
 }
+
+const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
+
+/**
+ * 发请求并跟随跳转（最多 maxRedirects 跳）。跳转不交给底层自动跟——每一跳先过 redirectHopAllowed。
+ *   request      怎么发单个请求（通常就是 proxy.request）；这里每次都以 redirect: 'manual' 调它
+ *   onHop        每跟一跳回调一次（next 是 URL 对象），脚本拿它写日志
+ * 返回二选一：
+ *   { response }  最终响应（不是跳转；或者 3xx 却没给去向——原样交回，由调用方按状态码处理）
+ *   { refused }   没跟下去的原因，kind 是：'invalid-location' 跳转地址不合法 | 'too-many' 超过上限 | 'destination' 目标地址不允许
+ */
+export async function followRedirects(request, firstUrl, init = {}, { maxRedirects = 5, onHop } = {}) {
+  let current = String(firstUrl);
+  for (let hop = 0; ; hop++) {
+    const res = await request(current, { ...init, redirect: 'manual' });
+    if (!REDIRECT_STATUSES.has(res.status)) return { response: res };
+    await res.body?.cancel().catch(() => {});
+    const location = res.headers.get('location');
+    if (!location) return { response: res };
+    let next;
+    try {
+      next = new URL(location, current);
+    } catch {
+      return { refused: { kind: 'invalid-location', detail: location.slice(0, 80) } };
+    }
+    if (hop >= maxRedirects) return { refused: { kind: 'too-many', detail: new URL(firstUrl).host, maxRedirects } };
+    const verdict = await redirectHopAllowed(current, next);
+    if (!verdict.ok) return { refused: { kind: 'destination', verdict } };
+    if (onHop) onHop(next);
+    current = next.href;
+  }
+}
+
+/** followRedirects 没跟下去时的说明 */
+export function followRefusalText(refused) {
+  if (refused.kind === 'invalid-location') return `跳转地址无效（${refused.detail}）`;
+  if (refused.kind === 'too-many') return `重定向超过 ${refused.maxRedirects} 跳（疑似循环跳转）: ${refused.detail}`;
+  return redirectRefusalText(refused.verdict);
+}

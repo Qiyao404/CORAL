@@ -22,6 +22,8 @@ export interface OutboundExit {
 const SKILL_INPUT_GUARD = '技能执行器把入参里出现的全部网址过一遍目的地检查（本机 / 内网地址一律拒绝）';
 /** 网址不是来自入参的技能脚本：平台那一层看不到它要访问的地址，脚本自己带一份同款目的地检查 */
 const IN_SCRIPT_GUARD = '脚本内的同款目的地检查（skills/_lib/outbound-guard.mjs，与平台那份有对照用例钉在一起）：本机 / 内网地址一律拒绝，每一跳重定向都查';
+/** 经共用零件发请求的技能脚本：代理设置与逐跳检查集中在一处（哪些脚本直连、为什么，由出口清单的测试盯着） */
+const SHARED_FETCH_GUARD = '经 skills/_lib/proxy-fetch.mjs 发请求（读与 http_fetch 同一份代理设置，跳转逐站查地址）';
 
 export const OUTBOUND_EXITS: Readonly<Record<string, OutboundExit>> = {
   'packages/server/src/tools/builtin/http.ts': {
@@ -40,20 +42,17 @@ export const OUTBOUND_EXITS: Readonly<Record<string, OutboundExit>> = {
     what: '脚本沙箱的环境变量：把代理组件的位置递给技能脚本（只解析路径，不加载、不发请求）',
     guard: '解析不到就不给；真正发请求的是技能脚本，各自登记并把守',
   },
-  'skills/arxiv-daily/scripts/main.mjs': { what: '论文速递：访问公开的论文接口', guard: SKILL_INPUT_GUARD },
-  'skills/github-repo-report/scripts/main.mjs': { what: '仓库报告：访问代码托管平台的公开接口', guard: '主机写死；' + SKILL_INPUT_GUARD },
+  'skills/arxiv-daily/scripts/main.mjs': { what: '论文速递：访问公开的论文接口', guard: '接口地址写死；' + SHARED_FETCH_GUARD },
+  'skills/github-repo-report/scripts/main.mjs': { what: '仓库报告：访问代码托管平台的公开接口', guard: '接口地址写死；' + SKILL_INPUT_GUARD + '；' + SHARED_FETCH_GUARD },
   'skills/information-filter/scripts/normalize.py': { what: '信息筛选：抓取列表里各网址的标题与摘要', guard: SKILL_INPUT_GUARD },
-  'skills/web-digest/scripts/main.mjs': { what: '网页摘要：抓取给定的网址', guard: SKILL_INPUT_GUARD },
-  'skills/web-reader/scripts/main.mjs': {
-    what: '网页阅读：抓取给定的网址（走代理或直连），跟随跳转',
-    guard: SKILL_INPUT_GUARD + '；跳转的每一跳在脚本内查（换了主机的必须是公网地址，见 skills/_lib/proxy-fetch.mjs）',
-  },
+  'skills/web-digest/scripts/main.mjs': { what: '网页摘要：抓取给定的网址（走代理或直连），跟随跳转', guard: SKILL_INPUT_GUARD + '；' + SHARED_FETCH_GUARD },
+  'skills/web-reader/scripts/main.mjs': { what: '网页阅读：抓取给定的网址（走代理或直连），跟随跳转', guard: SKILL_INPUT_GUARD + '；' + SHARED_FETCH_GUARD },
   'skills/web-search/scripts/main.mjs': {
     what: '联网搜索：访问搜索服务；可选把搜索结果页的正文抓回来',
-    guard: '搜索后端地址写死；结果页的网址来自搜索引擎（入参检查看不到）→ ' + IN_SCRIPT_GUARD,
+    guard: '搜索后端地址写死、直连（真实对照：经代理的结果更差，所以不代理）；结果页的网址来自搜索引擎（入参检查看不到）→ ' + IN_SCRIPT_GUARD,
   },
   'skills/_lib/proxy-fetch.mjs': {
-    what: '技能脚本共用的"带代理的 fetch"零件（web-reader 经它发请求）',
+    what: '技能脚本共用的"带代理的 fetch"零件（网页阅读、网页摘要、论文速递、仓库报告经它发请求）',
     guard: '只提供通道、不决定访问哪里——调用它的脚本各自登记并把守；本机 / 内网地址与 NO_PROXY 里的主机不走代理；证书校验照常',
   },
 };

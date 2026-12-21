@@ -71,6 +71,8 @@ beforeAll(async () => {
       res.writeHead(302, { location: u.searchParams.get('to') ?? '/' }); res.end();
     } else if (path === '/hop-scheme') {
       res.writeHead(302, { location: 'ftp://127.0.0.1/x' }); res.end();
+    } else if (path === '/hop-bad') {
+      res.writeHead(302, { location: 'http://[::1' }); res.end();   // 跳转地址本身解析不了
     } else if (path === '/nolocation') {
       res.writeHead(302); res.end();
     } else {
@@ -275,14 +277,23 @@ describe('web-reader 脚本 · 跳转的每一站都查地址', () => {
     expect(hits.get('/hop-out')).toBe(1);
   });
 
-  it('重定向超过 5 跳 → 停下报错，不无限跟随', async () => {
+  it('重定向超过 5 跳 → 按 4xx 报错、不重试，不无限跟随', async () => {
     hits.set('/loop', 0);
     const started = Date.now();
-    const r = await run({ url: `${base}/loop`, retries: 0 });
+    const r = await run({ url: `${base}/loop` });   // 默认会重试 2 次：超过上限不算可重试
     expect(Date.now() - started).toBeLessThan(5000);
+    expect(r.error).toMatch(/^\[http_4xx\] /);
     expect(r.error).toContain('重定向超过 5 跳');
     expect(hits.get('/loop')).toBe(6);   // 第一次 + 跟了 5 跳
   }, 15_000);
+
+  it('跳转地址本身不合法 → [bad_url]，说清是跳转地址的问题；只请求了一次', async () => {
+    hits.set('/hop-bad', 0);
+    const r = await run({ url: `${base}/hop-bad` });
+    expect(r.error).toMatch(/^\[bad_url\] /);
+    expect(r.error).toContain('跳转地址无效');
+    expect(hits.get('/hop-bad')).toBe(1);
+  });
 
   it('3xx 却没给跳转地址 → 按 HTTP 状态报错', async () => {
     const r = await run({ url: `${base}/nolocation`, retries: 0 });

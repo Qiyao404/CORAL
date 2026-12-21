@@ -14,7 +14,8 @@ CORAL 运行时本身：
 - 内置工具（`packages/server/src/tools/builtin/`）与出站检查（`packages/server/src/security/`）
 - 技能运行时与代码执行沙箱（`skills/code-exec`）
 - 技能清单的效果声明守卫（`packages/server/src/skill-runtime/skill-effects.ts`：修订、导入覆盖、采纳提议、版本回滚都不许弄丢 `accepts_code` / `sandboxed` / `brings_external_content`）
-- 脚本技能自己发请求时带的目的地检查（例如联网搜索技能抓结果页：`skills/_lib/outbound-guard.mjs`）
+- 脚本技能自己发请求时带的目的地检查（`skills/_lib/outbound-guard.mjs`；跟随跳转的逐跳检查在共用零件 `skills/_lib/proxy-fetch.mjs`）
+- 技能提议采纳前的改动说明（`packages/server/src/services/skill-change-explainer.ts`：只读地算出"模型看得到的部分变不变"、清单与脚本对不对得上、怎么回滚）
 - 前端（`packages/web/`）
 
 典型的、欢迎报告的问题：网页里的提示词注入让模型绕过守卫改到了本机数据；出站检查被绕过（重定向、域名解析、等价地址写法）；某条路径替换技能清单时绕过了效果声明守卫；代码执行沙箱被逃逸；别的网页能连上事件通道或操作本机接口。

@@ -33,6 +33,7 @@ export const ROUTE_REGISTRY: Readonly<Record<string, RouteClass>> = {
   // 事件流（SSE）：只读长连接
   'GET /api/events/stream': 'read',
   'GET /api/evolution/proposals': 'read',
+  'GET /api/evolution/proposals/:id/explain': 'read',
   'GET /api/habits': 'read',
   'GET /api/health': 'read',
   'GET /api/hooks': 'read',

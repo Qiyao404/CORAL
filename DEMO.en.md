@@ -108,7 +108,7 @@ conclusion of the task we forked into a table?
 **Play**:
 1. Run a **complex task** (e.g. the Act-2 team research, or anything ≥12 steps)
 2. When it finishes, open the **Skills page** (or the profile card in Settings) — an "Evolution Proposals" card may have appeared on top
-3. Click "view full draft", read the LLM-drafted skill revision / new-skill draft / profile additions, then **Accept** or **Reject**
+3. Each skill-kind proposal states its verdict on the card first (does the model-visible part change; how many items to watch); click **See what changes** to read the six-point explanation and **Confirm and accept** inside it (or simply **Reject**). "View full draft" shows the LLM-drafted revision / new-skill draft / profile additions in full
 
 **Why it's impressive**:
 1. After a run, the distillation pipeline analyzes automatically: skills used × failure signals ≥2 → drafts a **skill revision**; complex task → drafts a **new skill** (deduplicated against the existing 42); 24h elapsed → extracts **profile additions**
@@ -116,6 +116,7 @@ conclusion of the task we forked into a table?
 3. **Proposals never take effect by themselves** — accepting applies: the old skill version is backed up to `.history/` and hot-reloaded; profile additions merge in. Rejecting archives. At most one distillation call per run (cost-bounded)
 4. This is the full loop: **skills improve through use + complex experience crystallizes into new skills + the profile keeps evolving — with a human gate on every step**. The agent proposes; you decide
 5. If a revision draft drops one of the manifest's effect declarations (accepts code / sandboxed / brings external content), accepting it is refused — the original skill is untouched, the proposal stays pending and says which line was lost; the same holds for manual edits, import-overwrites and version rollbacks
+6. **A change explanation before accepting**: at runtime the model only sees the description, parameters and safety declarations at the top of a skill manifest — the explanation says up front whether that part changes; it then lists risks (parameters the manifest declares but the script never reads, a description too long to be seen, a dropped safety declaration, a new skill that declares a script it does not have) and how to roll back (the old version is kept automatically; one click restores it). The "why" is the model's own words, marked as not verified; every other fact is computed by the platform with no model call
 
 **Shortcut**: to induce a skill revision — make some skill fail twice (e.g. give web-search an unreachable proxy), then check the Skills page after the next run.
 

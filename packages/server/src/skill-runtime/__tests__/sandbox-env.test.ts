@@ -62,9 +62,18 @@ describe('buildSandboxEnv — 沙箱环境变量白名单（M0-6 / A13）', () =
     expect(existsSync(env.CORAL_PROXY_MODULE!)).toBe(true);
   });
 
+  it('测试专用的接口地址（CORAL_TEST_GITHUB_API_BASE）不透传——真实运行里仓库报告只访问真实的代码托管平台接口', () => {
+    const hostHasIt = buildSandboxEnv({ name: 'github-repo-report' }, { taskId: 't', agentId: 'a' }, { ...BASE, CORAL_TEST_GITHUB_API_BASE: 'http://192.0.2.1' });
+    expect(hostHasIt.CORAL_TEST_GITHUB_API_BASE).toBeUndefined();
+  });
+
   it('抓正文用的放行名单（CORAL_SEARCH_FETCH_ALLOWED_HOSTS）不透传——真实运行里技能脚本只抓公网，那个变量只给黑盒测试用', () => {
     const hostHasIt = buildSandboxEnv({ name: 'web-search' }, { taskId: 't', agentId: 'a' }, { ...BASE, CORAL_SEARCH_FETCH_ALLOWED_HOSTS: '127.0.0.1:3001' });
     expect(hostHasIt.CORAL_SEARCH_FETCH_ALLOWED_HOSTS).toBeUndefined();
     expect(hostHasIt.CORAL_SEARXNG_URL).toBeUndefined();   // 白名单里的变量照旧：宿主没配就不出现
+    // 免登录通道两家的本机桩地址同理：只给黑盒测试用，真实运行里永远是公网地址
+    const stubs = buildSandboxEnv({ name: 'web-search' }, { taskId: 't', agentId: 'a' }, { ...BASE, CORAL_SEARCH_TEST_360_URL: 'http://127.0.0.1:3001/so360', CORAL_SEARCH_TEST_DDG_URL: 'http://127.0.0.1:3001/ddg' });
+    expect(stubs.CORAL_SEARCH_TEST_360_URL).toBeUndefined();
+    expect(stubs.CORAL_SEARCH_TEST_DDG_URL).toBeUndefined();
   });
 });

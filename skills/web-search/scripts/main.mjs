@@ -3,14 +3,20 @@
  * M4-2 web-search：联网搜索 — 三级后端链，前两级可选、第三级免 key 保底。
  *  · Tavily：CORAL_TAVILY_API_KEY（注册免费额度，结果质量最好）
  *  · SearXNG：CORAL_SEARXNG_URL（自建实例，无限额）
- *  · 免 key 降级：Bing RSS → DuckDuckGo Lite（无需任何配置；质量逊于
+ *  · 免 key 降级：360 搜索的网页版 → Bing RSS → DuckDuckGo Lite（无需任何配置；质量逊于
  *    前两者但"永远能用"——没有搜索能力的调研技能等于摆设）
+ *    2026-12-21 的实测：必应的 RSS 对多词查询只按其中一两个词去搜（查"人工智能 可解释性 最新进展"
+ *    回的是"人工"这个词的百科页）；DuckDuckGo Lite 的版式早就变了，原来的解析一条也认不出来。
+ *    所以 360 排到必应前面（八类查询直连都返回对题结果），DuckDuckGo 的解析按现在的版式重写。
+ *    抓的是公开的结果页：对方改版或拦截程序访问时，这一级解析不出结果，自动退到下一家。
  *
  * 入参与 SKILL.md 的 input_schema 一一对应（清单里写了的，这里就必须认）：
  *  · query / queries：一条搜索词，或 2-4 条一起提交（交叉验证少跑几趟）；两种写法可以同时给
  *  · max：每条查询取几条（1-10，默认 5）
  *  · site：只要这个站点的结果（查询词拼上 site:，返回后再按主机名筛一遍）
  *  · fetch：true 时把最靠前的 3 条结果的正文抓回来；抓不到的那一条如实标"未取正文"，不影响其余
+ *
+ * 联网方式：搜索后端与结果页都直连（2026-12-21 真实对照：经代理时搜索引擎回的是无关结果，而且更慢）。
  *
  * 抓结果页靠什么把守（出口清单 outbound-exits.ts 里登记在案）：
  *  结果里的网址来自搜索引擎、不是模型给的入参，技能执行器的入参网址检查看不到它——所以脚本自己查
@@ -46,6 +52,9 @@ const searxUrl = process.env.CORAL_SEARXNG_URL;
 // 测试专用：把本机桩服务器放进"抓正文的放行名单"。平台拉起脚本时不传这个变量（sandbox-env.ts 的白名单里没有它），
 // 所以真实运行里永远是"只抓公网"
 const allowedHosts = String(process.env.CORAL_SEARCH_FETCH_ALLOWED_HOSTS ?? '').split(',').map(s => s.trim()).filter(Boolean);
+// 同样是测试专用：把免 key 通道的两家指到本机桩（平台拉起脚本时不传，真实运行里永远是下面两个公网地址）
+const SO360_BASE = String(process.env.CORAL_SEARCH_TEST_360_URL ?? 'https://www.so.com').replace(/\/+$/, '');
+const DDG_BASE = String(process.env.CORAL_SEARCH_TEST_DDG_URL ?? 'https://lite.duckduckgo.com').replace(/\/+$/, '');
 
 /** stdout 是技能的"返回值"通道：只在最后写一次 JSON；写完自然退出（管道上立刻 exit 可能把输出截掉） */
 const out = value => process.stdout.write(JSON.stringify(value, null, 2));
@@ -105,7 +114,27 @@ async function searxngSearch(q) {
   return (d.results ?? []).slice(0, max).map(r => ({ title: r.title, url: r.url, snippet: (r.content ?? '').slice(0, 300) }));
 }
 
-/** 免 key ①：Bing RSS（format=rss 无反爬，中文环境可用 cn.bing.com） */
+/** 免 key ①：360 搜索的网页版（纯 GET 结果页）。每条结果的真实网址在 data-mdurl 里，不用跟着跳转链接走；
+ *  标题在 res-title 里的链接文字（带 <em> 高亮），摘要在 data-result-summary 里；广告位没有 data-mdurl */
+async function so360Search(q) {
+  const res = await get(`${SO360_BASE}/s?q=${encodeURIComponent(q)}`, 20000);
+  if (!res.ok) throw new Error(`360 搜索 HTTP ${res.status}`);
+  const html = await res.text();
+  const items = [];
+  const seen = new Set();
+  for (const block of html.split(/<li class="res-list"/).slice(1)) {
+    const url = block.match(/\bdata-mdurl="([^"]+)"/)?.[1]?.replace(/&amp;/g, '&').trim() ?? '';
+    const title = decodeXml(block.match(/<h3[^>]*class="res-title[^"]*"[^>]*>[\s\S]*?<a[^>]*>([\s\S]*?)<\/a>/)?.[1]?.replace(/<[^>]+>/g, '') ?? '');
+    if (!title || !/^https?:\/\//i.test(url) || seen.has(url)) continue;
+    seen.add(url);
+    items.push({ title, url, snippet: decodeXml(block.match(/<span data-result-summary>([\s\S]*?)<\/span>/)?.[1] ?? '').slice(0, 300) });
+    if (items.length >= max) break;
+  }
+  if (items.length === 0) throw new Error('360 搜索未解析出结果');
+  return items;
+}
+
+/** 免 key ②：Bing RSS（format=rss 无反爬，中文环境可用 cn.bing.com） */
 async function bingRssSearch(q, host = 'cn.bing.com') {
   const res = await get(`https://${host}/search?format=rss&q=${encodeURIComponent(q)}&count=${max}`, 20000);
   if (!res.ok) throw new Error(`Bing RSS HTTP ${res.status}`);
@@ -125,20 +154,39 @@ async function bingRssSearch(q, host = 'cn.bing.com') {
   return items;
 }
 
-/** 免 key ②：DuckDuckGo Lite HTML（纯 GET 页面，a.result-link 结构简单） */
+/** 免 key ③：DuckDuckGo Lite HTML（纯 GET 页面）。
+ *  版式（2026-12 实测）：<a rel="nofollow" href="//duckduckgo.com/l/?uddg=<编码后的真实网址>&rut=…" class='result-link'>标题</a>
+ *  —— class 用的是单引号，链接是跳转链接；真实网址要从 uddg 参数里解出来 */
 async function ddgLiteSearch(q) {
-  const res = await get(`https://lite.duckduckgo.com/lite/?q=${encodeURIComponent(q)}`, 20000);
+  const res = await get(`${DDG_BASE}/lite/?q=${encodeURIComponent(q)}`, 20000);
   if (!res.ok) throw new Error(`DuckDuckGo HTTP ${res.status}`);
   const html = await res.text();
   const items = [];
-  const linkRe = /<a[^>]+class="result-link"[^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/g;
+  const linkRe = /<a\b([^>]*)>([\s\S]*?)<\/a>/g;
   let m;
   while ((m = linkRe.exec(html)) && items.length < max) {
-    const u = m[1].replace(/&amp;/g, '&');
-    if (u.startsWith('http')) items.push({ title: decodeXml(m[2].replace(/<[^>]+>/g, '')), url: u, snippet: '' });
+    const attrs = m[1];
+    if (!/class=(["'])[^"']*result-link[^"']*\1/.test(attrs)) continue;
+    const u = ddgRealUrl(attrs.match(/href=(["'])([^"']*)\1/)?.[2] ?? '');
+    if (u) items.push({ title: decodeXml(m[2].replace(/<[^>]+>/g, '')), url: u, snippet: '' });
   }
   if (items.length === 0) throw new Error('DuckDuckGo 未解析出结果');
   return items;
+}
+
+/** DuckDuckGo 的跳转链接 → 真实网址；解不出来或是它自己的页面 → null */
+function ddgRealUrl(href) {
+  let u;
+  try {
+    u = new URL(href.replace(/&amp;/g, '&'), 'https://duckduckgo.com');
+  } catch {
+    return null;
+  }
+  if (u.hostname === 'duckduckgo.com' && u.pathname === '/l/') {
+    const target = u.searchParams.get('uddg') ?? '';
+    return /^https?:\/\//i.test(target) ? target : null;
+  }
+  return /^https?:$/.test(u.protocol) && !/(^|\.)duckduckgo\.com$/i.test(u.hostname) ? u.href : null;
 }
 
 function decodeXml(s) {
@@ -149,16 +197,17 @@ function decodeXml(s) {
     .trim();
 }
 
-const isFree = name => name.startsWith('bing') || name.startsWith('duckduckgo');
+const isFree = name => name.startsWith('so360') || name.startsWith('bing') || name.startsWith('duckduckgo');
 
 async function searchOne(rawQuery) {
   const q = site && !/\bsite:/i.test(rawQuery) ? `${rawQuery} site:${site}` : rawQuery;
   // Bing 主机按查询语言选：英文查询走 www.bing.com（cn 站会给词典页），中文走 cn.bing.com
   const isEnglishQuery = /^[\x00-\x7F\s]+$/.test(q);
-  // 后端链：Tavily → SearXNG →（免 key）Bing RSS → DDG Lite
+  // 后端链：Tavily → SearXNG →（免 key）360 搜索 → Bing RSS → Bing RSS（另一个主机）→ DDG Lite
   const chain = [
     ...(tavilyKey ? [{ name: 'tavily', fn: () => tavilySearch(q) }] : []),
     ...(searxUrl ? [{ name: 'searxng', fn: () => searxngSearch(q) }] : []),
+    { name: 'so360', fn: () => so360Search(q) },
     { name: 'bing-rss', fn: () => bingRssSearch(q, isEnglishQuery ? 'www.bing.com' : 'cn.bing.com') },
     { name: 'bing-rss-alt', fn: () => bingRssSearch(q, isEnglishQuery ? 'cn.bing.com' : 'www.bing.com') },
     { name: 'duckduckgo-lite', fn: () => ddgLiteSearch(q) },
