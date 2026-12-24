@@ -283,6 +283,17 @@ export interface LLMConfigProfile {
    * 模型 / 消息 / 工具 / 流式开关这些由运行时管理的字段不能在这里覆盖。
    */
   extraBody?: Record<string, unknown> | null;
+  /**
+   * 单价（可选）——填了才估算任务费用；省略 / null = 没填：任务照常跑，费用标"未设单价"（2026-12-23）
+   */
+  pricing?: TokenPricing | null;
+}
+
+/** 模型单价：美元 / 百万 token。cachedInput 省略 = 缓存命中的那部分输入按输入价算 */
+export interface TokenPricing {
+  input: number;
+  cachedInput?: number;
+  output: number;
 }
 
 // ─── v1.1.0 新增 ───────────────────────────────────────

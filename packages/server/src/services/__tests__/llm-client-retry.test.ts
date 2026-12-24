@@ -11,6 +11,7 @@ process.env.LLM_MAX_RETRIES = '2';
 
 const { llmClient } = await import('../../services/llm-client.js');
 const { closeDb } = await import('../../store/index.js');
+const { withRetry } = await import('../../providers/retry.js');
 
 afterAll(() => {
   closeDb();
@@ -86,5 +87,49 @@ describe('LLMClient facade — 错误归一化（M1-1：重试已下沉 provider
     const r = await llmClient.completeStream([{ role: 'user', content: 'hi' }], () => {});
     expect(r.content).toBe('streamed');
     expect(r.tokensUsed).toBe(10);
+  });
+});
+
+// ─── 限流（429）：读"何时恢复"，只观测、不改重试节奏 ─────────────────────────
+
+describe('LLMClient facade — 限流时把服务端说的恢复时间带出来', () => {
+  const req = { messages: [{ role: 'user' as const, content: 'hi' }] };
+
+  it('重试耗尽后抛出的 429：错误信息后面补一句"约多久恢复"；读不出来就明说没说明；不是 429 不补；同一个错误只补一次', async () => {
+    const withHeader = Object.assign(httpError(429, 'rate limited'), { headers: { 'retry-after': '30' } });
+    stubProvider(async () => { throw withHeader; });
+    await expect(llmClient.chatStream(req, () => {})).rejects.toThrow(/^rate limited（模型服务限流：约 30 秒后恢复）$/);
+    await expect(llmClient.chatStream(req, () => {})).rejects.toThrow(/^rate limited（模型服务限流：约 30 秒后恢复）$/);   // 第二次不长
+    expect(withHeader.message.match(/模型服务限流/g)).toHaveLength(1);
+
+    stubProvider(async () => { throw httpError(429, 'rate limited'); });
+    await expect(llmClient.chatStream(req, () => {})).rejects.toThrow(/^rate limited（模型服务限流：服务端没有说明何时恢复）$/);
+    await expect(llmClient.chat(req)).rejects.toThrow(/^rate limited（模型服务限流：服务端没有说明何时恢复）$/);
+
+    stubProvider(async () => { throw httpError(503, 'unavailable'); });
+    await expect(llmClient.chatStream(req, () => {})).rejects.toThrow(/^unavailable$/);
+  });
+
+  it('chatStream 的第四个参数是限流观察者：provider 内部每次因 429 重试都会收到；不传时照常跑完', async () => {
+    const policy = { maxRetries: 3, baseDelayMs: 1, maxDelayMs: 2 };
+    const rateLimitedTwice = () => {
+      let k = 0;
+      return (_req: any, onDelta: (d: string) => void) => withRetry(async () => {
+        k++;
+        if (k <= 2) throw Object.assign(httpError(429, 'rate limited'), { headers: { 'retry-after': '9' } });
+        onDelta('o');
+        return { content: 'ok', toolCalls: [], usage: { inputTokens: 1, outputTokens: 1 }, stopReason: 'end' };
+      }, policy);
+    };
+    const seen: Array<{ attempt: number; retryAfterMs: number; delayMs: number }> = [];
+    (llmClient as any).provider = { id: 'openai-compat', stream: rateLimitedTwice(), complete: rateLimitedTwice() };
+    const r = await llmClient.chatStream(req, () => {}, undefined, (info: typeof seen[number]) => { seen.push(info); });
+    // 前提：任务没有因为限流失败
+    expect(r.content).toBe('ok');
+    expect(seen.map(s => [s.attempt, s.retryAfterMs])).toEqual([[1, 9000], [2, 9000]]);
+    expect(seen.every(s => s.delayMs <= policy.maxDelayMs)).toBe(true);
+
+    (llmClient as any).provider = { id: 'openai-compat', stream: rateLimitedTwice(), complete: rateLimitedTwice() };
+    expect((await llmClient.chatStream(req, () => {})).content).toBe('ok');
   });
 });

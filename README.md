@@ -5,7 +5,7 @@
 [![CI](https://github.com/Qiyao404/CORAL/actions/workflows/ci.yml/badge.svg)](https://github.com/Qiyao404/CORAL/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 
-> **版本：v2.8.6** · [快速导览（DEMO.md）](DEMO.md) · [CHANGELOG](CHANGELOG.md)
+> **版本：v2.8.7** · [快速导览（DEMO.md）](DEMO.md) · [CHANGELOG](CHANGELOG.md)
 > **定位：本地优先、单命令启动、单文件存储的个人级 Agent 运行时**
 
 ---
@@ -106,7 +106,7 @@ Agent 新建的长期记忆默认 `unreviewed`，用户确认后标记 `reviewed
 LLM 摘要失败采用 60s → 300s → 900s 递进冷却；冷却期间硬水位仍在上升时由确定性骨架摘要（无 LLM、逐条首句、保转录完整）兜底。
 
 **23. 急停哨兵、审批记忆与运行预算**
-`coral pause` 以哨兵文件方式暂停全部新任务（运行中的不受影响，哨兵文件损坏亦视为已暂停——fail-safe）；审批可带 `scope=session`，同工作区同工具在本次服务会话内自动放行并留痕，可一键清除；运行预算（token / 步数上限）用户可调，默认 100 万 token，上限 1000 万。
+`coral pause` 以哨兵文件方式暂停全部新任务（运行中的不受影响，哨兵文件损坏亦视为已暂停——fail-safe）；审批可带 `scope=session`，同工作区同工具在本次服务会话内自动放行并留痕，可一键清除；运行预算（步数 / token 上限）可在三处调整——请求参数、设置页、`.env`，优先级见「配置：哪份说了算」，都没设时默认 200 步 / 1000 万 token。
 
 **24. 工具结果双通道**
 工具返回值此前是一份 JSON 同时喂给两边：模型需要它结构化、可解析、无冗余；界面上工具卡需要它人类可读——两个需求在同一份数据上互相拉扯。现在 `ToolResult` 分离为 `data` 与 `display` 两个通道：`data` 进模型上下文（结构化数据），`display` 只进 UI 事件流（一行人话摘要）。以 `docx_write` 为例——
@@ -195,6 +195,9 @@ checkpoint 此前每步存全量消息快照，相邻步 90%+ 内容重复——
 **36. 本机接口防自我调用与出站目的地检查**
 本机管理接口没有账号体系，默认只监听 `127.0.0.1`；而模型的联网工具（`http_fetch`、带 URL 入参的网页阅读类技能）正是从本机发请求的。两层确定性的防护把它们隔开：① **自我标记**——运行时自己发出的每个请求都带一个进程内随机的标记头（模型给的请求头覆盖不了它），服务端对带标记的写请求一律拒绝；守卫挂在应用层，新增的写接口自动受保护。② **目的地检查**——联网工具默认不访问本机 / 内网 / 链路本地 / 云元数据地址，重定向的每一跳都查；脚本技能的 URL 入参在执行前检查，命中时脚本进程不会被拉起；网页阅读技能跟随跳转时，换了主机的每一跳也在脚本内查。需要访问本地服务时，在设置页「联网访问」里按主机加白名单或打开总开关；被拒时工具结果会说明怎么办。自己发请求的技能脚本读与 `http_fetch` 同一份代理设置——需要代理才能访问的站点，技能脚本同样抓得到（联网搜索技能除外：经真实对照，走代理的结果更差，保持直连）。写入接口不能抬高记忆的信任级别——正文自称"已审"无效，只有人工确认那一条路能升。
 
+**37. 限流可见、费用可估、旧程序不开新库**
+模型限流（HTTP 429）时读出服务端说的恢复时间：模型 SDK 自己重试的每一次和平台重试层的每一次都记进任务事件（`loop.rate_limited`），对话页在等待时写明"服务端说约多久恢复"；重试耗尽后的失败信息里也带这一句；重试节奏本身不变。模型配置里可以填单价（美元 / 百万 token：输入、缓存命中、输出），任务结束时按全 run 的用量给出**估算费用**——对话页、任务详情页都看得到；没填单价就写"未设单价"，不把 0 说成没花钱。数据库被更新版本的程序升级之后，换回旧版本会被拒绝启动（`coral doctor` 里也看得出），显式设置 `CORAL_ALLOW_NEWER_DB=1` 才放行。
+
 ---
 
 ## 功能范围
@@ -249,6 +252,23 @@ npm run dev            # 后端 3001 + 前端 5173
 
 已在 DeepSeek、DashScope 上实测；OpenRouter / Ollama 等任意 OpenAI 兼容端点开箱即用。
 
+### 配置：哪份说了算
+
+同一个设置可能出现在好几个地方。下表写明优先级——排在前面的一旦设了，后面的就不起作用：
+
+| 设置 | 优先级（高 → 低） | 都没设时 |
+|---|---|---|
+| 模型（地址 / 密钥 / 模型名） | 设置页「模型配置」里当前生效的那一份（存数据库）。`.env` 里的 `LLM_BASE_URL` / `LLM_API_KEY` / `LLM_MODEL` 只在还没有任何配置时用来生成第一份，之后以设置页为准 | 代码里的默认地址与模型名；密钥必须自己填 |
+| 运行预算（步数 / token 上限） | 发起任务时的请求参数 > 设置页「运行预算」（`data/run-budget.json`，对新任务立即生效） > `.env` 里的 `RUN_MAX_STEPS` / `RUN_MAX_TOKENS` | 代码默认：200 步 / 1000 万 token；填 0 表示不设上限 |
+| 联网访问（能不能访问本机与内网、按主机放行） | 只有设置页「联网访问」（`data/http-fetch-policy.json`） | 不访问本机与内网 |
+| 代理 | 只有环境变量：`CORAL_HTTP_PROXY` > `HTTPS_PROXY` > `HTTP_PROXY` | 直连 |
+| 数据库 / 记忆 / 技能目录 | 只有 `.env`：`DATABASE_PATH` / `MEMORY_DIR` / `SKILLS_DIR`（相对路径按项目根目录算） | 项目下的 `data/`、`data/memory/`、`skills/` |
+| 端口与监听地址 | 只有 `.env`：`PORT` / `HOST` | `127.0.0.1:3001` |
+| 能不能执行命令行（`shell_run`） | 只有 `.env`：`SHELL_TOOL_ENABLED` | 关；打开后每次执行仍需审批 |
+| 演示模式（不连真实模型） | 启动参数 `--demo`，或 `.env` 的 `CORAL_DEMO_MODE=true`，任一即可 | 关 |
+
+`.env.example` 是模板，不用每项都填；没写的项按"都没设时"那一列走。
+
 ---
 
 ## 架构总览
@@ -297,14 +317,14 @@ npm run dev            # 后端 3001 + 前端 5173
 | 持久化 | SQLite（better-sqlite3，WAL 模式，schema 版本化迁移） |
 | Skill | YAML frontmatter（gray-matter）+ chokidar 热重载 |
 | 进度协议 | 自研 `[CORAL_PROGRESS]` stderr 单行 JSON 协议（Python + Node 双 SDK，见 [docs/AUTHORING_PROGRESS.md](./docs/AUTHORING_PROGRESS.md)） |
-| 质量 | Vitest（1205 用例 + 前端 95）+ GitHub Actions（ubuntu/windows/macos × Node 20/22，另有一个作业起真实服务做冒烟）+ 文档对账与公开内容体检 |
+| 质量 | Vitest（1517 用例 + 前端 150）+ GitHub Actions（ubuntu / windows / macos × Node 22，另含 ubuntu × Node 20；另有一个作业起真实服务做冒烟）+ 文档对账与公开内容体检 |
 
 ---
 
 ## 测试与基准
 
-- **测试**：1205 个用例（Vitest，服务端）+ 95 个（前端），覆盖内核循环 / 门禁 / 上下文管理 / 持久化 / MCP / 技能运行时 / 外部守卫 / 团队协作等模块；CI 在三平台（ubuntu / windows / macos × Node 20/22）全部通过。
-- **对账与体检**：CI 里单独一步 `npx tsx scripts/reconcile.mts`——版本号、内置工具清单、技能数、中英文档结构与源码逐项对账；同时扫描将进入提交的文件（密钥形态、本机私人路径、不该出现的词、不该提交的路径）。界面文案的中英字典由测试守着键对齐与占位符一致。工作规矩见 [AGENTS.md](./AGENTS.md)，贡献流程与提交前自检见 [CONTRIBUTING.md](./CONTRIBUTING.md)。
+- **测试**：1517 个用例（Vitest，服务端）+ 150 个（前端），覆盖内核循环 / 门禁 / 上下文管理 / 持久化 / MCP / 技能运行时 / 外部守卫 / 团队协作等模块；CI 在三个系统（ubuntu / windows / macos × Node 22，另含 ubuntu × Node 20）全部通过。
+- **对账与体检**：CI 里单独一步 `npx tsx scripts/reconcile.mts`——版本号、内置工具清单、技能数、测试数、模块依赖方向、中英文档结构与源码逐项对账；同时扫描将进入提交的文件（密钥形态、本机私人路径、不该出现的词、不该提交的路径）。界面文案的中英字典由测试守着键对齐与占位符一致。工作规矩见 [AGENTS.md](./AGENTS.md)，贡献流程与提交前自检见 [CONTRIBUTING.md](./CONTRIBUTING.md)。
 - **真实入口冒烟**：CI 里另有一个作业把真实构建出来的服务以演示模式起起来（临时数据目录、不连真模型、不花额度），照首装路径走一遍——首页与静态资源、建工作区、跑一个任务、事件序列、写接口守卫。单测全绿、服务却起不来的问题只有这一步抓得到。脚本：`node scripts/smoke.mjs`。
 - **GAIA 基准**：[docs/GAIA.md](./docs/GAIA.md) —— 官方 GAIA benchmark validation split，**87.1%**（85 题全部计入分母，超时计为未答对；确定性 exact match）。L1 90.2% / L2 96.2% / L3 66.7%。逐题对错（题号 / 层级 / 完成状态 / 是否答对）随报告发布；题面、模型预测与标准答案不随仓库发布。
 - **性能基准**：[docs/BENCHMARK.md](./docs/BENCHMARK.md) —— 上下文压缩收益（1.2MB 历史 → 169KB，-86%）、SQLite WAL 与 JSONL 持久化吞吐。脚本：`npx tsx scripts/benchmark.mts`。

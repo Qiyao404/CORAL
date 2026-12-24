@@ -1,5 +1,22 @@
 # Changelog
 
+## 2.8.7 — 对账多查测试数 · 默认预算与依赖方向 · 证明修复与变异验证命令 · 旧程序不开新库 · 限流两层观测 · 费用估算
+
+改进
+- 文档对账多查三样：README / DEMO / CONTRIBUTING 里的测试数（照 `docs/VERIFICATION.md` 顶部那张表）、各处写的默认预算（照代码里的 `PLATFORM_DEFAULT_BUDGET`）、模块依赖方向（照 `AGENTS.md` 里那张表，检查脚本 `scripts/dep-rules.mts`）。README 的测试数、CI 的 Node 版本说法与预算默认值随之对齐；中英 README 各加一张「配置：哪份说了算」的优先级表
+- 两个新命令：`npx tsx scripts/prove.mts`（证明修复——同一条用例在最近一次提交上红、在工作区绿）与 `npx tsx scripts/mutate.mts`（按 `scripts/mutations.json` 把实现改坏一处，点名的用例必须变红，做完核对还原）
+- 工作规矩（`AGENTS.md`）加"先攻前提""文案不夸大""依赖方向照表走""证明修复用命令说话"，单列「只能靠自觉的」与「已知的债」；`SECURITY.md` 加「怎么判断算不算」的表；新增 `docs/DECISIONS.md`（八条决策记录：为什么、代价是什么、什么情况下不成立）；`USE.md` 按现状重写
+- 用旧版本的程序打开新版本的数据库会被拒绝启动（`coral doctor` 里也看得出）；确实要用旧版本打开，显式设置 `CORAL_ALLOW_NEWER_DB=1`
+- 模型限流（HTTP 429）时读出服务端说的"何时恢复"（`retry-after-ms` / `retry-after` / `x-ratelimit-reset-*` / 错误正文）：模型 SDK 自己重试的每一次与平台重试层的每一次都记进任务事件（`loop.rate_limited`）；对话页在等待时显示提示，重试耗尽后的失败信息里也带一句；重试节奏不变
+- 费用估算：模型配置可填单价（美元 / 百万 token：输入、缓存命中、输出）；任务结束时按全 run 用量 × 开工时的单价给出估算费用（对话页、任务详情页显示），任务被取消也算；没填单价写"未设单价"
+- 移除 v1.1.0 的旧冒烟脚本 `scripts/e2e/`（由 `scripts/smoke.mjs` 取代）；锁文件里两个 `@types/*` 挪到开发依赖
+
+升级须知
+- 数据库迁移 v9：`llm_profiles` 加单价列、`runs` 加"是否已计价"列。升级前建议备份 `data/`；升级之后旧版本程序会被拒绝打开该库（除非显式设置 `CORAL_ALLOW_NEWER_DB=1`）
+- `.env.example` 里的 `RUN_MAX_STEPS` / `RUN_MAX_TOKENS` 两行改为注释——不写就跟代码默认值走（200 步 / 1000 万 token）。照着旧模板写的 `.env` 会沿用模板里的 40 步 / 50 万
+- 限流仍是两层重试：模型 SDK 自己先重试 2 次（照服务端给的时间等），平台再按 `LLM_MAX_RETRIES` 重试；这一版只是把每一次 429 记下来、显示出来
+- 测试 1448 + 137 → 1517 + 150
+
 ## 2.8.6 — 网页阅读技能走代理 · 采纳前的改动说明 · 技能脚本统一经共用零件联网 · 联网搜索的免登录通道
 
 改进

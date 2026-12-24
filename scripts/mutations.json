@@ -1,0 +1,652 @@
+[
+  {
+    "id": "reconcile-testcount-gate",
+    "what": "对账脚本不再只看带“用例 / cases / Vitest”的行：README 里的端口会被当成测试数",
+    "file": "scripts/reconcile.mts",
+    "find": "if (!/用例|cases\\b|Vitest/.test(line)) continue;",
+    "replace": "",
+    "tests": [
+      "src/__tests__/docs-reconcile.test.ts"
+    ],
+    "mustRed": [
+      "测试数：README 中英里的说法",
+      "端口、Node 版本这类数字不算"
+    ]
+  },
+  {
+    "id": "reconcile-testcount-def",
+    "what": "从验证记录读出的定义差 1：README 明明写对了也会被判成不一致",
+    "file": "scripts/reconcile.mts",
+    "find": "return m ? Number(m[1]) : null;",
+    "replace": "return m ? Number(m[1]) + 1 : null;",
+    "tests": [
+      "src/__tests__/docs-reconcile.test.ts"
+    ],
+    "mustRed": [
+      "定义只认最上面一节",
+      "测试数：README 中英里的说法"
+    ]
+  },
+  {
+    "id": "reconcile-testcount-en-web",
+    "what": "英文写法“95 (web)”认不出来了",
+    "file": "scripts/reconcile.mts",
+    "find": "for (const m of line.matchAll(/(\\d+)\\s*[（(]\\s*web\\s*[）)]/g)) web.add(Number(m[1]));",
+    "replace": "",
+    "tests": [
+      "src/__tests__/docs-reconcile.test.ts"
+    ],
+    "mustRed": [
+      "中英各两种写法"
+    ]
+  },
+  {
+    "id": "reconcile-testcount-zh-web",
+    "what": "中文写法“95 个（前端）”认不出来了",
+    "file": "scripts/reconcile.mts",
+    "find": "for (const m of line.matchAll(/(\\d+)\\s*个?\\s*[（(]\\s*前端\\s*[）)]/g)) web.add(Number(m[1]));",
+    "replace": "",
+    "tests": [
+      "src/__tests__/docs-reconcile.test.ts"
+    ],
+    "mustRed": [
+      "中英各两种写法"
+    ]
+  },
+  {
+    "id": "reconcile-testcount-zh-web-short",
+    "what": "中文写法“+ 前端 95”认不出来了",
+    "file": "scripts/reconcile.mts",
+    "find": "for (const m of line.matchAll(/前端\\s*(\\d+)/g)) web.add(Number(m[1]));",
+    "replace": "",
+    "tests": [
+      "src/__tests__/docs-reconcile.test.ts"
+    ],
+    "mustRed": [
+      "中英各两种写法"
+    ]
+  },
+  {
+    "id": "reconcile-testcount-en-web-short",
+    "what": "英文写法“+ 95 web”认不出来了",
+    "file": "scripts/reconcile.mts",
+    "find": "for (const m of line.matchAll(/[+＋]\\s*(\\d+)\\s+web\\b/g)) web.add(Number(m[1]));",
+    "replace": "",
+    "tests": [
+      "src/__tests__/docs-reconcile.test.ts"
+    ],
+    "mustRed": [
+      "中英各两种写法"
+    ]
+  },
+  {
+    "id": "reconcile-budget-wan",
+    "what": "中文“1000 万 token”不乘一万：单位换算丢了",
+    "file": "scripts/reconcile.mts",
+    "find": "tokens.add(Number(m[2]) * 10_000);",
+    "replace": "tokens.add(Number(m[2]));",
+    "tests": [
+      "src/__tests__/docs-reconcile.test.ts"
+    ],
+    "mustRed": [
+      "各种写法都认：中文两种",
+      "每处报一条；一致 → 空"
+    ]
+  },
+  {
+    "id": "reconcile-budget-template",
+    "what": "环境变量模板里的默认值不再对照代码：模板写回 40 步也没人发现",
+    "file": "scripts/reconcile.mts",
+    "find": "for (const m of text.matchAll(/RUN_MAX_STEPS=(\\d+)/g)) steps.add(Number(m[1]));",
+    "replace": "",
+    "tests": [
+      "src/__tests__/docs-reconcile.test.ts"
+    ],
+    "mustRed": [
+      "各种写法都认：中文两种",
+      "每处报一条；一致 → 空"
+    ]
+  },
+  {
+    "id": "dep-rules-store-allow-kernel",
+    "what": "规则表偷偷给 store 放开 kernel：数据库层可以反向依赖主循环了",
+    "file": "scripts/dep-rules.mts",
+    "find": "allow: ['types', 'providers'],",
+    "replace": "allow: ['types', 'providers', 'kernel'],",
+    "tests": [
+      "src/__tests__/dep-rules.test.ts"
+    ],
+    "mustRed": [
+      "底下的层只许引用表里列出的",
+      "逐字一致"
+    ]
+  },
+  {
+    "id": "dep-rules-api-any-root",
+    "what": "任何直接放在 src/ 下的文件都能引用 api/，不再只有两个入口",
+    "file": "scripts/dep-rules.mts",
+    "find": "!(fromLayer === '@root' && API_ENTRY_FILES.includes(fileName))",
+    "replace": "!(fromLayer === '@root')",
+    "tests": [
+      "src/__tests__/dep-rules.test.ts"
+    ],
+    "mustRed": [
+      "api/ 在最上面"
+    ]
+  },
+  {
+    "id": "dep-rules-same-layer",
+    "what": "同一层内部互相引用也被当成违规：全仓库都是误报，检查没法用",
+    "file": "scripts/dep-rules.mts",
+    "find": "toLayer !== fromLayer",
+    "replace": "true",
+    "tests": [
+      "src/__tests__/dep-rules.test.ts"
+    ],
+    "mustRed": [
+      "当前仓库：没有违反依赖方向的 import",
+      "底下的层只许引用表里列出的"
+    ]
+  },
+  {
+    "id": "dep-rules-setup-allowlist",
+    "what": "测试前置文件可以 import 任何模块（REG-62 的那道闸没了）",
+    "file": "scripts/dep-rules.mts",
+    "find": "if (!spec.startsWith('node:') && !NODE_BUILTINS.has(bare) && !SETUP_FILE_ALLOW.includes(spec)) hits.push('DEP-09');",
+    "replace": "",
+    "tests": [
+      "src/__tests__/dep-rules.test.ts"
+    ],
+    "mustRed": [
+      "统一前置 / 收尾文件"
+    ]
+  },
+  {
+    "id": "dep-rules-no-masking",
+    "what": "不先抹掉注释和字符串：注释里写一句“不要 from '../api/…'”就算违规",
+    "file": "scripts/dep-rules.mts",
+    "find": "const masked = maskStringsAndComments(text);",
+    "replace": "const masked = text;",
+    "tests": [
+      "src/__tests__/dep-rules.test.ts"
+    ],
+    "mustRed": [
+      "字符串里的不算"
+    ]
+  },
+  {
+    "id": "dep-rules-kernel-allow-api",
+    "what": "规则表放开 kernel → api，但工作规矩里的表没改：两处走形",
+    "file": "scripts/dep-rules.mts",
+    "find": "deny: ['api', 'mcp', 'cli'], note: '主循环",
+    "replace": "deny: ['mcp', 'cli'], note: '主循环",
+    "tests": [
+      "src/__tests__/dep-rules.test.ts"
+    ],
+    "mustRed": [
+      "逐字一致",
+      "逐个文件扫 .ts"
+    ]
+  },
+  {
+    "id": "mutate-judge-ignore-load-error",
+    "what": "变异之后文件没加载起来也算“杀死”：被语法错误杀死的测试冒充了战果",
+    "file": "scripts/mutate.mts",
+    "find": "if (!run.ran || run.loadError) return { kind: 'invalid', why: run.loadError ?? '没有拿到测试报告' };",
+    "replace": "",
+    "tests": [
+      "src/__tests__/prove-tools.test.ts"
+    ],
+    "mustRed": [
+      "无效，不算杀死"
+    ]
+  },
+  {
+    "id": "mutate-judge-ignore-survivor",
+    "what": "点名必须红的用例还绿着也下“杀死”的结论：互相掩护的两道防护会漏掉一条",
+    "file": "scripts/mutate.mts",
+    "find": "if (stillGreen.length) return { kind: 'survived', stillGreen, redCount: run.failed.length };",
+    "replace": "",
+    "tests": [
+      "src/__tests__/prove-tools.test.ts"
+    ],
+    "mustRed": [
+      "还绿着 → 存活"
+    ]
+  },
+  {
+    "id": "prove-report-load-error",
+    "what": "读报告时分不出“文件没加载起来”和“用例失败”",
+    "file": "scripts/prove.mts",
+    "find": "if (f.status === 'failed' && !assertions.some(a => a.status === 'failed')) {",
+    "replace": "if (false) {",
+    "tests": [
+      "src/__tests__/prove-tools.test.ts"
+    ],
+    "mustRed": [
+      "分开\"用例失败\"与\"文件没加载起来\""
+    ]
+  },
+  {
+    "id": "prove-mutation-count",
+    "what": "不管原文出现几次都报“1 次”：出现两次时会把两处一起改坏",
+    "file": "scripts/prove.mts",
+    "find": "return { text: parts.join(replace), count: parts.length - 1 };",
+    "replace": "return { text: parts.join(replace), count: 1 };",
+    "tests": [
+      "src/__tests__/prove-tools.test.ts"
+    ],
+    "mustRed": [
+      "原文恰好出现 1 次才改"
+    ]
+  },
+  {
+    "id": "migrate-guard-off",
+    "what": "迁移守卫整个去掉：旧程序照样打开新数据库",
+    "file": "packages/server/src/store/migrate.ts",
+    "find": "if (newest > knownMax) {",
+    "replace": "if (false) {",
+    "tests": [
+      "src/store/__tests__/migrate.test.ts"
+    ],
+    "mustRed": [
+      "数据库已应用的版本比程序认识的新",
+      "CORAL_ALLOW_NEWER_DB=1 → 放行并告警",
+      "走正式开库入口也一样"
+    ]
+  },
+  {
+    "id": "migrate-guard-env",
+    "what": "CORAL_ALLOW_NEWER_DB=1 不再放行",
+    "file": "packages/server/src/store/migrate.ts",
+    "find": "const allow = process.env.CORAL_ALLOW_NEWER_DB === '1';",
+    "replace": "const allow = false;",
+    "tests": [
+      "src/store/__tests__/migrate.test.ts"
+    ],
+    "mustRed": [
+      "CORAL_ALLOW_NEWER_DB=1 → 放行并告警"
+    ]
+  },
+  {
+    "id": "migrate-guard-strict",
+    "what": "库和程序一样新也被拒：所有人升级完都开不了机",
+    "file": "packages/server/src/store/migrate.ts",
+    "find": "if (newest > knownMax) {",
+    "replace": "if (newest >= knownMax) {",
+    "tests": [
+      "src/store/__tests__/migrate.test.ts"
+    ],
+    "mustRed": [
+      "库比程序旧或一样老",
+      "重开同一个库：幂等"
+    ]
+  },
+  {
+    "id": "migrate-009-runs-column",
+    "what": "迁移 009 漏了 runs 表的那一列（分不清\"没花钱\"和\"没填单价\"）",
+    "file": "packages/server/src/store/migrations/009-llm-pricing.ts",
+    "find": "ADD COLUMN cost_priced INTEGER",
+    "replace": "ADD COLUMN cost_priced_x INTEGER",
+    "tests": [
+      "src/store/__tests__/migrate.test.ts"
+    ],
+    "mustRed": [
+      "009：模型配置有单价列"
+    ]
+  },
+  {
+    "id": "doctor-db-version-pure",
+    "what": "doctor 的版本判断永远说\"没问题\"",
+    "file": "packages/server/src/cli/doctor.ts",
+    "find": "if (dbVersion === null || dbVersion <= knownMax) return null;",
+    "replace": "return null;",
+    "tests": [
+      "src/cli/__tests__/doctor-database.test.ts"
+    ],
+    "mustRed": [
+      "库里的版本比程序新",
+      "对真实库文件"
+    ]
+  },
+  {
+    "id": "doctor-db-version-wire",
+    "what": "doctor 算得出版本问题，但没接到检查结果里",
+    "file": "packages/server/src/cli/doctor.ts",
+    "find": "if (newer) return newer;",
+    "replace": "",
+    "tests": [
+      "src/cli/__tests__/doctor-database.test.ts"
+    ],
+    "mustRed": [
+      "对真实库文件"
+    ]
+  },
+  {
+    "id": "ratelimit-any-status",
+    "what": "任何带状态码的错误都当成限流",
+    "file": "packages/server/src/providers/rate-limit.ts",
+    "find": "return (err as { status?: unknown } | null)?.status === 429;",
+    "replace": "return (err as { status?: unknown } | null)?.status !== undefined;",
+    "tests": [
+      "src/providers/__tests__/rate-limit.test.ts"
+    ],
+    "mustRed": [
+      "读不出来就如实说",
+      "每次因 429 重试都通知一次"
+    ]
+  },
+  {
+    "id": "ratelimit-retry-after-seconds",
+    "what": "retry-after 的秒数没乘一千：20 秒说成 20 毫秒",
+    "file": "packages/server/src/providers/rate-limit.ts",
+    "find": "return Math.round(Number(raw.trim()) * 1000);",
+    "replace": "return Math.round(Number(raw.trim()));",
+    "tests": [
+      "src/providers/__tests__/rate-limit.test.ts"
+    ],
+    "mustRed": [
+      "秒数 / HTTP 日期"
+    ]
+  },
+  {
+    "id": "ratelimit-header-case",
+    "what": "响应头名字区分大小写：Retry-After 这种写法认不出来",
+    "file": "packages/server/src/providers/rate-limit.ts",
+    "find": "const key = Object.keys(headers).find(k => k.toLowerCase() === name);",
+    "replace": "const key = Object.keys(headers).find(k => k === name);",
+    "tests": [
+      "src/providers/__tests__/rate-limit.test.ts"
+    ],
+    "mustRed": [
+      "秒数 / HTTP 日期"
+    ]
+  },
+  {
+    "id": "ratelimit-reset-ignore-now",
+    "what": "reset 响应头不扣掉当前时间：把绝对时刻当成了要等的时长",
+    "file": "packages/server/src/providers/rate-limit.ts",
+    "find": "const wait = Math.max(0, at - now);",
+    "replace": "const wait = at;",
+    "tests": [
+      "src/providers/__tests__/rate-limit.test.ts"
+    ],
+    "mustRed": [
+      "x-ratelimit-reset-*"
+    ]
+  },
+  {
+    "id": "ratelimit-message-pattern",
+    "what": "错误正文里\"try again in 22s\"这种说法认不出来了",
+    "file": "packages/server/src/providers/rate-limit.ts",
+    "find": "/try again in (\\d+(?:\\.\\d+)?)\\s*(ms|s|seconds?|minutes?)/i,",
+    "replace": "",
+    "tests": [
+      "src/providers/__tests__/rate-limit.test.ts"
+    ],
+    "mustRed": [
+      "错误正文里的说法"
+    ]
+  },
+  {
+    "id": "ratelimit-notify-off",
+    "what": "重试时不发限流通知：任务事件里没有记录、界面也没有提示",
+    "file": "packages/server/src/providers/retry.ts",
+    "find": "const limited = parseRateLimit(err);",
+    "replace": "const limited = null;",
+    "tests": [
+      "src/providers/__tests__/rate-limit.test.ts",
+      "src/services/__tests__/llm-client-retry.test.ts",
+      "src/kernel/__tests__/rate-limit-event.test.ts"
+    ],
+    "mustRed": [
+      "每次因 429 重试都通知一次",
+      "chatStream 的第四个参数是限流观察者",
+      "第一次调用被限流、重试后成功"
+    ]
+  },
+  {
+    "id": "ratelimit-hint-off",
+    "what": "重试耗尽后失败信息里不再带\"约多久恢复\"",
+    "file": "packages/server/src/services/llm-client.ts",
+    "find": "err.message = `${err.message}${recoveryHint(parseRateLimit(err))}`;",
+    "replace": "err.message = `${err.message}`;",
+    "tests": [
+      "src/services/__tests__/llm-client-retry.test.ts"
+    ],
+    "mustRed": [
+      "重试耗尽后抛出的 429"
+    ]
+  },
+  {
+    "id": "ratelimit-hint-twice",
+    "what": "同一个错误补两遍恢复提示",
+    "file": "packages/server/src/services/llm-client.ts",
+    "find": "if (err?.coralRateLimitNoted || typeof err?.message !== 'string') return;",
+    "replace": "if (typeof err?.message !== 'string') return;",
+    "tests": [
+      "src/services/__tests__/llm-client-retry.test.ts"
+    ],
+    "mustRed": [
+      "重试耗尽后抛出的 429"
+    ]
+  },
+  {
+    "id": "ratelimit-observer-wire",
+    "what": "模型客户端没把限流观察者挂到调用上：provider 内部的重试找不到它",
+    "file": "packages/server/src/services/llm-client.ts",
+    "find": "? await withRateLimitObserver(onRateLimit, () => this.provider.stream(req, onDelta, onReasoning))",
+    "replace": "? await this.provider.stream(req, onDelta, onReasoning)",
+    "tests": [
+      "src/services/__tests__/llm-client-retry.test.ts"
+    ],
+    "mustRed": [
+      "chatStream 的第四个参数是限流观察者"
+    ]
+  },
+  {
+    "id": "ratelimit-loop-event",
+    "what": "主循环收到限流通知但不记事件",
+    "file": "packages/server/src/kernel/agent-loop.ts",
+    "find": "info => this.emit('loop.rate_limited', { step: steps, ...info, message: describeRateLimit(info) }),",
+    "replace": "() => {},",
+    "tests": [
+      "src/kernel/__tests__/rate-limit-event.test.ts"
+    ],
+    "mustRed": [
+      "第一次调用被限流、重试后成功"
+    ]
+  },
+  {
+    "id": "web-ratelimit-thinking",
+    "what": "限流事件打断了\"模型思考中\"的计时：等重试时界面上一片空白",
+    "file": "packages/web/src/hooks/useRunStream.ts",
+    "find": "if ((ev.agentId ?? 'main') !== 'main' || ev.type === 'loop.rate_limited') continue;",
+    "replace": "if ((ev.agentId ?? 'main') !== 'main') continue;",
+    "cwd": "packages/web",
+    "tests": [
+      "src/hooks/__tests__/run-ux.test.ts"
+    ],
+    "mustRed": [
+      "等重试的这段时间仍然算\"模型思考中\""
+    ]
+  },
+  {
+    "id": "cost-cached-price",
+    "what": "缓存命中的部分不按缓存价、全按输入价算",
+    "file": "packages/server/src/services/usage-cost.ts",
+    "find": "cached * (pricing.cachedInput ?? pricing.input)",
+    "replace": "cached * pricing.input",
+    "tests": [
+      "src/services/__tests__/usage-cost.test.ts"
+    ],
+    "mustRed": [
+      "输入、输出各按各的单价"
+    ]
+  },
+  {
+    "id": "cost-null-to-zero",
+    "what": "没填单价也算成 0 美元：把\"不知道\"说成\"没花钱\"",
+    "file": "packages/server/src/services/usage-cost.ts",
+    "find": "if (!pricing) return null;",
+    "replace": "if (!pricing) return 0;",
+    "tests": [
+      "src/services/__tests__/usage-cost.test.ts"
+    ],
+    "mustRed": [
+      "输入、输出各按各的单价",
+      "没填单价 → 不算"
+    ]
+  },
+  {
+    "id": "cost-pricing-validation",
+    "what": "单价不校验：负数、缺输出价都能存进去",
+    "file": "packages/server/src/services/usage-cost.ts",
+    "find": "if (bad(inputPrice) || bad(outputPrice) || (cachedPrice !== null && bad(cachedPrice))) {",
+    "replace": "if (false) {",
+    "tests": [
+      "src/services/__tests__/usage-cost.test.ts"
+    ],
+    "mustRed": [
+      "缺输入价或输出价、负数"
+    ]
+  },
+  {
+    "id": "cost-engine-wire",
+    "what": "收尾时算出了费用却不落库",
+    "file": "packages/server/src/kernel/run-engine.ts",
+    "find": "...(costUsd !== null ? { costUsd, costPriced: true } : { costPriced: false }),",
+    "replace": "",
+    "tests": [
+      "src/services/__tests__/usage-cost.test.ts"
+    ],
+    "mustRed": [
+      "生效配置有单价 → 按全 run 用量算出估算值落库"
+    ]
+  },
+  {
+    "id": "cost-client-pricing",
+    "what": "重配模型客户端时把单价丢了",
+    "file": "packages/server/src/services/llm-client.ts",
+    "find": "this.pricingValue = config.pricing ?? null;",
+    "replace": "this.pricingValue = null;",
+    "tests": [
+      "src/services/__tests__/usage-cost.test.ts"
+    ],
+    "mustRed": [
+      "按配置重配客户端时带上单价",
+      "生效配置有单价 → 按全 run 用量算出估算值落库"
+    ]
+  },
+  {
+    "id": "cost-store-column",
+    "what": "存储层写配置时不写单价列：存了也读不回来",
+    "file": "packages/server/src/store/llm-profile-store.ts",
+    "find": "p.pricing ? JSON.stringify(p.pricing) : null,",
+    "replace": "null,",
+    "tests": [
+      "src/services/__tests__/usage-cost.test.ts"
+    ],
+    "mustRed": [
+      "新建时带上 → 列表里看得到"
+    ]
+  },
+  {
+    "id": "web-cost-unpriced-as-zero",
+    "what": "界面把\"没填单价\"当成 0 美元显示",
+    "file": "packages/web/src/hooks/useRunStream.ts",
+    "find": "return { costUsd: typeof ev.payload?.costUsd === 'number' ? ev.payload.costUsd : null };",
+    "replace": "return { costUsd: typeof ev.payload?.costUsd === 'number' ? ev.payload.costUsd : 0 };",
+    "cwd": "packages/web",
+    "tests": [
+      "src/hooks/__tests__/run-ux.test.ts"
+    ],
+    "mustRed": [
+      "收尾事件里带数 → 估算费用是它"
+    ]
+  },
+  {
+    "id": "web-pricing-negative",
+    "what": "设置页不拦负数单价",
+    "file": "packages/web/src/pages/SettingsPage.tsx",
+    "find": "if (input === null || output === null || !valid(input) || !valid(output) || !valid(cached)) {",
+    "replace": "if (input === null || output === null) {",
+    "cwd": "packages/web",
+    "tests": [
+      "src/pages/__tests__/settings-llm-pricing.test.tsx"
+    ],
+    "mustRed": [
+      "填了负数 → 不发保存请求"
+    ]
+  },
+  {
+    "id": "ratelimit-fetch-unwrap-openai",
+    "what": "OpenAI 兼容端点的 SDK 没包限流观测：SDK 自己重试的那几次 429 看不见",
+    "file": "packages/server/src/providers/openai-compat.ts",
+    "find": "fetch: withRateLimitObservation(config.caCert ? makeCaFetch(config.caCert) : undefined),",
+    "replace": "fetch: config.caCert ? makeCaFetch(config.caCert) : undefined,",
+    "tests": [
+      "src/providers/__tests__/rate-limit.test.ts"
+    ],
+    "mustRed": [
+      "前两次 429、第三次成功",
+      "一直 429"
+    ]
+  },
+  {
+    "id": "ratelimit-fetch-unwrap-anthropic",
+    "what": "另一家 SDK 没包限流观测",
+    "file": "packages/server/src/providers/anthropic.ts",
+    "find": "fetch: withRateLimitObservation(),",
+    "replace": "fetch: undefined,",
+    "tests": [
+      "src/providers/__tests__/rate-limit.test.ts"
+    ],
+    "mustRed": [
+      "另一家 SDK（Anthropic 原生协议）"
+    ]
+  },
+  {
+    "id": "ratelimit-fetch-status",
+    "what": "fetch 层认错了状态码：429 不再触发通知",
+    "file": "packages/server/src/providers/retry.ts",
+    "find": "if (res.status === 429) noteRateLimitResponse(res);",
+    "replace": "if (res.status === 418) noteRateLimitResponse(res);",
+    "tests": [
+      "src/providers/__tests__/rate-limit.test.ts"
+    ],
+    "mustRed": [
+      "包一层 fetch",
+      "前两次 429、第三次成功",
+      "另一家 SDK（Anthropic 原生协议）"
+    ]
+  },
+  {
+    "id": "ratelimit-ms-header",
+    "what": "retry-after-ms 的毫秒当成秒：1.5 秒说成 1500 秒",
+    "file": "packages/server/src/providers/rate-limit.ts",
+    "find": "return { retryAfterMs: Math.round(Number(msHeader.trim())), source: 'retry-after' };",
+    "replace": "return { retryAfterMs: Math.round(Number(msHeader.trim()) * 1000), source: 'retry-after' };",
+    "tests": [
+      "src/providers/__tests__/rate-limit.test.ts"
+    ],
+    "mustRed": [
+      "retry-after-ms 优先于 retry-after",
+      "包一层 fetch"
+    ]
+  },
+  {
+    "id": "web-ratelimit-sdk-branch",
+    "what": "界面不认 SDK 层的限流事件（没有\"第几次\"就当成坏数据丢掉）",
+    "file": "packages/web/src/hooks/useRunStream.ts",
+    "find": "if (p.by === 'sdk') return { step: Number(p.step ?? 0), by: 'sdk', ...(retryAfterMs !== undefined ? { retryAfterMs } : {}) };",
+    "replace": "",
+    "cwd": "packages/web",
+    "tests": [
+      "src/hooks/__tests__/run-ux.test.ts"
+    ],
+    "mustRed": [
+      "模型 SDK 自己在重试的那几次"
+    ]
+  }
+]

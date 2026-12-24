@@ -7,6 +7,9 @@
  *   3. 技能数：磁盘上的技能目录 ↔ README 中 / 英清单的行数 ↔ 标题与概述里的个数 ↔ DEMO 里的个数
  *   4. 双语结构：README 中 ↔ 英、DEMO 中 ↔ 英的标题层级序列 / 表格数 / 代码块数
  *   5. 公开内容体检：密钥形态、本机私人路径、不该出现的词、不该提交的路径
+ *   6. 测试数：README / DEMO / CONTRIBUTING 里的说法 ↔ docs/VERIFICATION.md 顶部的定义
+ *   7. 模块依赖方向：AGENTS.md 里那张表 ↔ 源码里实际的 import（规则在 scripts/dep-rules.mts）
+ *   8. 平台默认预算：代码里的唯一定义（PLATFORM_DEFAULT_BUDGET）↔ README、.env.example、设置页提示里的说法
  *
  * 为什么要有它：上一版收尾时 README 抬头还是上一个版本号、内置工具清单少一个、技能数四处打架——
  * 都是"改了实现、没人回头改声明，也没有脚本去对"。中英两份文档同步同理。
@@ -24,6 +27,7 @@ import { join, dirname, resolve, extname, relative } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import * as nodeCrypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
+import { checkRepo } from './dep-rules.mts';
 
 export const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -350,9 +354,119 @@ export function checkPublicContent(files: readonly string[], root: string = REPO
   return findings;
 }
 
+// ─── 6. 测试数 ─────────────────────────────────────────────────────────────
+
+export interface TestCounts { server: number | null; progress: number | null; web: number | null }
+
+/**
+ * 测试数的唯一定义：docs/VERIFICATION.md 最上面一节"跑了什么"表里的三行。
+ * README 等处的数字都照着它查。为什么不在这里直接数测试文件：数出来的是"现在有多少条"，
+ * 而文档该写的是"最近一次完整跑过、运行器报告了多少条"——加了用例还没跑全的时候，两者不一样。
+ */
+export function declaredTestCounts(verificationMd: string): TestCounts {
+  const top = verificationMd.split(/^## /m).slice(0, 2).join('');   // 抬头 + 第一节
+  const row = (label: string): number | null => {
+    const m = new RegExp(`^\\|\\s*${label}\\s*\\|\\s*(\\d+)\\s*条`, 'm').exec(top);
+    return m ? Number(m[1]) : null;
+  };
+  return {
+    server: row('单元\\s*/\\s*集成测试（服务端）'),
+    progress: row('进度协议包'),
+    web: row('前端'),
+  };
+}
+
+/** 一份文档里的测试数说法（去重）。只看带"用例 / cases / Vitest"的行——否则"后端 3001 + 前端 5173"会被当成测试数 */
+export function testCountClaims(markdown: string): { server: number[]; web: number[] } {
+  const server = new Set<number>();
+  const web = new Set<number>();
+  for (const line of markdown.split(/\r?\n/)) {
+    if (!/用例|cases\b|Vitest/.test(line)) continue;
+    for (const m of line.matchAll(/(\d+)\s*个?\s*用例/g)) server.add(Number(m[1]));
+    for (const m of line.matchAll(/前端\s*(\d+)/g)) web.add(Number(m[1]));
+    for (const m of line.matchAll(/(\d+)\s*个?\s*[（(]\s*前端\s*[）)]/g)) web.add(Number(m[1]));
+    for (const m of line.matchAll(/(\d+)\s+cases\b/g)) server.add(Number(m[1]));
+    for (const m of line.matchAll(/[+＋]\s*(\d+)\s+web\b/g)) web.add(Number(m[1]));
+    for (const m of line.matchAll(/(\d+)\s*[（(]\s*web\s*[）)]/g)) web.add(Number(m[1]));
+  }
+  return { server: [...server], web: [...web] };
+}
+
+/** 测试数：文档里的说法 ↔ 验证记录顶部的定义。每处不一致报一条，写明"哪里写了多少、定义是多少" */
+export function testCountProblems(docs: Record<string, string>, verificationMd: string): ReconcileProblem[] {
+  const declared = declaredTestCounts(verificationMd);
+  const missing = (Object.entries(declared) as Array<[keyof TestCounts, number | null]>).filter(([, n]) => n === null).map(([k]) => k);
+  if (missing.length) {
+    return [{ check: '测试数（定义）', detail: `docs/VERIFICATION.md 顶部一节的"跑了什么"表里没找到：${missing.join('、')}（要写成"| 前端 | 137 条全绿 |"这样）` }];
+  }
+  const problems: ReconcileProblem[] = [];
+  for (const [name, text] of Object.entries(docs)) {
+    const claims = testCountClaims(text);
+    for (const n of claims.server) if (n !== declared.server) problems.push({ check: '测试数（服务端）', detail: `${name} 里写 ${n}，验证记录是 ${declared.server}` });
+    for (const n of claims.web) if (n !== declared.web) problems.push({ check: '测试数（前端）', detail: `${name} 里写 ${n}，验证记录是 ${declared.web}` });
+  }
+  return problems;
+}
+
+// ─── 7. 平台默认预算 ───────────────────────────────────────────────────────
+
+export interface Budget { steps: number; tokens: number }
+
+/** 代码里的默认预算：packages/server/src/services/config.ts 的 PLATFORM_DEFAULT_BUDGET。全仓库只有这一个定义 */
+export function platformDefaultBudget(configTs: string): Budget | null {
+  const m = /PLATFORM_DEFAULT_BUDGET\s*=\s*\{\s*steps:\s*([\d_]+)\s*,\s*tokens:\s*([\d_]+)\s*\}/.exec(configTs);
+  if (!m) return null;
+  const num = (s: string) => Number(s.replace(/_/g, ''));
+  return { steps: num(m[1]), tokens: num(m[2]) };
+}
+
+/**
+ * 一段文本里的"默认预算"说法（去重）。只认下面几种写法，文档与界面提示统一用这几种——换个写法对账就认不出来：
+ *   中文  "默认 200 步"  "默认 1000 万 token"  "默认：200 步 / 1000 万 token"
+ *   英文  "default 200 steps"  "defaults to 200 steps / 10M tokens"  "default 10M tokens"
+ *   模板  "# RUN_MAX_STEPS=200"  "# RUN_MAX_TOKENS=10000000"
+ */
+export function budgetClaims(text: string): { steps: number[]; tokens: number[] } {
+  const steps = new Set<number>();
+  const tokens = new Set<number>();
+  for (const m of text.matchAll(/默认[：:]?\s*(\d+)\s*步(?:\s*[/／]\s*(\d+)\s*万\s*token)?/g)) {
+    steps.add(Number(m[1]));
+    if (m[2]) tokens.add(Number(m[2]) * 10_000);
+  }
+  for (const m of text.matchAll(/默认[：:]?\s*(\d+)\s*万\s*token/g)) tokens.add(Number(m[1]) * 10_000);
+  for (const m of text.matchAll(/default(?:s)?(?:\s+to)?[：:]?\s*(\d+)\s+steps(?:\s*[/／]\s*(\d+)\s*M\s+tokens)?/gi)) {
+    steps.add(Number(m[1]));
+    if (m[2]) tokens.add(Number(m[2]) * 1_000_000);
+  }
+  for (const m of text.matchAll(/default(?:s)?(?:\s+to)?[：:]?\s*(\d+)\s*M\s+tokens/gi)) tokens.add(Number(m[1]) * 1_000_000);
+  for (const m of text.matchAll(/RUN_MAX_STEPS=(\d+)/g)) steps.add(Number(m[1]));
+  for (const m of text.matchAll(/RUN_MAX_TOKENS=(\d+)/g)) tokens.add(Number(m[1]));
+  return { steps: [...steps], tokens: [...tokens] };
+}
+
+/** 平台默认预算：文档 / 模板 / 界面提示里的说法 ↔ 代码里的定义。每处不一致报一条 */
+export function budgetProblems(sources: Record<string, string>, configTs: string): ReconcileProblem[] {
+  const truth = platformDefaultBudget(configTs);
+  if (!truth) return [{ check: '默认预算（定义）', detail: 'packages/server/src/services/config.ts 里没找到 PLATFORM_DEFAULT_BUDGET = { steps: …, tokens: … }' }];
+  const problems: ReconcileProblem[] = [];
+  const fmt = (tokens: number) => (tokens % 1_000_000 === 0 ? `${tokens / 1_000_000}M` : String(tokens));
+  for (const [name, text] of Object.entries(sources)) {
+    const claims = budgetClaims(text);
+    for (const n of claims.steps) if (n !== truth.steps) problems.push({ check: '默认预算（步数）', detail: `${name} 里写 ${n} 步，代码定义是 ${truth.steps} 步` });
+    for (const n of claims.tokens) if (n !== truth.tokens) problems.push({ check: '默认预算（token）', detail: `${name} 里写 ${fmt(n)} token，代码定义是 ${fmt(truth.tokens)} token` });
+  }
+  return problems;
+}
+
 // ─── 汇总 ─────────────────────────────────────────────────────────────────
 
 export interface ReconcileProblem { check: string; detail: string }
+
+/** 会写"默认预算"的位置：README 中英、环境变量模板、使用说明、设置页的中英提示 */
+const BUDGET_SOURCES = [
+  'README.md', 'README.en.md', '.env.example', 'USE.md',
+  'packages/web/src/i18n/zh.settings.ts', 'packages/web/src/i18n/en.settings.ts',
+] as const;
 
 function sameSet(a: readonly string[], b: readonly string[]): boolean {
   const sa = [...a].sort();
@@ -418,6 +532,21 @@ export function runReconcile(root: string = REPO_ROOT): ReconcileProblem[] {
   // 5. 公开内容
   const findings = checkPublicContent(listRepoFiles(root), root);
   for (const f of findings) problems.push({ check: '公开内容体检', detail: `${f.file}:${f.line} ${f.category}` });
+
+  // 6. 测试数：面向读者的文档 ↔ 验证记录顶部的定义（验证记录自己各版本的历史数字不对）
+  if (existsSync(join(root, 'docs/VERIFICATION.md'))) {
+    const readerDocs: Record<string, string> = { ...docs };
+    if (existsSync(join(root, 'CONTRIBUTING.md'))) readerDocs['CONTRIBUTING.md'] = read('CONTRIBUTING.md');
+    problems.push(...testCountProblems(readerDocs, read('docs/VERIFICATION.md')));
+  }
+
+  // 7. 模块依赖方向（规则表在 scripts/dep-rules.mts，与 AGENTS.md 的表同源）
+  for (const d of checkRepo(root)) problems.push({ check: '依赖方向', detail: `${d.file}:${d.line} ${d.message}` });
+
+  // 8. 平台默认预算：代码里的唯一定义 ↔ README、模板、界面提示里的说法
+  const budgetSources: Record<string, string> = {};
+  for (const rel of BUDGET_SOURCES) if (existsSync(join(root, rel))) budgetSources[rel] = read(rel);
+  problems.push(...budgetProblems(budgetSources, read('packages/server/src/services/config.ts')));
 
   return problems;
 }

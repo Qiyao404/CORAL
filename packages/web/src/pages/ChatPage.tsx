@@ -14,8 +14,8 @@ import { ModelPicker } from '../components/ModelPicker';
 import { PaneHandle, ReplyActions } from '../components/ChatControls';
 import { ConversationScroll, ProgressNote, PromptBubble } from '../components/ChatTurns';
 import {
-  useRunStream, deriveRunView, deriveThinking, appendReasoning, classifyRunError,
-  FETCH_FAILURE_WARN_AT, type ReasoningLive, type RunEventItem,
+  useRunStream, deriveRunView, deriveThinking, deriveRateLimitNotice, deriveCostUsage, formatCostUsd, appendReasoning, classifyRunError,
+  FETCH_FAILURE_WARN_AT, type RateLimitNotice, type ReasoningLive, type RunEventItem,
 } from '../hooks/useRunStream';
 import { pickAutoSession, sessionForNewMessage } from '../hooks/session-select';
 import { useI18n } from '../i18n';
@@ -216,6 +216,8 @@ export default function ChatPage({ visible = true, onRetain }: { visible?: boole
   const view = useMemo(() => deriveRunView(events), [events]);
   // 模型调用是否在途（"模型思考中 · N 秒"的依据）：只看主循环的最后一条事件
   const thinking = useMemo(() => deriveThinking(events, view.runStatus), [events, view.runStatus]);
+  // 模型限流（2026-12-23）：主循环正卡在 429 重试上时，说明"在等什么、还要等多久"
+  const rateLimit = useMemo(() => deriveRateLimitNotice(events, view.runStatus), [events, view.runStatus]);
   useEffect(() => {
     if (!activeRunId || view.runStatus) setReasoning(null);
   }, [activeRunId, view.runStatus]);
@@ -227,6 +229,9 @@ export default function ChatPage({ visible = true, onRetain }: { visible?: boole
     if (!last?.tokenBudget) return null;
     return { used: (last.tokensIn ?? 0) + (last.tokensOut ?? 0), budget: last.tokenBudget };
   }, [events]);
+
+  // 估算费用（2026-12-23）：任务收尾后按 run.usage 里的数显示；没填单价就写"未设单价"
+  const cost = useMemo(() => deriveCostUsage(events, view.runStatus), [events, view.runStatus]);
 
   // 产物清单（"本次生成文件"chips）：历史轮次走 API，活跃 run 从事件流实时派生
   const [artifactsByRun, setArtifactsByRun] = useState<Record<string, Array<{ name: string; rel: string; action?: string }>>>({});
@@ -957,6 +962,16 @@ export default function ChatPage({ visible = true, onRetain }: { visible?: boole
                   </span>
                 );
               })()}
+              {cost && cost.costUsd !== null && (
+                <span className="ml-2 inline-flex items-center gap-1 text-fg-muted" data-testid="cost-estimate" title={t('chat.costTooltip')}>
+                  {t('chat.costEstimate', { cost: formatCostUsd(cost.costUsd) })}
+                </span>
+              )}
+              {cost && cost.costUsd === null && (
+                <span className="ml-2 inline-flex items-center gap-1 text-fg-muted" data-testid="cost-unpriced" title={t('chat.costTooltip')}>
+                  {t('chat.costNone')}
+                </span>
+              )}
             </div>
           </div>
           {/* 工作区选择器 + 快捷新建 + 权限快改 */}
@@ -1084,7 +1099,7 @@ export default function ChatPage({ visible = true, onRetain }: { visible?: boole
             onEdit={!supportsFollowUp || automation ? undefined : value => followUp(activeRunId, 'revise', value)}
             goal={activeGoal.split('\n\n（本对话继承从')[0]} attachments={runAttachments[activeRunId]} inherited={activeRun?.inherited}
             preview={name => openPreview(name, sourceWorkspace)}
-            view={view} events={events} streamingText={streamingText} replay={!deltas.at(-1)?.receivedAt} fullFinal={fullFinal} thinking={thinking}
+            view={view} events={events} streamingText={streamingText} replay={!deltas.at(-1)?.receivedAt} fullFinal={fullFinal} thinking={thinking} rateLimit={rateLimit}
             reasoning={thinking && reasoning && reasoning.step === thinking.step ? reasoning : null}
             onDecide={decide} onContinue={automation ? undefined : () => continueRun()} />}
           {/* 活跃 run 的产物 chips（实时 — 事件流派生，不等终态刷新） */}
@@ -1573,7 +1588,7 @@ function ProcessSection({
  * 中位 14.8 秒、p90 49 秒，此前这段时间界面上只有一个转圈。现在显示"思考中 · N 秒"，
  * 模型输出思考过程时把它直播出来（默认只露最后一截，可展开）。
  */
-function ThinkingIndicator({ since, reasoning }: { since: number; reasoning: ReasoningLive | null }) {
+function ThinkingIndicator({ since, reasoning, rateLimit }: { since: number; reasoning: ReasoningLive | null; rateLimit?: RateLimitNotice | null }) {
   const { t } = useI18n();
   const [now, setNow] = useState(Date.now());
   const [expanded, setExpanded] = useState(false);
@@ -1586,6 +1601,17 @@ function ThinkingIndicator({ since, reasoning }: { since: number; reasoning: Rea
 
   const seconds = Math.max(0, Math.round((now - since) / 1000));
   const text = reasoning?.text ?? '';
+  // 限流提示里的时长（"约 20 秒" / "500 毫秒"）：中英各自的写法在字典里
+  const duration = (ms: number) =>
+    ms < 1000 ? t('chat.durationMs', { n: ms }) : ms < 60_000 ? t('chat.durationSec', { n: Math.round(ms / 1000) }) : t('chat.durationMin', { n: Math.round(ms / 60_000) });
+  // SDK 自己在重试时不知道是第几次、等多久——那就不说，只说服务端讲的恢复时间
+  const whenOf = (n: RateLimitNotice) =>
+    n.retryAfterMs !== undefined ? t('chat.rateLimitedRecover', { time: duration(n.retryAfterMs) }) : t('chat.rateLimitedUnknown');
+  const rateLimitLine = rateLimit
+    ? rateLimit.by === 'sdk'
+      ? t('chat.rateLimitedSdk', { when: whenOf(rateLimit) })
+      : t('chat.rateLimited', { when: whenOf(rateLimit), attempt: rateLimit.attempt ?? 0, delay: duration(rateLimit.delayMs ?? 0) })
+    : null;
   return (
     <div className="flex justify-start">
       <div className="max-w-[85%] chat-bubble-ai text-xs leading-relaxed text-fg-secondary">
@@ -1602,6 +1628,9 @@ function ThinkingIndicator({ since, reasoning }: { since: number; reasoning: Rea
             </button>
           )}
         </p>
+        {rateLimitLine && (
+          <p data-testid="rate-limit-notice" className="mt-1 text-status-warn">{rateLimitLine}</p>
+        )}
         {text && !expanded && (
           <p className="mt-1 text-fg-muted whitespace-pre-wrap break-words line-clamp-2">{text.slice(-160)}</p>
         )}
@@ -1694,6 +1723,7 @@ function RunLiveView({
   replay,
   fullFinal,
   thinking,
+  rateLimit,
   reasoning,
   onDecide,
   onContinue,
@@ -1711,6 +1741,8 @@ function RunLiveView({
   fullFinal: string | null;
   /** 模型调用在途（思考计时）；null = 不在思考 / 已终态 */
   thinking?: { since: number; step: number } | null;
+  /** 主循环正卡在模型限流的重试上；null = 没有 */
+  rateLimit?: RateLimitNotice | null;
   /** 当前这一步的思考过程直播；没有（模型不输出思考过程）或不是同一步时为 null */
   reasoning?: ReasoningLive | null;
   onDecide: (approvalId: string, approved: boolean, reason?: string) => void;
@@ -1766,7 +1798,7 @@ function RunLiveView({
         label={t('chat.interim')} expanded={!view.runStatus} />)}
 
       {/* 等待可见：模型调用在途时显示"思考中 · N 秒"与思考过程直播 */}
-      {thinking && !view.runStatus && <ThinkingIndicator since={thinking.since} reasoning={reasoning ?? null} />}
+      {thinking && !view.runStatus && <ThinkingIndicator since={thinking.since} reasoning={reasoning ?? null} rateLimit={rateLimit ?? null} />}
 {/* 审批卡片 */}
       {view.pendingApprovals.map(a => (
         <PendingApprovalCard key={a.approvalId} a={a} onDecide={onDecide} />

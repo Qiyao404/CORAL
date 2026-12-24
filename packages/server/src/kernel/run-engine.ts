@@ -6,6 +6,8 @@ import { CheckpointStore } from '../store/checkpoint-store.js';
 import { eventBus } from '../event/event-bus.js';
 import { createAbortController, abortTask, releaseAbortController } from '../services/task-abort-registry.js';
 import { platformConfig, PLATFORM_DEFAULT_BUDGET } from '../services/config.js';
+import { estimateCostUsd } from '../services/usage-cost.js';
+import type { TokenPricing } from '../types/index.js';
 import { createDefaultToolRegistry } from '../tools/registry.js';
 import { makeTodoTool } from '../tools/builtin/todo.js';
 import { makePastRunsTool } from '../tools/builtin/past-runs.js';
@@ -892,6 +894,10 @@ export class RunEngine {
       }
 
       const { tools, team } = this.buildTools(runId, workspace, runLlm, input.sessionId, input.unattended === true);
+      // 费用估算（2026-12-23）：记下这一跑所用模型配置的单价（没填 = null，收尾时就不算钱）。
+      // 在这里取而不是收尾时取：跑到一半用户可能在设置页换了单价，费用该按开工时的价算
+      const runPricing = (runLlm as { pricing?: TokenPricing | null }).pricing ?? null;
+
       // 精确重放：模型配置快照（路由优先；否则取当前 active 配置）
       let modelInfo: { model: string; provider?: string; baseUrl?: string; profileId?: string };
       if (input.modelProfileId && routedModel) {
@@ -995,10 +1001,17 @@ export class RunEngine {
         // 取消也要记账（REG-41）：已经花掉的 token 是真实成本 — 此前直接返回，库里永远记 0。
         // 只写 token 数，状态仍由 cancelRun / markCancelled 决定
         const teamTokens = this.teamTokensByRun.get(runId) ?? { in: 0, out: 0 };
-        this.deps.runStore.update(runId, {
-          finalContent: this.events.progress(runId).join('\n\n') || undefined,
+        const cancelledTokens = {
           tokensIn: result.tokensIn + (result.childTokensIn ?? 0) + teamTokens.in,
           tokensOut: result.tokensOut + (result.childTokensOut ?? 0) + teamTokens.out,
+          cachedTokens: result.cachedTokens,
+        };
+        const cancelledCost = estimateCostUsd(cancelledTokens, runPricing);
+        this.deps.runStore.update(runId, {
+          finalContent: this.events.progress(runId).join('\n\n') || undefined,
+          tokensIn: cancelledTokens.tokensIn,
+          tokensOut: cancelledTokens.tokensOut,
+          ...(cancelledCost !== null ? { costUsd: cancelledCost, costPriced: true } : { costPriced: false }),
         });
         this.markCancelled(runId);
         return;
@@ -1012,11 +1025,14 @@ export class RunEngine {
       // 用量打点：缓存命中只有主循环侧有数据（子代理/teammate 不回传该数 — 不编造）。
       // hitRate 仅在 tokensIn > 0 且确有缓存数据时计算，否则不带该字段
       const cachedTokens = result.cachedTokens;
+      // 费用估算：全 run 用量 × 开工时记下的单价。没填单价 → null（"不知道"，不是 0）
+      const costUsd = estimateCostUsd({ tokensIn: totalTokensIn, tokensOut: totalTokensOut, cachedTokens }, runPricing);
       this.emitRunEvent(runId, 'run.usage', {
         tokensIn: totalTokensIn,
         tokensOut: totalTokensOut,
         cachedTokens,
         ...(cachedTokens !== undefined && totalTokensIn > 0 ? { hitRate: cachedTokens / totalTokensIn } : {}),
+        costUsd,
       });
 
       // 原地打转（stalled）是平台终止的失败态：库里落 failed + end_reason=stalled（词表不变，同 002 迁移惯例）
@@ -1032,6 +1048,7 @@ export class RunEngine {
         finalContent: result.finalContent,
         tokensIn: totalTokensIn,
         tokensOut: totalTokensOut,
+        ...(costUsd !== null ? { costUsd, costPriced: true } : { costPriced: false }),
         ...(failed ? { error: { message: result.error } } : {}),
       });
 

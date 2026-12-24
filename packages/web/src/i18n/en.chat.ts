@@ -180,6 +180,18 @@ export const en: Record<string, string> = {
   'chat.reasoningShow': 'See what it is thinking',
   'chat.reasoningHide': 'Hide reasoning',
   'chat.reasoningHint': 'The reasoning is shown only so you can see progress — it is not part of the conversation history and not the final answer',
+  // Model rate limit: say when the server says it recovers; say so when it does not
+  'chat.rateLimited': 'Model service rate limit: {when}; retry #{attempt} goes out {delay}',
+  'chat.rateLimitedSdk': 'Model service rate limit: {when}; the model SDK is retrying on its own',
+  'chat.rateLimitedRecover': 'the server says it recovers {time}',
+  'chat.rateLimitedUnknown': 'the server did not say when it recovers',
+  'chat.durationMs': 'in {n} ms',
+  'chat.durationSec': 'in about {n} s',
+  'chat.durationMin': 'in about {n} min',
+  // Estimated cost (shown next to usage once the task has finished)
+  'chat.costEstimate': '≈ {cost} (estimated)',
+  'chat.costNone': 'Cost: no pricing set',
+  'chat.costTooltip': 'Estimated with the prices on the Settings page (input / cache hit / output priced separately, USD per million tokens); may differ from the actual bill',
   // Interim report
   'chat.reportNow': 'Ask for interim findings',
   'chat.reportNowSent': 'Report requested for the next step. Work will then continue automatically.',

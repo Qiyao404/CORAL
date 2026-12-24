@@ -77,6 +77,13 @@ export const zh: Record<string, string> = {
   'settings.llm.budgetInvalid': '思考预算要填非负整数（或者留空）',
   'settings.llm.caCert': '端点的 CA 证书（PEM，可留空）',
   'settings.llm.caCert.hint': '只额外信任这一张证书，主机名校验照常进行；这里不要放私钥或密钥。',
+  // 单价（估算任务费用用）
+  'settings.llm.pricing': '单价（估算任务费用用；可留空）',
+  'settings.llm.pricing.hint': '单位是美元 / 百万 token。填了之后，任务结束时会按用量算出一个估算费用；留空 = 不估算（任务里显示"未设单价"）。单价照服务商的价目表填，和实际账单可能有出入。',
+  'settings.llm.pricingInput': '输入',
+  'settings.llm.pricingCached': '缓存命中（留空 = 按输入价）',
+  'settings.llm.pricingOutput': '输出',
+  'settings.llm.pricingInvalid': '单价要填非负数（美元 / 百万 token）；要估算就至少填"输入"和"输出"两项',
 
   'settings.profile.title': '个人画像（越聊越懂你）',
   'settings.profile.desc': '个人画像会注入每次对话的系统提示（Agent 根据它调整回答风格）；同时通过长期记忆自动丰富 — 越聊越了解你。旧公司画像已自动迁移。',

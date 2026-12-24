@@ -1,5 +1,6 @@
-# CORAL v1.1.0 · 快速使用说明
+# CORAL 使用说明
 
+> 版本随仓库：本文档与仓库当前代码保持同步，版本号以根目录 `package.json` 为准。
 > 目标读者：业务用户 / 平台运维 / 二次开发者
 > 目的：30 分钟内完成本地启动并跑通 1 个端到端任务
 
@@ -9,12 +10,13 @@
 
 | 依赖 | 版本要求 | 说明 |
 |------|---------|------|
-| **Node.js** | ≥ 18 | 后端 + 前端运行环境 |
-| **Python** | ≥ 3.9 | 仅 `policy-scraper` / `policy-to-post` / `information-filter` 这几个 Skill 需要 |
-| **Chrome 浏览器** | 最新 | `policy-scraper` 用 Selenium 控制；建议预装 |
+| **Node.js** | ≥ 20 | 后端 + 前端运行环境 |
+| **Python** | Python 3 | 仅 `information-filter` / `official-doc-expander` / `official-document-generator` 这几个脚本类 Skill 需要 |
+
+> 内置技能不需要浏览器；示例包 `examples/policy-analysis/` 的抓取脚本用 Selenium，需要自备 Chrome。
 
 > **代理友好**：本机已开启 HTTP 代理（Clash / Surge / VPN）也能正常使用。
-> 平台 LLM 走代理，政府网页（`.gov.cn`）会自动绕过代理直连，互不干扰。
+> 平台 LLM 走代理，政府网页（`.gov.cn`）可由脚本按 `.env` 里的直连开关绕过代理（见 Q1），互不干扰。
 > 联网工具 `http_fetch` 与自己发请求的技能脚本（网页阅读、网页摘要、论文速递、仓库报告）读同一份代理设置：`.env` 里的 `CORAL_HTTP_PROXY`（其次 `HTTPS_PROXY` / `HTTP_PROXY`）；本机 / 内网地址与 `NO_PROXY` 里列出的主机照常直连。技能脚本里的代理需要 Node 22 及以上，低版本上照常直连、并在失败说明里写明。联网搜索技能保持直连（实测走代理后结果更差）。
 
 ---
@@ -40,7 +42,7 @@ chmod +x scripts/dev.sh
 | 服务 | 地址 | 说明 |
 |------|------|------|
 | 后端 API | http://localhost:3001 | Fastify 服务 |
-| 前端 UI | http://localhost:5173 | Vite Dev 服务（自动打开浏览器） |
+| 前端 UI | http://localhost:5173 | Vite Dev 服务（启动后浏览器自行访问） |
 | 健康检查 | http://localhost:3001/api/health | 验活 |
 
 ---
@@ -57,16 +59,22 @@ chmod +x scripts/dev.sh
 ./scripts/start.sh
 ```
 
+两个脚本都会先构建前后端再启动。也可以一条命令（推荐，构建产物一体化、自检后启动）：
+
+```bash
+npm install && npm run build && npm start   # coral CLI：自检（端口/数据库/模型配置）→ http://127.0.0.1:3001
+```
+
 构建产物：
 
 - 后端 → `packages/server/dist/`
-- 前端 → `packages/web/dist/`
+- 前端 → `packages/server/public/`（由后端在同一端口 3001 托管 Web UI）
 
 ---
 
 ## 4. 默认 LLM 配置
 
-v1.1.0 默认使用 **阿里云 DashScope Coding · kimi-k2.5**：
+默认使用 **阿里云 DashScope Coding · kimi-k2.5**：
 
 ```env
 LLM_BASE_URL=https://coding.dashscope.aliyuncs.com/v1
@@ -74,12 +82,13 @@ LLM_API_KEY=<你的 DashScope 密钥>
 LLM_MODEL=kimi-k2.5
 ```
 
-> 首次启动且还没有任何模型配置时，平台会按上面的地址与模型名创建一个配置档，密钥取环境变量 `LLM_API_KEY`；没有密钥时以演示模式启动（结果带 mock 标记）。密钥也可以启动后在「设置 → 模型配置」里填写——不要把它写进任何会提交的文件。
-> 如果你之前用过老版本（v1.0.0）的 SiliconFlow 配置，会被自动迁移：
-> - 旧 SiliconFlow 配置保留不删除
-> - 新 dashscope 配置追加并设为 active
+> 首次启动且还没有任何模型配置时，平台会按上面的地址与模型名创建一个配置档，密钥取环境变量 `LLM_API_KEY`。密钥也可以启动后在「设置 → 模型配置」里填写——不要把它写进任何会提交的文件。
+> **演示模式**需要显式开启（启动参数 `--demo`，或 `.env` 里 `CORAL_DEMO_MODE=true`）：所有 LLM 调用返回带 `mock: true` 标记的模拟数据，无需 API Key 即可体验全链路；控制台与「设置」页都会明显标识。
+> 如果你之前用的是旧版 SiliconFlow（`api.siliconflow.cn`）配置，启动时会自动迁移：旧配置保留不删除（置为未启用），新的 DashScope 配置追加并设为生效。
 
-也可以在 UI 上调整：**「设置 → LLM 配置管理」**。
+也可以在 UI 上调整：**「设置 → 模型配置」**。
+
+同一个设置可能出现在好几处（`.env`、设置页、发起任务时的参数），谁说了算见 README 的「配置：哪份说了算」。
 
 ### 4.1 接入自建 / 私有部署的端点（可选）
 
@@ -95,6 +104,15 @@ LLM_MODEL=kimi-k2.5
 - 这两项请求字段是通用的：端点认不认由它自己决定。端点报 400 时，先把档位改回"不发送"试一次。
 - 密钥照旧只填在「API Key」一栏；证书一栏和请求字段不要放任何密钥。
 
+### 4.2 单价（估算任务费用用，可选）
+
+模型配置里可以填单价，单位是**美元 / 百万 token**，分三项：输入、缓存命中、输出。缓存那一项留空 = 缓存命中的部分按输入价算。
+
+- 填了之后，任务结束时按整个任务的用量算出一个**估算费用**，在对话页（用量旁边）和任务详情页都看得到；任务被取消也会算。
+- 三项都留空 = 不估算，任务里写"未设单价"，不会显示成 0。
+- 单价照服务商的价目表填。它是估算：阶梯价、缓存写入的价格、货币折算都没有算进去，和实际账单可能有出入。
+- 改了单价只影响之后发起的任务——费用按开工时的单价算。
+
 ---
 
 ## 5. 第一个任务（5 分钟跑通）
@@ -103,33 +121,18 @@ LLM_MODEL=kimi-k2.5
 
 1. 浏览器访问 http://localhost:5173
 2. 点左侧「**对话**」
-3. 输入：`帮我总结一段文本：人工智能（AI）是计算机科学的一个分支...`
-4. 提交 → 自动跳到任务详情页 → 看到流式进度推进 → 最终拿到 JSON 结果
+3. 输入任务，例如：`帮我总结一段文本：人工智能（AI）是计算机科学的一个分支...`
+4. 提交 → 对话页内流式推进（todo 清单 / 工具卡片 / 进度实时更新）→ 最终回答直接显示；本轮生成/修改的文件在回复底部可点击预览（见 9.10）
 
-### 5.2 政策采集任务（含真实抓取）
+### 5.2 斜杠命令一键起步
 
-1. 「对话」中输入：`采集 2026 年 3 月广东工信厅的政策`
-2. 平台规划引擎会自动：
-   - 提取参数 `year=2026, month=3, sites=["gdii"]`
-   - 生成 1 节点 DAG
-3. 任务详情页可见：
-   - 进度条按页码推进
-   - 实时日志滚动
-   - 完成后产物列表显示 MD + CSV 文件，可下载
+「对话」中输入：
 
-### 5.3 组合任务（采集 → 筛选 → 推文）
+```
+/research 量子计算 最新进展
+```
 
-> 这是 v1.1.0 的核心新功能（FR-I）
-
-1. 先到「设置 → 公司业务画像」配置好你的关注关键词（默认已预填中试平台、机器人、人工智能等）
-2. 「对话」中输入：
-   ```
-   采集广东工信厅 2026 年 3 月政策，筛出与中试平台、产业创新相关的，做成推文
-   ```
-3. 平台自动规划 3 节点 DAG：`policy-scraper` → `information-filter` → `policy-to-post`
-4. 在任务详情页看到 React-Flow DAG 可视化，每个节点带流式进度
-
-> **如果上游 `information-filter` 输出 0 条保留** → 下游 `policy-to-post` 会被优雅短路（标记 cancelled），不算失败。
+平台把命令模板展开成完整任务再执行（这里是深度调研：拆子问题、多源检索、交叉验证，产出带引用与置信分级的报告）。预置命令见 9.5。
 
 ---
 
@@ -141,6 +144,8 @@ LLM_MODEL=kimi-k2.5
 4. 右侧实时显示 SKILL.md 草稿
 5. 字段进度条全绿后点「预览」检查 → 「提交」
 6. 技能列表立即出现新 Skill，可直接调用
+
+执行模式选 `script` / `hybrid` 时默认生成 Node 脚本（入口 `scripts/main.mjs`）；在对话中明确要求 Python 才生成 `scripts/main.py`。脚本还没补齐时「提交」不可用；提交后端原子写盘并触发热重载，立即可用。
 
 另一种方式是**安装现成的技能包**（npm / git / 本地目录三源）：
 
@@ -173,44 +178,48 @@ coral install npm:coral-skill-pack --overwrite   # 同名覆盖（旧版备份�
 
 ```
 CORAL/
-  ├── .env                          # 平台配置（LLM、代理、数据库等）
+  ├── .env                          # 平台配置（LLM、代理、数据库路径等）
   ├── data/
-  │   ├── tasks.json                # 任务历史
-  │   ├── plans.json                # 执行计划
-  │   ├── agents.json               # Agent 实例
-  │   ├── audit_logs.json           # 审计事件（不含高频 progress/log）
-  │   ├── llm_configs.json          # LLM 配置档案
+  │   ├── coral.db                  # SQLite 数据库（runs / events / checkpoints / llm_profiles / 审计事件等）
+  │   ├── hooks.json                # 外部命令守卫声明
+  │   ├── run-budget.json           # 运行预算等运行设置
   │   ├── company_profile.json      # 公司业务画像
-  │   ├── skill_builder_sessions.json  # 创建会话
+  │   ├── skill_builder_sessions.json  # 技能创建会话
+  │   ├── commands/                 # 斜杠命令（*.md）
+  │   ├── agents/                   # 具名子代理（*.md）
   │   ├── memory/                   # 长期记忆（Markdown，可直接编辑）
   │   ├── sessions/                 # 会话上下文（文件摘要/决策/接力记录）
   │   ├── evidence/                 # 证据记录（超大工具结果的不可变存档，按 run 分目录）
   │   └── habits/                   # 习惯学习（observations.jsonl + habits.json）
   ├── skills/                       # 所有技能
-  │   ├── _lib/coral_progress.py    # 进度协议 helper
-  │   ├── policy-scraper/           # 政策采集（v1.1.0：流式 + MD/CSV 双产物）
-  │   ├── policy-to-post/           # 政策转推文（v1.1.0：三输入互斥）
-  │   ├── information-filter/       # 信息筛选（v1.1.0 新增）
-  │   ├── data-transform/
-  │   ├── summarize-document/
+  │   ├── _lib/                     # 共用零件（coral_progress.py / coral-progress.mjs 进度协议、proxy-fetch.mjs 等）
+  │   ├── information-filter/       # 多源信息筛选
+  │   ├── web-search/ web-reader/   # 联网搜索 / 网页正文抽取
+  │   ├── data-transform/ summarize-document/ …   # 其余内置技能见 README「技能生态」
+  │   ├── .history/                 # 覆盖 / 手动编辑 / 回滚前的自动备份
   │   └── .trash/                   # 物理删除的技能（可手动恢复）
+  ├── examples/
+  │   └── policy-analysis/          # 政策采集示例技能包（policy-scraper / policy-to-post 等；需 Python + Chrome/Selenium）
   ├── packages/
   │   ├── server/                   # 后端 (Fastify + WebSocket + SSE)
   │   └── web/                      # 前端 (React + Vite + Tailwind)
   └── docs/
       ├── REQUIREMENTS.md
       ├── DESIGN.md
+      ├── DECISIONS.md              # 为什么这样设计、代价是什么、什么情况下该重新想
       ├── TASKS.md
       └── AUTHORING_PROGRESS.md     # 给 Skill 作者的进度协议指南
 ```
 
+> 早期版本 `data/` 下的 `tasks.json` / `plans.json` / `agents.json` / `audit_logs.json` / `llm_configs.json` 已由 SQLite（`data/coral.db`）替代，新部署不会再生成这些文件。
+
 ---
 
-## 9. 运行时纪律与运维（v2.1）
+## 9. 运行时纪律与运维
 
 ### 9.1 健康自检：`coral doctor`
 
-启动前或排障时跑一条命令，自动分诊七类高频故障（每项带修复建议）：
+启动前或排障时跑一条命令，自动分诊常见故障（每项带修复建议）：
 
 ```powershell
 node packages/server/bin/coral.mjs doctor
@@ -224,14 +233,14 @@ node packages/server/bin/coral.mjs doctor
 
 - **事实门**：Agent 改/覆盖已有文件前必须先读过它（盲改直接拒绝，读后重试放行）。
 - **收工门**：复杂任务的最终回答含"测试先跳过/后续再修"式话术会被打回重写。
-- **未完成事项续跑**：最终回答列了"未完成事项"、而步数或 token 预算还剩 15% 以上 → 打回继续做（最多两次），只把真正受阻的留在清单里。如实汇报的要求不变；评测会话不豁免。与收工门共用一个开关，目前没有设置页入口。
+- **未完成事项续跑**：最终回答列了"未完成事项"、而步数或 token 预算还剩 15% 以上 → 打回继续做（最多两次），只把真正受阻的留在清单里。如实汇报的要求不变；评测会话不豁免。目前没有设置页开关。
 - **证据记录**：超大工具结果自动落盘（`data/evidence/<runId>/`），上下文只留摘要，`evidence_read` 工具可取回。
-- **三层压缩 + 熔断**：上下文 60%/85%/100% 三档水位先收纳旧结果、再全量摘要；摘要连败 3 次自动熔断。
+- **三层压缩 + 冷却阶梯**：上下文 60%/85%/100% 三档水位先收纳旧结果、再全量摘要；摘要连续失败按 60s→300s→900s 递进冷却，冷却期间由确定性摘要兜底。
 - **工具效果契约**：审批档位由工具效果声明推导，声明只能更严不能更松。
 
 ### 9.3 习惯学习（越用越懂你）
 
-Agent 的工具调用被自动观察（`data/habits/observations.jsonl`），攒够量自动蒸馏出协作习惯（`data/habits/habits.json`）。置信度 ≥0.7 的习惯自动注入系统提示；`POST /api/habits` 查看全部，`POST /api/habits/:id/promote` 把 ≥0.8 且跨 ≥2 会话的习惯一键晋升为技能。
+Agent 的工具调用被自动观察（`data/habits/observations.jsonl`），攒够量自动蒸馏出协作习惯（`data/habits/habits.json`）。置信度 ≥0.7 的习惯自动注入系统提示；`GET /api/habits` 查看全部，`POST /api/habits/:id/promote` 把 ≥0.8 且跨 ≥2 会话的习惯一键晋升为技能。
 
 ### 9.4 外部命令守卫（hooks）— 把纪律层变成开放接口
 
@@ -255,7 +264,7 @@ Agent 的工具调用被自动观察（`data/habits/observations.jsonl`），攒
 - **安全方向**：pre_tool_use 的守卫自身故障/超时 = 拒绝执行（fail-closed）；观察类事件故障 = 放行
 - `matcher` 是工具名正则，仅工具类事件生效
 
-**可视化管理的另一条路**：左侧「**钩子**」页可以完全替代手编 JSON——按事件分组添加/编辑/删除守卫、填写工具名正则与超时、逐条启停（停用保留配置不触发）、**测试按钮**用样例载荷真实执行一条命令（返回裁决解析 + 原始 stdout/stderr），页面底部是最近 100 条命中裁决流（事件 / 工具 / 决策 / 耗时）。两种方式等价（同一份 `hooks.json`），改动均自动热加载。
+**可视化管理的另一条路**：左侧「**钩子**」页可以完全替代手编 JSON——按事件分组添加/编辑/删除守卫、填写工具名正则与超时、逐条启停（停用保留配置不触发）、**测试按钮**用样例载荷真实执行一条命令（返回裁决解析 + 原始 stdout/stderr），页面底部是最近 50 条命中裁决流（事件 / 工具 / 决策 / 耗时）。两种方式等价（同一份 `hooks.json`），改动均自动热加载。
 
 **续写既有会话（触发器的高级用法）**：创建触发器时填可选的"续写会话 ID"（`sess_…`，对话页会话列表可见）——触发不再每次开新对话，而是把任务作为新消息投递到该会话，从最近 checkpoint 续接上下文。适合周期任务形成连续记录：每日价格巡检（配 price-watch 技能）写进同一价格日志、每周复盘（weekly-review-planning）落在同一条周报线上。
 
@@ -263,7 +272,7 @@ Agent 的工具调用被自动观察（`data/habits/observations.jsonl`），攒
 
 - **防重叠**：上一轮的 run 还没跑完（含等审批、等回答）时，到期的这一次不发射，记为"因重叠跳过"；webhook 此时回 409，错误码 `TRIGGER_OVERLAP_SKIPPED`（稍后再试即可）。需要叠着跑的用法目前没有开关。
 - **逐次执行记录**：每个触发器保留最近 200 条（时间、对应的 run、发射 / 跳过 / 失败 / 超时、原因）。「连接器 → 触发器」卡片上点「最近执行」可查；接口 `GET /api/triggers/:id/executions?limit=20`。
-- **单轮时限（可选）**：创建时填"单轮时限（分钟）"，或之后在卡片上改（接口 `PATCH /api/triggers/:id`，body `{"maxDurationMin": 30}`；`null` = 不限）。到了时限这一轮还没跑完，就按取消收尾：结束原因记为 `time_limit`，对话页会说明这不是你手动取消的。需要写权限的定时任务建议配上它。
+- **单轮时限（可选）**：创建时填"单轮时限（分钟）"，或之后在卡片上改（接口 `PATCH /api/triggers/:id`，body `{"maxDurationMin": 30}`；`null` = 不限）。到了时限这一轮还没跑完，就按取消收尾：结束原因记为 `trigger_time_limit`，对话页会说明这不是你手动取消的。需要写权限的定时任务建议配上它。
 
 ### 9.5 斜杠命令（用户快捷指令）
 
@@ -303,6 +312,46 @@ POST /api/habits/distill            # 手动触发蒸馏
 
 试试："用团队并行做三件事：查 A、查 B、交叉验证 A 和 B 的结论，最后汇总"——模型会开 2-3 个 teammate 并行跑，任务板上跟踪进度。
 
+### 9.10 产物预览（回复底部）
+
+每次回复的最下方自动列出本轮生成/修改的文件（点击预览，右侧面板打开）：
+- Markdown / 文本 / JSON / CSV / 代码 → 直接渲染
+- Word (.docx) → 自动提取全文文本
+- PDF / 图片 → 浏览器原生渲染（iframe / img）
+- 其他格式 → 一键下载
+
+数据来自事件流（fs_write / fs_edit / docx_write 统一发产物事件）；`GET /api/runs/:id/artifacts` 与 `GET /api/sessions/:id/artifacts` 可编程获取。
+
+**运行预算**（步数 / token 上限）在设置页"运行预算"卡片调整，对新任务即时生效，填 0 = 无上限。可以在三处设置——发起任务时的请求参数、设置页、`.env`——优先级与默认值（默认 200 步 / 1000 万 token）见 README 的「配置：哪份说了算」。
+
+**模型限流时**（服务商回了 HTTP 429）：对话页会写明"服务端说约多久恢复"——服务端没说就写"没有说明"。重试是两层：模型 SDK 自己先重试 2 次（照服务端给的时间等），放弃了平台再按自己的节奏试；每一次都记在任务详情页的事件时间线里（`loop.rate_limited`），事后查"为什么卡住"不用翻服务端日志。重试都失败时，失败信息里也带着"约多久恢复"。
+
+### 9.11 @ 引用与提示词优化
+
+- **`@` 引用文件**：输入框打 `@` 弹出工作区文件选择器（递归含子目录，实时过滤），↑↓/Tab/Enter 选择。发送时引用文件自动注入为任务上下文（按任务需要优先读取这些文件；已核实内容未变时可复用分析），并以附件标记形式挂在消息上。
+- **✨ 优化提示词**：输入框右侧魔棒按钮 — 模型先理解你的意图（交付物/范围/约束），再改写为更明确的提示词（目标、可判定标准、输出格式），弹层可对照原文、可手动微调，采用后替换输入框。
+
+### 9.12 任务中心与任务控制
+
+- **任务页**：对话、工作流与定时 / 触发任务在同一份列表里分页查看；暂停中的显示"已暂停"、等待确认的显示"待处理"；点一条回到原对话继续。
+- **暂停 / 继续任务**：任务执行中点「暂停任务」停在当前步骤（已输出的部分保留）；任务结束后点「继续任务」从上次保存的进度接着做。
+- **修改**：点「修改」改写要求，保存后原任务停止、有效进度带入新版本（原对话保留；已写入的文件和外部操作不撤销）。
+- **阶段汇报**：任务执行中点「阶段汇报」，模型在下一步先汇报已核实的阶段结论，然后自动继续。
+- **补充消息**：执行中发消息时可选「立即补充」（下一步生效）或「排队发送」（本轮结束后发出）。
+
+### 9.13 联网搜索技能：批量查询 / 限定站点 / 抓正文
+
+`web-search` 支持一次提交多条查询、限定站点、把最靠前几条结果的正文带回来：
+
+```json
+{ "queries": ["第一条查询", "第二条查询"], "max": 5, "site": "example.com", "fetch": true }
+```
+
+- `query` / `queries` 至少给一个；`queries` 一次最多 4 条。结果按查询顺序合并、重复网址只留一条，每条带着它来自哪个查询；查不到的查询列在输出的 `empty` 里
+- `site`：只要这个站点的结果（写域名即可，查询词会自动拼上 `site:`，返回后再按站点筛一遍）
+- `fetch: true`：带回最靠前 3 条的正文开头（每条约 1500 字）；抓不到的那条标「未取正文」并说明原因。指向本机 / 内网的链接不抓，PDF 按 pdf-reader 的做法下载后提取
+- 需要整页正文时用 `web-reader`（它是 `http_fetch` 的备用手段：站点拒绝了默认客户端、或需要带格式的正文时才用）；搜索后端需要在 `.env` 里配置（`CORAL_TAVILY_API_KEY` 或 `CORAL_SEARXNG_URL`，见技能说明，未配置自动走免 key 通道）
+
 ---
 
 ## 10. 常见问题
@@ -316,11 +365,11 @@ POLICY_FORCE_DIRECT=true
 POLICY_NO_PROXY_DOMAINS=gov.cn,foshan.gov.cn,gd.gov.cn
 ```
 
-`policy-scraper` / `policy-to-post` 会强制对 `.gov.cn` 直连。如果你要禁用此行为，把 `POLICY_FORCE_DIRECT` 改 `false`。
+脚本类技能的沙箱环境会透传这两个变量，抓取脚本可据此对 `.gov.cn` 直连。如果你要禁用此行为，把 `POLICY_FORCE_DIRECT` 改 `false`。（政策采集 / 政策转推文已移到示例包 `examples/policy-analysis/`，不在内置技能里。）
 
-### Q2：Mock 模式是什么？
+### Q2：Mock（演示）模式是什么？
 
-**A**：当 LLM API 不可用（额度耗尽 / 网络异常 / Key 错误）时，平台会自动降级到本地 Mock 数据，让你能继续验证流程。Mock 状态会在控制台 / 设置页明显标识。
+**A**：演示模式是**显式开启**的（启动参数 `--demo`，或 `.env` 里 `CORAL_DEMO_MODE=true`），开启后所有 LLM 调用返回带 `mock: true` 标记的模拟数据，无需 API Key 即可体验全链路。控制台与「设置」页都会明显标识演示模式。不开启时不会自动降级——API 不可用就按错误处理。
 
 ### Q3：进度事件不更新？
 
@@ -332,122 +381,25 @@ POLICY_NO_PROXY_DOMAINS=gov.cn,foshan.gov.cn,gd.gov.cn
 
 ### Q5：如何切换浅色 / 深色主题？
 
-**A**：v1.1.0 起平台支持双主题：
+**A**：平台支持双主题：
 
 - **快速切换**：左侧栏底部点击「深色 / 浅色」按钮，立即切换；右侧 `Monitor` 图标可切换到「跟随系统」
 - **完整设置**：「设置 → 外观主题」中三选一（浅色 / 深色 / 跟随系统）
 - 设置存于浏览器本地（`localStorage` 键名 `coral.theme`），不影响其他用户
 - 选择「跟随系统」时会响应操作系统级的 `prefers-color-scheme` 变化
 
-### Q6：技能创建只能生成 Markdown 吗？能不能自动生成 Python 脚本？
+### Q6：技能创建只能生成 Markdown 吗？能不能自动生成脚本？
 
-**A**：**支持**。当你在对话中告诉 AI 这个技能要 **采集 / 转换 / 计算 / 网页交互** 等"非纯文本"任务时，AI 会自动把 `execution_mode` 设为 `script`（或 `hybrid`），并直接生成完整的 `scripts/main.py`：
+**A**：**支持**。执行模式为 `script`（或 `hybrid`）时，AI 会生成完整脚本——**默认是 Node 脚本（`scripts/main.mjs`）**；当你在对话中明确要求 Python 时才生成 `scripts/main.py`：
 
 - 脚本会按 CORAL 协议从 stdin 读 JSON 输入、用 `emit_progress` / `emit_log` 推送实时进度、最终从 stdout 输出 JSON 结果
-- 右侧「SKILL.md 实时草稿」面板下方有专门的 `scripts/main.py` 折叠预览，能看到完整代码 + 行数
+- 右侧「SKILL.md 实时草稿」面板下方有脚本折叠预览，能看到完整代码
 - 如果 mode 是 `script/hybrid` 但脚本还没生成，**「提交」按钮会被禁用**，并提示「还差 X 项」直到 AI 把脚本补齐
-- 提交时后端会原子写盘到 `skills/<name>/scripts/main.py`，触发热重载，**立即可用**
+- 提交时后端会原子写盘到 `skills/<name>/scripts/`，触发热重载，**立即可用**
 
 如果你只想让 AI 写一段 prompt 让平台 LLM 自己处理（不需要脚本），让 AI 把 mode 保持为 `llm_only` 即可。
 
-### Q7：进了任务详情页一片黑屏？
-
-**A**：v1.1.0 早期版本中 DAG 组件的一个 React Hook TDZ 缺陷可能导致这种情况，已在最新版修复（`packages/web/src/components/dag/AgentDag.tsx`）。
-另外平台现在内置了**全局错误边界**（`components/ErrorBoundary.tsx`），即便子组件再抛错也只会出现一张友好的错误卡片，不会再变成黑屏 — 卡片上有「重试 / 刷新页面 / 返回任务列表」三个按钮可用。
-
-### Q8：任务完成后再进入详情页，进度 / 产物 / 日志全没了？
-
-**A**：v1.1.1 起已修复。原因和方案如下：
-
-- 进度 / 日志事件（`skill.progress` / `skill.log`）频次很高，平台**不会**把它们写进 `data/audit_logs.json`（防止文件爆炸）— 这是设计取舍
-- 但每个 Agent 的最终 `status` / `output` / `skillResults` 都已经持久化在 `data/agents.json`
-- 高层事件（`agent.started/completed/failed/cancelled`、`skill.executing/completed/failed`、`skill.artifact` 等）也已经持久化在 `data/audit_logs.json`
-
-修复后任务详情页的行为：
-
-| 区域 | 实时态 | 完成态（修复后） |
-|---|---|---|
-| Agent 状态徽标 | 来自事件流 | 优先用 `agentStore` 的最终 status |
-| DAG 进度 | 来自 `skill.progress` 事件 | 完成的 Agent 强制 100% |
-| 产物列表 | 来自 `skill.artifact` 事件 | 从 `agents[].skillResults.*_path` 字段重建 |
-| 事件时间线 | 实时 SSE/WS | 从 `audit_logs.json` 回灌 + 内存 ring buffer 合并去重 |
-| 历史日志 | 来自 `skill.log` 事件 | 不可恢复（设计取舍）但会有提示横幅，并展示完整事件时间线 |
-
-涉及代码：
-
-- 后端：`packages/server/src/api/task.routes.ts`（详情接口 `agents` 字段 + 合并 audit/内存事件）
-- 后端：`packages/server/src/api/event.routes.ts`（SSE 端点回灌时也合并 audit）
-- 前端：`packages/web/src/hooks/useTaskStream.ts`（新增 `seedEvents` 方法）
-- 前端：`packages/web/src/pages/TaskDetailPage.tsx`（`fallbackArtifacts` / `mergedProgress` 派生）
-
-### Q9：技能创建时点击「提交」一直报 Bad Request？
-
-**A**：v1.1.1 起已修复。原因和方案如下：
-
-- **根因**：前端 `api.commitBuilder` 是无 body 的 POST，而 `request()` 函数固定加了 `Content-Type: application/json`。Fastify 看到该 header 但 body 为空时会返回 415（在浏览器侧 fetch 表现为 "Bad Request" / "请求失败"）。同样的问题也潜在影响 `cancelTask` / `activateLlmConfig` 等所有"动作型 POST"。
-- **前端修复**（`packages/web/src/api/client.ts`）：`request()` 仅当 `options.body` 存在时才加 `Content-Type`
-- **后端兜底**（`packages/server/src/index.ts`）：注册自定义 `application/json` parser，对空 body 解析为 `{}` 而不是 415
-
-涉及代码：
-
-```diff
-- 'Content-Type': 'application/json',
-+ if (options?.body !== undefined && options?.body !== null) {
-+   headers['Content-Type'] = headers['Content-Type'] || 'application/json';
-+ }
-```
-
-如果你看到老版本的提交报错，**升到最新版即可**。如果同名 skill 已经存在，会得到 409 并弹出"是否覆盖"确认框 — 这是正常流程。
-
-### Q10：技能创建为 script 模式时，对话区生成了脚本但右侧"scripts/main.py 实时草稿"一直显示"脚本代码缺失"？
-
-**A**：v1.1.1 起已修复。原因和方案如下：
-
-- **根因 1**：旧版 `maxTokens=1600` 太小，~200 行 Python 脚本会被 LLM 截断 → JSON 不闭合 → 整段被当成自然语言显示在对话气泡里
-- **根因 2**：把整段 Python 源码塞进 JSON 字符串字段时，`"` / `\n` / `\\` 转义极易出错 → JSON.parse 抛错 → 同样退化成纯文本
-- **根因 3**：解析失败后旧代码直接抛弃 `draft_updates`，导致 `scriptContent` 永远写不进 draft
-
-**修复方案**（双段输出协议）：
-
-让 LLM 用两段独立的标签输出，Python 源码完全在 ```` ```python ``` ```` 围栏里**不需要任何 JSON 转义**：
-
-```
-<JSON>
-{ "reply": "...", "draft_updates": { ... }, "ready_to_preview": true }
-</JSON>
-
-<SCRIPT>
-```python
-#!/usr/bin/env python3
-import sys, json
-...完整脚本，原样输出，不需要转义...
-```
-</SCRIPT>
-```
-
-后端 parser（`parseBuilderResponse`）按以下优先级抽取：
-
-1. `<SCRIPT>` 标签内的 ```` ```python``` ```` → `draft.scriptContent`
-2. `<JSON>` 标签 → 解析为 `reply` / `draft_updates` / `ready_to_preview`
-3. 退化：全文里最长的 ```` ```python``` ```` 围栏 + brace-balanced JSON 抽取（兼容老协议输出 + 截断场景）
-
-同时：
-
-- `maxTokens` 提升到 **6000**（kimi-k2.5 上限 8192，足以承载 200+ 行脚本）
-- 历史对话中 >2000 字的助手消息自动截断（防止"协议升级前"的脏数据污染新 prompt）
-- 助手消息中 ```` ```python``` ```` 围栏内容会被替换为占位符（脚本本身已在 `draft.scriptContent` 持久化，无需在 conversation 中重复发回 LLM）
-
-**遗留 session 怎么办？**
-
-- 已经处于"脏数据"状态的 session（脚本只显示在对话气泡里）：在左侧对话框告诉 AI 一句 **"请按 system 协议重新输出 `<JSON>` 和 `<SCRIPT>` 双段，把脚本放在 `<SCRIPT>` 标签内的 ```python``` 围栏里"**，AI 会按新协议重新输出
-- 实在恢复不了的旧 session 可以左上角「← 返回技能列表」→ 重新开一个新会话
-
-涉及代码：
-
-- `packages/server/src/services/skill-builder-service.ts`：新协议 system prompt + `parseBuilderResponse` + `stripPythonFences`
-- `packages/web/src/pages/SkillBuilderPage.tsx`：`scriptMissing` 提示文案优化
-
-### Q11：API 文档？
+### Q7：API 文档？
 
 **A**：服务启动后访问下列端点：
 
@@ -467,7 +419,9 @@ POST /api/chat                                # 自然语言聊天入口（与 /
 GET  /api/skills?source=builtin|user          # 技能列表
 GET  /api/skills/:name?full=1                 # 技能详情（含 frontmatter）
 POST /api/skills/:name/test                   # 测试执行
-PUT  /api/skills/:name                        # 编辑（X-Confirm-Builtin 头）
+POST /api/skills/import                       # 技能包导入（source 支持 npm: 前缀，等价 coral install）
+POST /api/skills/:name/confirm-token          # 内置技能编辑/删除的一次性令牌
+PUT  /api/skills/:name                        # 编辑（内置技能需带 x-confirm-token 头，见 §7）
 DELETE /api/skills/:name?physical=true        # 删除
 GET  /api/skills/:name/artifacts?path=...     # 产物下载
 
@@ -493,62 +447,22 @@ GET  /ws/events                               # WebSocket（双工）
 
 ---
 
-## 10. 升级 / 回滚
+## 11. 升级与数据
 
-### 升级到 v1.1.0
-- v1.0.0 → v1.1.0 完全向后兼容（详见 `docs/DESIGN.md §12`）
-- 启动时自动迁移 LLM 配置；旧 Skill 缺 `source` 字段会自动视为 `builtin`
-
-### 回滚到 v1.0.0
-- 切换镜像/代码版本即可
-- `data/` 目录无需清理（v1.1.0 新增的字段 v1.0.0 会忽略）
-- 推荐先备份 `data/llm_configs.json` 与 `data/company_profile.json`
+- 版本间的行为变化、数据迁移与「升级须知」统一看 [`CHANGELOG.md`](./CHANGELOG.md)。
+- 配置在 `.env` 与「设置」页；数据（数据库 / 记忆 / 会话 / 证据 / 技能）都在 `data/` 与 `skills/` 下——升级前建议把这两处备份一份。
+- **降级要当心**：数据库被更新版本的程序升级之后，换回旧版本会被拒绝启动（`coral doctor` 会说明两边各是哪个版本）。确实要用旧版本打开，先备份，再设置 `CORAL_ALLOW_NEWER_DB=1`——旧版本不认识新字段，有悄悄写坏数据的可能。
 
 ---
 
-## 11. 下一步
+## 12. 下一步
 
 - 想了解平台架构？→ [`docs/DESIGN.md`](./docs/DESIGN.md)
+- 想知道"为什么这样设计"？→ [`docs/DECISIONS.md`](./docs/DECISIONS.md)
 - 想给社区贡献新 Skill？→ [`docs/AUTHORING_PROGRESS.md`](./docs/AUTHORING_PROGRESS.md)
 - 想看完整需求列表？→ [`docs/REQUIREMENTS.md`](./docs/REQUIREMENTS.md)
 - 想跟踪开发进度？→ [`docs/TASKS.md`](./docs/TASKS.md)
 
 ---
 
-**祝你使用愉快！如有问题请提 Issue 或在「设置 → LLM 配置管理」中调整。**
-
-### 9.9 产物预览（回复底部）
-
-每次回复的最下方自动列出本轮生成/修改的文件（点击预览，右侧面板打开）：
-- Markdown / 文本 / JSON / CSV / 代码 → 直接渲染
-- Word (.docx) → 自动提取全文文本
-- PDF / 图片 → 浏览器原生渲染（iframe / img）
-- 其他格式 → 一键下载
-
-数据来自事件流（fs_write / fs_edit / docx_write 统一发产物事件）；`GET /api/runs/:id/artifacts` 与 `GET /api/sessions/:id/artifacts` 可编程获取。运行预算（Token/步数上限）在设置页"运行预算"卡片调整，范围 10 万 ~ 1000 万 token，对新任务即时生效。
-
-### 9.10 @ 引用与提示词优化
-
-- **`@` 引用文件**：输入框打 `@` 弹出工作区文件选择器（递归含子目录，实时过滤），↑↓/Tab/Enter 选择。发送时引用文件自动注入为任务上下文（指示 agent 开工前先读取；本会话已分析过且未变的文件可直接复用已有结论），并以附件标记形式挂在消息上。
-- **✨ 优化提示词**：输入框右侧魔棒按钮 — 模型先理解你的意图（交付物/范围/约束），再改写为更明确的提示词（目标、可判定标准、输出格式），弹层可对照原文、可手动微调，采用后替换输入框。
-
-### 9.11 任务中心与任务控制
-
-- **任务页**：对话、工作流与定时 / 触发任务在同一份列表里分页查看；暂停中的显示"已暂停"、等待确认的显示"待处理"；点一条回到原对话继续。
-- **暂停 / 继续任务**：任务执行中点「暂停任务」停在当前步骤（已输出的部分保留）；任务结束后点「继续任务」从上次保存的进度接着做。
-- **修改**：点「修改」改写要求，保存后原任务停止、有效进度带入新版本（原对话保留；已写入的文件和外部操作不撤销）。
-- **阶段汇报**：任务执行中点「阶段汇报」，模型在下一步先汇报已核实的阶段结论，然后自动继续。
-- **补充消息**：执行中发消息时可选「立即补充」（下一步生效）或「排队发送」（本轮结束后发出）。
-
-### 9.12 联网搜索技能：批量查询 / 限定站点 / 抓正文
-
-`web-search` 支持一次提交多条查询、限定站点、把最靠前几条结果的正文带回来：
-
-```json
-{ "queries": ["第一条查询", "第二条查询"], "max": 5, "site": "example.com", "fetch": true }
-```
-
-- `query` / `queries` 至少给一个；`queries` 一次最多 4 条。结果按查询顺序合并、重复网址只留一条，每条带着它来自哪个查询；查不到的查询列在输出的 `empty` 里
-- `site`：只要这个站点的结果（写域名即可，查询词会自动拼上 `site:`，返回后再按站点筛一遍）
-- `fetch: true`：带回最靠前 3 条的正文开头（每条约 1500 字）；抓不到的那条标「未取正文」并说明原因。指向本机 / 内网的链接不抓，PDF 按 pdf-reader 的做法下载后提取
-- 需要整页正文时用 `web-reader`（它是 `http_fetch` 的备用手段：站点拒绝了默认客户端、或需要带格式的正文时才用）；搜索后端需要在 `.env` 里配置（见技能说明）
+**祝你使用愉快！如有问题请提 Issue。**

@@ -180,6 +180,18 @@ export const zh: Record<string, string> = {
   'chat.reasoningShow': '看它在想什么',
   'chat.reasoningHide': '收起思考过程',
   'chat.reasoningHint': '思考过程只用于让你看到进展，不进对话历史，也不是最终回答',
+  // 模型限流：服务端说了"何时恢复"就说出来；没说就明说没说
+  'chat.rateLimited': '模型服务限流：{when}；第 {attempt} 次重试在{delay}后发出',
+  'chat.rateLimitedSdk': '模型服务限流：{when}；模型 SDK 正在按服务端给的时间自己重试',
+  'chat.rateLimitedRecover': '服务端说{time}后恢复',
+  'chat.rateLimitedUnknown': '服务端没有说明何时恢复',
+  'chat.durationMs': '{n} 毫秒',
+  'chat.durationSec': '约 {n} 秒',
+  'chat.durationMin': '约 {n} 分钟',
+  // 估算费用（任务收尾后显示在用量旁边）
+  'chat.costEstimate': '≈ {cost}（估算）',
+  'chat.costNone': '费用：未设单价',
+  'chat.costTooltip': '按设置页里填的单价估算（输入 / 缓存命中 / 输出各按各的价，美元 / 百万 token），和实际账单可能有出入',
   // 先汇报
   'chat.reportNow': '先汇报阶段性结论',
   'chat.reportNowSent': '已请求阶段汇报，将在下一步处理，汇报后自动继续。',

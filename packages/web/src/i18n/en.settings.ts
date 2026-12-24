@@ -77,6 +77,13 @@ export const en: Record<string, string> = {
   'settings.llm.budgetInvalid': 'Thinking budget must be a non-negative integer (or leave it empty)',
   'settings.llm.caCert': 'Endpoint CA certificate (PEM, optional)',
   'settings.llm.caCert.hint': 'Only this one certificate is trusted on top of the usual checks; hostname verification stays on. Never paste private keys or API keys here.',
+  // Pricing (for cost estimates)
+  'settings.llm.pricing': 'Pricing (for cost estimates; optional)',
+  'settings.llm.pricing.hint': 'USD per million tokens. Once filled in, each task gets an estimated cost based on its usage when it finishes; leave blank = no estimate (tasks show "no pricing set"). Copy the numbers from your provider\'s price list — they may differ from the actual bill.',
+  'settings.llm.pricingInput': 'Input',
+  'settings.llm.pricingCached': 'Cache hit (blank = input price)',
+  'settings.llm.pricingOutput': 'Output',
+  'settings.llm.pricingInvalid': 'Prices must be non-negative numbers (USD per million tokens); to estimate, fill in at least "Input" and "Output"',
 
   'settings.profile.title': 'Personal Profile (knows you better over time)',
   'settings.profile.desc': 'The profile is injected into the system prompt of every conversation (the agent adapts its style accordingly) and is enriched automatically via long-term memory. Legacy company profiles were migrated automatically.',

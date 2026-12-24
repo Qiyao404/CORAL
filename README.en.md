@@ -5,7 +5,7 @@
 [![CI](https://github.com/Qiyao404/CORAL/actions/workflows/ci.yml/badge.svg)](https://github.com/Qiyao404/CORAL/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 
-> **Version: v2.8.6** · [Guided tour (DEMO.en.md)](DEMO.en.md) · [CHANGELOG](CHANGELOG.md)
+> **Version: v2.8.7** · [Guided tour (DEMO.en.md)](DEMO.en.md) · [CHANGELOG](CHANGELOG.md)
 > **Positioning: a local-first, single-command, single-file-storage personal agent runtime**
 
 ---
@@ -111,7 +111,7 @@ Every sub-agent's system prompt begins with a unified security baseline: identit
 LLM summary failures apply a progressive cooldown of 60s → 300s → 900s; while cooling down, if the hard watermark keeps rising, a deterministic skeleton summary (no LLM, first sentence per item, transcript-preserving) takes over.
 
 **23. ESTOP sentinel, approval memory, and run budget**
-`coral pause` suspends all new tasks via a sentinel file (running tasks unaffected; a corrupted sentinel also counts as paused — fail-safe); approvals may carry `scope=session`, auto-approving the same tool in the same workspace for this server session with an audit trail and one-click clearing; the run budget (token / step caps) is user-adjustable — default 1M tokens, maximum 10M.
+`coral pause` suspends all new tasks via a sentinel file (running tasks unaffected; a corrupted sentinel also counts as paused — fail-safe); approvals may carry `scope=session`, auto-approving the same tool in the same workspace for this server session with an audit trail and one-click clearing; the run budget (step / token caps) can be adjusted in three places — the request parameter, the settings page and `.env` (priority in "Configuration: which copy wins") — and defaults to 200 steps / 10M tokens when none is set.
 
 **24. Dual-channel tool results**
 A tool's return value used to be one JSON fed to both sides: the model needs it structured, parseable, lean; the UI tool card needs it human-readable — two demands pulling at the same data. `ToolResult` now splits into `data` and `display` channels: `data` goes into model context (structured data), `display` goes only to the UI event stream (a one-line human summary). Take `docx_write`:
@@ -200,6 +200,9 @@ An efficiency and experience pass driven by real run data:
 **36. Self-request guard & outbound destination check**
 The local admin API has no accounts and relies on listening on `127.0.0.1` — and the agent's own web tools (`http_fetch`, page-reading skills that take a URL) send requests from that same machine. Two deterministic layers keep them apart: ① **Self-stamp** — every request the runtime sends carries a per-process random header (the model cannot override it), and the server refuses stamped write requests; the guard sits at the application layer, so new write endpoints are protected automatically. ② **Destination check** — web tools refuse loopback, private-network, link-local and cloud-metadata addresses by default and every redirect hop is checked; URL arguments of script skills are checked before execution, and on a hit the script process is never started; when the page-reading skill follows redirects, every hop that changes host is checked inside the script as well. To reach a local service, allowlist the host or flip the master switch in Settings → "Network access"; a refusal tells the model what to do. Skill scripts that make their own requests read the same proxy setting as `http_fetch`, so sites that need a proxy are reachable from skills too (the search skill excepted: in a real comparison its results got worse through the proxy, so it connects directly). The memory write endpoint cannot raise a memory's trust level — a body claiming "reviewed" is ignored; only the human review action can.
 
+**37. Visible rate limits, estimated cost, no old program on a new database**
+When the model service rate-limits a request (HTTP 429), the recovery time the server announces is read, and every retry — the model SDK's own ones and the runtime's — is recorded in the task events (`loop.rate_limited`); while waiting, the chat page says when the server claims it recovers, and the same sentence is appended to the error once retries run out. The retry cadence itself is unchanged. A model configuration can carry prices (USD per million tokens: input, cache hit, output); when a task finishes, its **estimated cost** is computed from the run's usage and shown on the chat page and the task page — with no prices set it says "no pricing set" rather than reporting 0. Once a database has been upgraded by a newer version, an older version refuses to start on it (the same check appears in `coral doctor`) unless `CORAL_ALLOW_NEWER_DB=1` is set explicitly.
+
 ---
 
 ## Feature Scope
@@ -248,6 +251,23 @@ npm run dev            # backend 3001 + frontend 5173
 | Backend API | http://localhost:3001/api/health |
 
 Verified against DeepSeek and DashScope; any OpenAI-compatible endpoint (OpenRouter / Ollama / …) works out of the box.
+
+### Configuration: which copy wins
+
+The same setting can live in more than one place. The table gives the priority — once a higher-priority copy is set, the lower ones stop mattering:
+
+| Setting | Priority (high → low) | When nothing is set |
+|---|---|---|
+| Model (base URL / API key / model name) | The currently active entry in Settings → Model configuration (stored in the database). `LLM_BASE_URL` / `LLM_API_KEY` / `LLM_MODEL` in `.env` are only used to generate the first entry when none exists; after that the settings page is the source of truth | The default base URL and model name from the code; the API key has to be supplied |
+| Run budget (step / token caps) | Per-request parameter when starting a task > Settings → Run budget (`data/run-budget.json`, applies to new tasks immediately) > `RUN_MAX_STEPS` / `RUN_MAX_TOKENS` in `.env` | Code default: 200 steps / 10M tokens; 0 means no cap |
+| Web access (whether local and private addresses may be reached, per-host allow-list) | Settings → Web access only (`data/http-fetch-policy.json`) | Local and private addresses are not accessed |
+| Proxy | Environment variables only: `CORAL_HTTP_PROXY` > `HTTPS_PROXY` > `HTTP_PROXY` | Direct connection |
+| Database / memory / skills directories | `.env` only: `DATABASE_PATH` / `MEMORY_DIR` / `SKILLS_DIR` (relative paths resolve against the project root) | `data/`, `data/memory/`, `skills/` under the project |
+| Port and listen address | `.env` only: `PORT` / `HOST` | `127.0.0.1:3001` |
+| Whether `shell_run` is available | `.env` only: `SHELL_TOOL_ENABLED` | Off; once on, every execution still needs approval |
+| Demo mode (no real model) | Either the `--demo` start-up flag or `CORAL_DEMO_MODE=true` in `.env` | Off |
+
+`.env.example` is a template — no need to fill in every line; anything left out follows the "when nothing is set" column.
 
 ---
 
@@ -303,14 +323,14 @@ Verified against DeepSeek and DashScope; any OpenAI-compatible endpoint (OpenRou
 | Persistence | SQLite (better-sqlite3, WAL mode, versioned schema migrations) |
 | Skills | YAML frontmatter (gray-matter) + chokidar hot reload |
 | Progress protocol | in-house `[CORAL_PROGRESS]` single-line stderr JSON protocol (Python + Node SDKs, see [docs/AUTHORING_PROGRESS.md](./docs/AUTHORING_PROGRESS.md)) |
-| Quality | Vitest (1205 cases + 95 web) + GitHub Actions (ubuntu/windows/macos × Node 20/22, plus a job that starts the real server for a smoke test) + docs reconcile & public-content check |
+| Quality | Vitest (1517 cases + 150 web) + GitHub Actions (ubuntu / windows / macos × Node 22, plus ubuntu × Node 20; plus a job that starts the real server for a smoke test) + docs reconcile & public-content check |
 
 ---
 
 ## Tests & Benchmarks
 
-- **Tests**: 1205 cases (Vitest, server) + 95 (web) covering the kernel loop / gates / context management / persistence / MCP / skill runtime / external guards / team collaboration; CI passes on three platforms (ubuntu / windows / macos × Node 20/22).
-- **Reconcile & hygiene**: a dedicated CI step, `npx tsx scripts/reconcile.mts`, checks version numbers, the built-in tool list, the skill count and the zh/en document structure against the source, and scans the files that would be committed (secret shapes, private local paths, words that must not appear, paths that must not be committed). Tests keep the zh/en UI dictionaries aligned in keys and placeholders. Working rules for contributors and agents live in [AGENTS.md](./AGENTS.md); the contributing flow and the pre-commit checklist are in [CONTRIBUTING.md](./CONTRIBUTING.md).
+- **Tests**: 1517 cases (Vitest, server) + 150 (web) covering the kernel loop / gates / context management / persistence / MCP / skill runtime / external guards / team collaboration; CI passes on three operating systems (ubuntu / windows / macos × Node 22, plus ubuntu × Node 20).
+- **Reconcile & hygiene**: a dedicated CI step, `npx tsx scripts/reconcile.mts`, checks version numbers, the built-in tool list, the skill count, the test counts, the module dependency direction and the zh/en document structure against the source, and scans the files that would be committed (secret shapes, private local paths, words that must not appear, paths that must not be committed). Tests keep the zh/en UI dictionaries aligned in keys and placeholders. Working rules for contributors and agents live in [AGENTS.md](./AGENTS.md); the contributing flow and the pre-commit checklist are in [CONTRIBUTING.md](./CONTRIBUTING.md).
 - **Real-entry smoke test**: a separate CI job starts the real built server in demo mode (temporary data directory, no real model, no quota) and walks the first-run path — home page and assets, creating a workspace, running a task, the event sequence, the write-request guard. It is the only step that catches "all unit tests green, yet the server does not come up". Script: `node scripts/smoke.mjs`.
 - **GAIA benchmark**: [docs/GAIA.md](./docs/GAIA.md) — official GAIA benchmark validation split, **87.1%** (85 questions, all counted in the denominator with timeouts as incorrect; deterministic exact match). L1 90.2% / L2 96.2% / L3 66.7%. Per-question verdicts (task id / level / completion status / correct or not) are published with the report; question text, model predictions and gold answers are not published.
 - **Performance**: [docs/BENCHMARK.md](./docs/BENCHMARK.md) — context-compression gains (1.2MB history → 169KB, −86%), SQLite WAL and JSONL persistence throughput. Script: `npx tsx scripts/benchmark.mts`.

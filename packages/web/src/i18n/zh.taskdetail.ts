@@ -23,6 +23,11 @@ export const zh: Record<string, string> = {
   'taskdetail.logCount': '日志 {n}',
   'taskdetail.eventCount': '事件 {n}',
   'taskdetail.archived': '已归档',
+  // 用量与估算费用（2026-12-23）
+  'taskdetail.usage': '用量 {tokens} token',
+  'taskdetail.costEstimate': '估算费用 ≈ {cost}',
+  'taskdetail.noPricing': '费用：未设单价（在设置页给模型配置填上单价后开始估算）',
+  'taskdetail.costTooltip': '按设置页里填的单价估算（输入 / 缓存命中 / 输出各按各的价，美元 / 百万 token），和实际账单可能有出入',
   'taskdetail.noLogsTitle': '暂无日志',
   'taskdetail.noLogsDesc': '任务尚未运行，或事件已被内存与持久化双重淘汰',
   'taskdetail.archivedNote': 'ⓘ 任务已归档：高频日志（skill.log / skill.progress）出于体积考虑不会持久化，以下展示从 audit_logs 重建的关键事件时间线。',

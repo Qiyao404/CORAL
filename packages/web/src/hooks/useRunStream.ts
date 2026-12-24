@@ -276,14 +276,78 @@ export function deriveRunView(events: RunEventItem[]) {
 /**
  * 主循环此刻是否在等模型（"模型思考中"）：看最后一条主循环事件是不是一次模型调用的起点。
  * 只认主循环 — 子代理 / 队友的事件（它们自己的 step_started、delta）与主线程是否在思考无关。
+ * 限流事件（loop.rate_limited，2026-12-23）不算"新的进展"：等重试的这段时间模型仍在途，
+ * 所以跳过它往前找——计时不打断、也不重新计时。
  */
 export function deriveThinking(events: RunEventItem[], runStatus: string | null): { since: number; step: number } | null {
   if (runStatus) return null;
   for (let i = events.length - 1; i >= 0; i--) {
     const ev = events[i];
-    if ((ev.agentId ?? 'main') !== 'main') continue;
+    if ((ev.agentId ?? 'main') !== 'main' || ev.type === 'loop.rate_limited') continue;
     if (!THINKING_TYPES.has(ev.type)) return null;
     return { since: eventTime(ev), step: Number(ev.payload?.step ?? 0) };
+  }
+  return null;
+}
+
+/** 估算费用的写法：金额小的时候多留一两位小数，免得四舍五入之后显示成 $0.0000 */
+export function formatCostUsd(usd: number): string {
+  const abs = Math.abs(usd);
+  return `$${abs >= 1 ? usd.toFixed(2) : abs >= 0.01 ? usd.toFixed(3) : usd.toFixed(4)}`;
+}
+
+/**
+ * 任务收尾时的估算费用（2026-12-23）：来自主循环的 run.usage 事件。
+ * costUsd 是数 = 按单价算出来的；null = 没填单价（或这条任务是老版本跑的，没算过）；还没收尾 → 整体为 null。
+ */
+export function deriveCostUsage(events: RunEventItem[], runStatus: string | null): { costUsd: number | null } | null {
+  if (!runStatus) return null;
+  for (let i = events.length - 1; i >= 0; i--) {
+    const ev = events[i];
+    if (ev.type !== 'run.usage' || (ev.agentId ?? 'main') !== 'main') continue;
+    return { costUsd: typeof ev.payload?.costUsd === 'number' ? ev.payload.costUsd : null };
+  }
+  return null;
+}
+
+export interface RateLimitNotice {
+  step: number;
+  /**
+   * 谁在重试（2026-12-23 真机核对后补）：'sdk' = 模型 SDK 自己在试（它默认先重试 2 次，照服务端给的时间等；
+   * 这一层不知道是第几次、会等多久）；'runtime' = 平台的重试层（SDK 放弃之后才轮到它）
+   */
+  by: 'sdk' | 'runtime';
+  /** 第几次重试（从 1 起）；只有平台重试层才有 */
+  attempt?: number;
+  /** 实际多久后再发；只有平台重试层才有 */
+  delayMs?: number;
+  /** 服务端说的"多久之后恢复"；服务端没说就不带 */
+  retryAfterMs?: number;
+}
+
+/**
+ * 主循环是不是正卡在模型限流上（2026-12-23）：最后一条主循环事件是 loop.rate_limited 时返回它的要点，界面据此说明
+ * "在等什么、还要等多久"。限流之后模型一回话、或一开始调工具，提示就消失。只认主循环；任务已终态不提示。
+ */
+export function deriveRateLimitNotice(events: RunEventItem[], runStatus: string | null): RateLimitNotice | null {
+  if (runStatus) return null;
+  for (let i = events.length - 1; i >= 0; i--) {
+    const ev = events[i];
+    if ((ev.agentId ?? 'main') !== 'main') continue;
+    if (ev.type !== 'loop.rate_limited') return null;
+    const p = ev.payload ?? {};
+    const retryAfterMs = typeof p.retryAfterMs === 'number' && Number.isFinite(p.retryAfterMs) ? p.retryAfterMs : undefined;
+    if (p.by === 'sdk') return { step: Number(p.step ?? 0), by: 'sdk', ...(retryAfterMs !== undefined ? { retryAfterMs } : {}) };
+    const attempt = Number(p.attempt);
+    const delayMs = Number(p.delayMs);
+    if (!Number.isFinite(attempt) || !Number.isFinite(delayMs)) return null;
+    return {
+      step: Number(p.step ?? 0),
+      by: 'runtime',
+      attempt,
+      delayMs,
+      ...(retryAfterMs !== undefined ? { retryAfterMs } : {}),
+    };
   }
   return null;
 }

@@ -6,7 +6,7 @@ import { X509Certificate } from 'node:crypto';
 import type {
   ChatProvider, ChatRequest, ChatResponse, ChatMessage, ChatUsage, ProviderConfig, StopReason, ToolCall,
 } from './types.js';
-import { withRetry, classifyProviderError, describeError, type RetryPolicy } from './retry.js';
+import { withRetry, classifyProviderError, describeError, withRateLimitObservation, type RetryPolicy } from './retry.js';
 
 /**
  * 自建模型服务的两样通用能力（2026-12-17）：每个模型配置可以带——
@@ -189,12 +189,15 @@ export class OpenAICompatProvider implements ChatProvider {
       : undefined;
   }
 
-  /** 构造 OpenAI 客户端用的参数：配了 CA 证书就带上"信任该证书、保留主机名校验"的 fetch */
+  /**
+   * 构造 OpenAI 客户端用的参数：fetch 一律包一层限流观测（SDK 内部自己重试的那几次 429 只有这里看得见）；
+   * 配了 CA 证书就换成"信任该证书、保留主机名校验"的 fetch，再包同一层。
+   */
   static clientOptions(config: ProviderConfig): Record<string, unknown> {
     return {
       baseURL: config.baseUrl || undefined,
       apiKey: config.apiKey || 'placeholder',
-      ...(config.caCert ? { fetch: makeCaFetch(config.caCert) } : {}),
+      fetch: withRateLimitObservation(config.caCert ? makeCaFetch(config.caCert) : undefined),
     };
   }
 

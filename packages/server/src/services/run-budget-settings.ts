@@ -5,7 +5,9 @@ import { platformConfig } from './config.js';
 /**
  * 运行预算的用户设置 — data/run-budget.json（设置页可改，立即生效于新 run）。
  *
- * 优先级：请求级 budget（API/触发器显式传参）> 本设置 > 平台默认（RUN_MAX_TOKENS 环境变量）。
+ * 优先级（高 → 低）：请求级 budget（API / 触发器显式传参）> 本设置（data/run-budget.json，设置页可改）
+ * > 环境变量 RUN_MAX_STEPS / RUN_MAX_TOKENS（.env）> 代码里的 PLATFORM_DEFAULT_BUDGET（services/config.ts）。
+ * 与 README「配置：哪份说了算」那张表是同一份内容。
  * 存储：JSON 文件（透明可编辑；与记忆/习惯同一哲学 — data/ 目录就是用户的手中物）。
  */
 

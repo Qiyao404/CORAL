@@ -1,6 +1,6 @@
 import type { DB } from './db.js';
 import { getDb } from './db.js';
-import type { LLMConfigProfile } from '../types/index.js';
+import type { LLMConfigProfile, TokenPricing } from '../types/index.js';
 
 interface ProfileRow {
   id: string;
@@ -12,6 +12,7 @@ interface ProfileRow {
   is_active: number;
   ca_cert?: string | null;
   extra_json?: string | null;
+  price_json?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -63,6 +64,8 @@ export class LlmProfileStore {
       // 新列（迁移 007）：没有值就存 NULL；额外字段存 JSON 文本
       p.caCert || null,
       p.extraBody && Object.keys(p.extraBody).length > 0 ? JSON.stringify(p.extraBody) : null,
+      // 新列（迁移 009）：单价存 JSON 文本；没填存 NULL
+      p.pricing ? JSON.stringify(p.pricing) : null,
     ];
   }
 
@@ -79,6 +82,7 @@ export class LlmProfileStore {
       updatedAt: r.updated_at,
       ...(r.ca_cert ? { caCert: r.ca_cert } : {}),
       ...(typeof r.extra_json === 'string' && r.extra_json ? { extraBody: parseExtraJson(r.extra_json) } : {}),
+      ...(typeof r.price_json === 'string' && r.price_json ? { pricing: parsePricingJson(r.price_json) } : {}),
     };
   }
 
@@ -86,8 +90,8 @@ export class LlmProfileStore {
     this.stmt(
       // INSERT OR REPLACE 是整行替换：新列必须一起写，否则"改个名字"就会把证书和额外字段清掉
       `INSERT OR REPLACE INTO llm_profiles
-       (id, name, provider, base_url, model, api_key, is_active, created_at, updated_at, ca_cert, extra_json)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+       (id, name, provider, base_url, model, api_key, is_active, created_at, updated_at, ca_cert, extra_json, price_json)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     ).run(...this.toRow(profile));
   }
 
@@ -134,5 +138,21 @@ function parseExtraJson(text: string): Record<string, unknown> {
     return v && typeof v === 'object' && !Array.isArray(v) ? v : {};
   } catch {
     return {};
+  }
+}
+
+/** 单价列 → 对象（迁移 009）。存坏了（输入价 / 输出价不是非负数）就当没填：任务照常跑，只是不算钱 */
+function parsePricingJson(text: string): TokenPricing | null {
+  try {
+    const v = JSON.parse(text) as Partial<TokenPricing> | null;
+    const ok = (n: unknown) => typeof n === 'number' && Number.isFinite(n) && n >= 0;
+    if (!v || !ok(v.input) || !ok(v.output)) return null;
+    return {
+      input: v.input as number,
+      ...(ok(v.cachedInput) ? { cachedInput: v.cachedInput as number } : {}),
+      output: v.output as number,
+    };
+  } catch {
+    return null;
   }
 }

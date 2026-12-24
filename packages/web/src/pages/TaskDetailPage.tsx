@@ -3,6 +3,7 @@ import { useParams, useNavigate, Link } from 'react-router-dom';
 import { ArrowLeft, Download, FileText, FileSpreadsheet, Code2, ChevronDown, ChevronRight, X, Maximize2, Minimize2, FileDown } from 'lucide-react';
 import { api } from '../api/client';
 import { useTaskStream, type ArtifactItem, type ProgressState } from '../hooks/useTaskStream';
+import { formatCostUsd } from '../hooks/useRunStream';
 import { Card, Tag, Button, ProgressBar, EmptyState, Skeleton, ConnectionDot } from '../components/ui';
 import { AgentDag, type AgentNodeData } from '../components/dag/AgentDag';
 import { useI18n } from '../i18n';
@@ -240,6 +241,19 @@ export default function TaskDetailPage() {
               label={t('taskdetail.transport', { transport: transport.toUpperCase() })}
             />
             <span>WS {wsConnected ? '✓' : '✗'} · SSE {sseConnected ? '✓' : '✗'}</span>
+            {task.metadata?.kind === 'run' && ['completed', 'failed', 'cancelled'].includes(task.status) && (
+              <>
+                <span>·</span>
+                <span data-testid="task-usage">{t('taskdetail.usage', { tokens: ((task.metadata.tokensIn ?? 0) + (task.metadata.tokensOut ?? 0)).toLocaleString() })}</span>
+                <span>·</span>
+                {/* costPriced 为假 = 没填单价：costUsd 的 0 不代表"没花钱"，如实写"未设单价" */}
+                {task.metadata.costPriced ? (
+                  <span data-testid="task-cost" title={t('taskdetail.costTooltip')}>{t('taskdetail.costEstimate', { cost: formatCostUsd(task.metadata.costUsd) })}</span>
+                ) : (
+                  <span data-testid="task-cost-none" title={t('taskdetail.costTooltip')}>{t('taskdetail.noPricing')}</span>
+                )}
+              </>
+            )}
           </div>
         </div>
         <div className="flex items-center gap-3 shrink-0">

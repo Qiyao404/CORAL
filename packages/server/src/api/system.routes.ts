@@ -73,6 +73,8 @@ export function registerSystemRoutes(
         setActive?: boolean;
         caCert?: string | null;
         extraBody?: Record<string, unknown> | null;
+        /** 单价（美元 / 百万 token）：省略 = 保持原值，null / 空 = 清掉；由保存逻辑校验 */
+        pricing?: unknown;
       };
 
       if (!body?.name || !body?.baseUrl || !body?.model) {
@@ -91,6 +93,7 @@ export function registerSystemRoutes(
         setActive: body.setActive,
         caCert: body.caCert,
         extraBody: body.extraBody,
+        pricing: body.pricing,
       });
 
       if (saved.isActive) {

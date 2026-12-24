@@ -24,6 +24,8 @@ export interface RunRow {
   model_profile_id: string | null;
   budget_json: string | null;
   cost_usd: number;
+  /** 这个任务的 cost_usd 是不是按单价算出来的（迁移 009）：0 = 没填单价，cost_usd 的 0 不代表"没花钱" */
+  cost_priced: number;
   tokens_in: number;
   tokens_out: number;
   error_json: string | null;
@@ -124,6 +126,8 @@ export class RunStore {
     tokensIn?: number;
     tokensOut?: number;
     costUsd?: number;
+    /** 与 costUsd 一起给：true = 按单价算出来的；false = 没填单价 */
+    costPriced?: boolean;
     error?: Record<string, any>;
   }): Run | null {
     const existing = this.get(id);
@@ -131,7 +135,7 @@ export class RunStore {
     const ts = nowIso();
     this.stmt(
       `UPDATE runs SET status = ?, final_content = ?, end_reason = ?, tokens_in = ?, tokens_out = ?,
-       cost_usd = ?, error_json = ?, updated_at = ?, completed_at = CASE WHEN ? IN ('completed','failed','cancelled') THEN COALESCE(completed_at, ?) ELSE completed_at END
+       cost_usd = ?, cost_priced = ?, error_json = ?, updated_at = ?, completed_at = CASE WHEN ? IN ('completed','failed','cancelled') THEN COALESCE(completed_at, ?) ELSE completed_at END
        WHERE id = ?`
     ).run(
       partial.status ?? existing.status,
@@ -140,6 +144,7 @@ export class RunStore {
       partial.tokensIn ?? existing.tokens_in,
       partial.tokensOut ?? existing.tokens_out,
       partial.costUsd ?? existing.cost_usd,
+      partial.costPriced === undefined ? existing.cost_priced : (partial.costPriced ? 1 : 0),
       partial.error !== undefined ? (partial.error ? JSON.stringify(partial.error) : null) : (existing.error ? JSON.stringify(existing.error) : null),
       ts,
       partial.status ?? existing.status,

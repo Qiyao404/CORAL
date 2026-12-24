@@ -3,6 +3,7 @@ import { platformConfig, DEFAULT_LLM_BASE_URL, DEFAULT_LLM_MODEL, DEFAULT_LLM_PR
 import { llmConfigStore } from '../store/index.js';
 import type { LLMConfigProfile } from '../types/index.js';
 import { RESERVED_BODY_KEYS, assertCaCert } from '../providers/openai-compat.js';
+import { normalizeLlmPricing } from './usage-cost.js';
 
 /**
  * 校验并规范化“CA 证书”与“额外请求体字段”（自建模型服务用）：
@@ -50,6 +51,8 @@ interface SaveLlmConfigInput {
   caCert?: string | null;
   /** 随请求带上的额外请求体字段（可选）——省略 = 保持原值，null = 清掉 */
   extraBody?: Record<string, unknown> | null;
+  /** 单价（可选，美元 / 百万 token；表单传来的是字符串）——省略 = 保持原值，null / 空 = 清掉。不合法 → 抛错 */
+  pricing?: unknown;
 }
 
 const LEGACY_HOSTNAMES = ['api.siliconflow.cn'];
@@ -165,6 +168,8 @@ export function listLlmConfigs(): Array<Omit<LLMConfigProfile, 'apiKey'> & { api
       // 证书是公开材料、额外字段是请求参数（不是机密）：原样返回，界面才能回显；apiKey 照旧脱敏
       ...(profile.caCert ? { caCert: profile.caCert } : {}),
       ...(profile.extraBody ? { extraBody: profile.extraBody } : {}),
+      // 单价（迁移 009）：没填就是 null，界面据此显示"未设单价"
+      pricing: profile.pricing ?? null,
     }));
 }
 
@@ -187,7 +192,7 @@ export function saveLlmConfig(input: SaveLlmConfigInput): LLMConfigProfile {
     const nextApiKey = typeof input.apiKey === 'string' && input.apiKey.length > 0
       ? input.apiKey
       : existing.apiKey;
-    // 先校验新字段：证书或额外字段不合法时直接报错，原配置不动
+    // 先校验新字段：证书、额外字段或单价不合法时直接报错，原配置不动
     const extras = normalizeLlmExtras(input, existing);
     const updated = llmConfigStore.update(existing.profileId, {
       name: input.name,
@@ -197,6 +202,7 @@ export function saveLlmConfig(input: SaveLlmConfigInput): LLMConfigProfile {
       apiKey: nextApiKey,
       caCert: extras.caCert,
       extraBody: extras.extraBody,
+      pricing: normalizeLlmPricing(input.pricing, existing.pricing),
       updatedAt: now,
     });
     if (!updated) throw new Error('配置保存失败');
@@ -216,6 +222,7 @@ export function saveLlmConfig(input: SaveLlmConfigInput): LLMConfigProfile {
     model: input.model,
     apiKey: input.apiKey || '',
     ...normalizeLlmExtras(input),
+    pricing: normalizeLlmPricing(input.pricing, null),
     isActive: all.length === 0 || Boolean(input.setActive),
     createdAt: now,
     updatedAt: now,

@@ -17,7 +17,13 @@ export function createDb(filePath: string): DB {
   db.pragma('synchronous = NORMAL');
   db.pragma('foreign_keys = ON');
   db.pragma('busy_timeout = 5000');
-  migrate(db);
+  try {
+    migrate(db);
+  } catch (err) {
+    // 迁移没过（库比程序新、迁移语句失败）：把手里的连接关掉再往上抛，不给调用方留一个半开的库
+    db.close();
+    throw err;
+  }
   return db;
 }
 

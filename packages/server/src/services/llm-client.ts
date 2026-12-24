@@ -7,7 +7,9 @@ import type {
 } from '../providers/types.js';
 import { normalizeProviderId } from '../providers/types.js';
 import type { RetryPolicy } from '../providers/retry.js';
-import type { LLMConfigProfile } from '../types/index.js';
+import { withRateLimitObserver } from '../providers/retry.js';
+import { isRateLimitError, parseRateLimit, recoveryHint, type RateLimitEvent } from '../providers/rate-limit.js';
+import type { LLMConfigProfile, TokenPricing } from '../types/index.js';
 
 /**
  * M1-1：LLMClient 重写为 providers 层的 facade。
@@ -58,6 +60,16 @@ function isAbortError(err: any, signal?: AbortSignal): boolean {
   return Boolean(signal?.aborted) || err?.name === 'AbortError' || err?.constructor?.name === 'APIUserAbortError';
 }
 
+/**
+ * 限流、重试耗尽后往外抛之前（2026-12-23）：在错误信息后面补一句"约多久恢复"——任务失败后用户看到的就是这句。
+ * 还是同一个错误对象（不改成别的类型、不吞掉）；同一个对象只补一次。
+ */
+function noteRateLimit(err: any): void {
+  if (err?.coralRateLimitNoted || typeof err?.message !== 'string') return;
+  err.message = `${err.message}${recoveryHint(parseRateLimit(err))}`;
+  err.coralRateLimitNoted = true;
+}
+
 function asAbortError(err?: unknown): Error {
   if (err instanceof Error && err.name === 'AbortError') return err;
   const e = new Error('LLM 调用已取消');
@@ -70,13 +82,21 @@ export class LLMClient {
   private model: string;
   private baseUrl: string;
   private providerId: ProviderId;
+  /** 当前配置的单价（没填 = null）：任务收尾时按它估算费用（2026-12-23） */
+  private pricingValue: TokenPricing | null = null;
 
   constructor() {
-    this.provider = createProvider(this.providerConfigFrom(getActiveLlmConfig()), this.retryPolicy());
     const active = getActiveLlmConfig();
+    this.provider = createProvider(this.providerConfigFrom(active), this.retryPolicy());
     this.baseUrl = active.baseUrl;
     this.model = active.model;
     this.providerId = normalizeProviderId((active as any).provider);
+    this.pricingValue = active.pricing ?? null;
+  }
+
+  /** 当前生效配置的单价（美元 / 百万 token）；没填 = null（运行引擎据此决定算不算费用） */
+  get pricing(): TokenPricing | null {
+    return this.pricingValue;
   }
 
   /** 显式演示模式（--demo 启动或 CORAL_DEMO_MODE=1） */
@@ -91,6 +111,7 @@ export class LLMClient {
   reconfigure(config: {
     baseUrl: string; apiKey: string; model: string; provider?: string;
     caCert?: string | null; extraBody?: Record<string, unknown> | null;
+    pricing?: TokenPricing | null;
   }): void {
     this.provider = createProvider(
       {
@@ -106,9 +127,10 @@ export class LLMClient {
     this.baseUrl = config.baseUrl;
     this.model = config.model;
     this.providerId = normalizeProviderId(config.provider ?? this.providerId);
+    this.pricingValue = config.pricing ?? null;
   }
 
-  /** 按一份模型配置重配：配置里的 CA 证书 / 额外请求体字段一并带上（调用方不必逐字段抄，也就不会漏） */
+  /** 按一份模型配置重配：配置里的 CA 证书 / 额外请求体字段 / 单价一并带上（调用方不必逐字段抄，也就不会漏） */
   reconfigureFromProfile(profile: LLMConfigProfile): void {
     this.reconfigure({
       provider: profile.provider,
@@ -117,6 +139,7 @@ export class LLMClient {
       model: profile.model,
       caCert: profile.caCert,
       extraBody: profile.extraBody,
+      pricing: profile.pricing ?? null,
     });
   }
 
@@ -151,6 +174,7 @@ export class LLMClient {
     } catch (err: any) {
       if (isAbortError(err, req.signal)) throw asAbortError(err);
       if (isQuotaError(err)) throw this.quotaError(err);
+      if (isRateLimitError(err)) noteRateLimit(err);
       throw err;
     }
   }
@@ -158,8 +182,14 @@ export class LLMClient {
   /**
    * 流式版 chat（创新点①）：逐 token 回调 + 完整结果返回（含工具调用）。
    * agent loop 主路径用这个 — 前端逐字直播，工具调用能力不损失。
+   * 第四个参数（可选）：限流观察者——provider 内部每次因 429 而重试时收到"服务端说何时恢复"（只观测，不改重试节奏）。
    */
-  async chatStream(req: ProviderChatRequest, onDelta: (delta: string) => void, onReasoning?: (delta: string) => void): Promise<ProviderChatResponse> {
+  async chatStream(
+    req: ProviderChatRequest,
+    onDelta: (delta: string) => void,
+    onReasoning?: (delta: string) => void,
+    onRateLimit?: (info: RateLimitEvent) => void,
+  ): Promise<ProviderChatResponse> {
     if (this.isDemoMode()) {
       const r = this.demoChatResponse(req);
       // demo 也模拟逐字
@@ -171,10 +201,13 @@ export class LLMClient {
       return r;
     }
     try {
-      return await this.provider.stream(req, onDelta, onReasoning);
+      return onRateLimit
+        ? await withRateLimitObserver(onRateLimit, () => this.provider.stream(req, onDelta, onReasoning))
+        : await this.provider.stream(req, onDelta, onReasoning);
     } catch (err: any) {
       if (isAbortError(err, req.signal)) throw asAbortError(err);
       if (isQuotaError(err)) throw this.quotaError(err);
+      if (isRateLimitError(err)) noteRateLimit(err);
       throw err;
     }
   }

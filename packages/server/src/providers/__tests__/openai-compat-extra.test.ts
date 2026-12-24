@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { EventEmitter } from 'node:events';
 import { Readable } from 'node:stream';
 import { OpenAICompatProvider, mergeExtraBody, makeCaFetch, assertCaCert, RESERVED_BODY_KEYS } from '../openai-compat.js';
+import { withRateLimitObserver } from '../retry.js';
 import type { ChatRequest } from '../types.js';
 import { TEST_CERT_PEM } from './fixtures/test-cert.js';
 
@@ -227,14 +228,29 @@ describe('自带 CA 证书的请求通道', () => {
     expect(await new Response(res.body).text()).toBe(sse);
   });
 
-  it('配了证书的配置 → OpenAI 客户端拿到自定义 fetch；没配 → 不动客户端的 fetch', () => {
+  it('配了证书的配置 → 自定义 fetch 在里面；没配 → 里面就是此刻的全局 fetch。两种的外面都包着限流观测（SDK 自己重试时的 429 只有这里看得见）', async () => {
     // clientOptions(config) 就是构造 OpenAI 客户端时用的参数（静态方法，便于断言）
     const withCa = (OpenAICompatProvider as any).clientOptions({ baseUrl: 'https://example.test/v1', apiKey: 'k', caCert: TEST_CERT_PEM });
     const without = (OpenAICompatProvider as any).clientOptions({ baseUrl: 'https://example.test/v1', apiKey: 'k' });
     expect(typeof withCa.fetch).toBe('function');
-    expect(without.fetch).toBeUndefined();
+    expect(typeof without.fetch).toBe('function');
     expect(withCa.baseURL).toBe('https://example.test/v1');
     expect(without.apiKey).toBe('k');
+
+    // 没配证书：请求原样交给全局 fetch（构造之后再换全局 fetch 也跟得上），响应原样返回；429 会通知限流观察者
+    const real = globalThis.fetch;
+    let calls = 0;
+    (globalThis as any).fetch = async () => { calls++; return new Response('limited', { status: 429, headers: { 'retry-after-ms': '25' } }); };
+    const seen: Array<Record<string, any>> = [];
+    try {
+      const res = await withRateLimitObserver(info => { seen.push({ ...info }); }, () => without.fetch('http://unit.test/v1/x', { method: 'POST' }));
+      expect(calls).toBe(1);
+      expect(res.status).toBe(429);                                   // 响应原样交还 SDK，观测不影响请求
+      expect(await res.text()).toBe('limited');
+      expect(seen).toEqual([{ retryAfterMs: 25, source: 'retry-after', by: 'sdk', error: '[HTTP 429]' }]);
+    } finally {
+      (globalThis as any).fetch = real;
+    }
   });
 });
 

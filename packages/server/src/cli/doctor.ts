@@ -8,7 +8,7 @@
  *  1. 构建产物存在与新鲜度（源码比 dist 新 = 跑的是旧代码 — 实测血泪产品化）
  *  2. 端口占用（占用者是否为 CORAL 实例 — 提示正确的重启方式）
  *  3. 数据目录可写 / 磁盘水位（50G 提醒 / 30G 警告 / 15G 阻塞）
- *  4. 数据库可打开 + 核心表齐全
+ *  4. 数据库可打开 + 核心表齐全 + 版本不比程序新（旧程序开新库，启动会被拒绝）
  *  5. 模型配置（env / llm_configs 表 + active 配置完整性）
  *  6. 技能目录（可解析数量 / 损坏清单）
  *  7. MCP servers（启用数 / last_error 清单）
@@ -19,6 +19,7 @@ import { statfs as statFsPromised } from 'node:fs/promises';
 import { join, dirname, resolve } from 'path';
 import { createServer } from 'net';
 import { createRequire } from 'node:module';
+import { MIGRATIONS } from '../store/migrations/index.js';
 
 // ESM 环境下的同步 require（better-sqlite3 是 CJS 原生模块）
 const require = createRequire(import.meta.url);
@@ -110,27 +111,54 @@ async function checkDiskSpace(dataDir: string): Promise<DoctorCheck> {
   }
 }
 
-function checkDatabase(dbPath: string): DoctorCheck {
+/**
+ * 数据库版本 ↔ 程序认识的最大迁移版本（2026-12-23）。
+ * 库比程序新（旧版本的程序打开了新版本的数据）→ 启动时迁移会拒绝；自检在这里先说清楚，并给出路。
+ * 一样老或更旧是正常的升级路径 → null。
+ */
+export function databaseVersionCheck(dbVersion: number | null, knownMax: number): DoctorCheck | null {
+  if (dbVersion === null || dbVersion <= knownMax) return null;
+  return {
+    id: 'database',
+    status: 'fail',
+    summary: `数据库比程序新：数据库已应用到 v${dbVersion}，本程序只认识到 v${knownMax}`,
+    fix: '用旧版本的程序打开了新版本的数据，启动会被拒绝。升级到最新版本再启动；确实要用旧版本打开，先备份再设置 CORAL_ALLOW_NEWER_DB=1',
+  };
+}
+
+export function checkDatabase(dbPath: string): DoctorCheck {
   if (!existsSync(dbPath)) {
     return { id: 'database', status: 'ok', summary: '数据库尚未创建（首次启动会自动建库）' };
   }
+  let db: { close: () => void } | null = null;
   try {
     // better-sqlite3 只读打开（服务在跑也不锁冲突）
     const Database = require('better-sqlite3');
-    const db = new Database(dbPath, { readonly: true });
+    const handle: { prepare: (sql: string) => any; close: () => void } = new Database(dbPath, { readonly: true });
+    db = handle;
     const tables = new Set(
-      (db.prepare(`SELECT name FROM sqlite_master WHERE type='table'`).all() as Array<{ name: string }>).map(r => r.name)
+      (handle.prepare(`SELECT name FROM sqlite_master WHERE type='table'`).all() as Array<{ name: string }>).map(r => r.name)
     );
-    db.close();
+    let dbVersion: number | null = null;
+    if (tables.has('schema_migrations')) {
+      dbVersion = (handle.prepare('SELECT MAX(version) AS v FROM schema_migrations').get() as { v: number | null }).v;
+    }
+    handle.close();
+    db = null;
     const required = ['runs', 'events', 'checkpoints'];
     const missing = required.filter(t => !tables.has(t));
     if (missing.length > 0) {
       return { id: 'database', status: 'fail', summary: `数据库缺表: ${missing.join(', ')}`, fix: '库文件可能损坏 — 备份 data/ 后删除 coral.db 重建，或换 DATABASE_PATH 试试' };
     }
+    const newer = databaseVersionCheck(dbVersion, Math.max(...MIGRATIONS.map(m => m.version)));
+    if (newer) return newer;
     const sizeMB = statSync(dbPath).size / 1024 ** 2;
     return { id: 'database', status: 'ok', summary: `数据库正常（${sizeMB.toFixed(1)}MB，${tables.size} 张表）` };
   } catch (err: any) {
     return { id: 'database', status: 'fail', summary: `数据库无法打开: ${err?.message ?? err}`, fix: '若服务正在运行请先停止；仍失败则备份后重建 data/coral.db' };
+  } finally {
+    // 中途出错也别把只读连接留在手里（Windows 上文件被占着，测试收尾都删不掉）
+    try { db?.close(); } catch { /* 已经关了 */ }
   }
 }
 

@@ -19,6 +19,40 @@ interface LlmProfile {
   caCert?: string | null;
   /** 自建 / 私有部署端点（可选）：随请求带上的额外请求体字段（思考档位 / 思考预算……） */
   extraBody?: Record<string, unknown> | null;
+  /** 单价（可选，美元 / 百万 token）：填了才估算任务费用 */
+  pricing?: LlmPricing | null;
+}
+
+interface LlmPricing {
+  input: number;
+  cachedInput?: number;
+  output: number;
+}
+
+/** 配置里的单价 → 表单里的三项（字符串；没填就是空） */
+function pricingFromProfile(pricing?: LlmPricing | null): { priceInput: string; priceCached: string; priceOutput: string } {
+  return {
+    priceInput: pricing?.input != null ? String(pricing.input) : '',
+    priceCached: pricing?.cachedInput != null ? String(pricing.cachedInput) : '',
+    priceOutput: pricing?.output != null ? String(pricing.output) : '',
+  };
+}
+
+/**
+ * 表单里的三项 → 要传给接口的单价。三项都空 = null（不估算 / 明确清掉）。
+ * 填了就要输入价与输出价都有、且都是非负数；不合法抛错，由调用方提示（不发起保存）。
+ */
+function pricingFromForm(form: { priceInput: string; priceCached: string; priceOutput: string }): LlmPricing | null {
+  const num = (s: string) => (s.trim() === '' ? null : Number(s));
+  const input = num(form.priceInput);
+  const cached = num(form.priceCached);
+  const output = num(form.priceOutput);
+  if (input === null && cached === null && output === null) return null;
+  const valid = (n: number | null) => n === null || (Number.isFinite(n) && n >= 0);
+  if (input === null || output === null || !valid(input) || !valid(output) || !valid(cached)) {
+    throw new Error('pricing: input and output prices are required; all must be non-negative numbers');
+  }
+  return { input, ...(cached !== null ? { cachedInput: cached } : {}), output };
 }
 
 /** "思考档位"下拉的常用选项（'' = 不发送，用服务端默认）；配置里存了别的值时下拉里原样列出 */
@@ -104,7 +138,7 @@ export default function SettingsPage() {
   const [selectedProfileId, setSelectedProfileId] = useState<string>('');
   const [llmForm, setLlmForm] = useState({
     profileId: '', name: '', provider: 'openai-compat' as 'openai-compat' | 'anthropic', baseUrl: '', model: '', apiKey: '', setActive: true,
-    caCert: '', reasoningEffort: '', reasoningBudget: '',
+    caCert: '', reasoningEffort: '', reasoningBudget: '', priceInput: '', priceCached: '', priceOutput: '',
   });
   const [llmMessage, setLlmMessage] = useState('');
   const [profile, setProfile] = useState<Record<string, any> | null>(null);
@@ -354,12 +388,12 @@ export default function SettingsPage() {
     }).catch(() => {});
   }, []);
 
-  const EMPTY_SELF_HOSTED = { caCert: '', reasoningEffort: '', reasoningBudget: '' };
+  const EMPTY_SELF_HOSTED = { caCert: '', reasoningEffort: '', reasoningBudget: '', priceInput: '', priceCached: '', priceOutput: '' };
 
   const fillFormFromProfile = (p: LlmProfile) => {
     setLlmForm({
       profileId: p.profileId, name: p.name, provider: p.provider ?? 'openai-compat', baseUrl: p.baseUrl, model: p.model, apiKey: '', setActive: p.isActive,
-      caCert: p.caCert ?? '', ...reasoningFromExtras(p.extraBody),
+      caCert: p.caCert ?? '', ...reasoningFromExtras(p.extraBody), ...pricingFromProfile(p.pricing),
     });
   };
 
@@ -390,6 +424,13 @@ export default function SettingsPage() {
       setLlmMessage(t('settings.llm.budgetInvalid'));
       return;
     }
+    let pricing: LlmPricing | null;
+    try {
+      pricing = pricingFromForm(llmForm);
+    } catch {
+      setLlmMessage(t('settings.llm.pricingInvalid'));
+      return;
+    }
     setSaving(true); setLlmMessage('');
     try {
       const res = await api.saveLlmConfig({
@@ -403,6 +444,8 @@ export default function SettingsPage() {
         // 自建 / 私有部署端点的三项：表单里是什么就传什么（清空 = 明确清掉）
         caCert: llmForm.caCert.trim() || null,
         extraBody,
+        // 单价：三项都空 = null（明确清掉），不传的话服务端会保留原值
+        pricing,
       });
       setProfiles(res.items || []);
       const active = (res.items || []).find((p: LlmProfile) => p.profileId === res.activeProfileId);
@@ -749,6 +792,26 @@ export default function SettingsPage() {
               spellCheck={false}
             />
             <p className="text-[11px] text-fg-muted mt-1">{t('settings.llm.caCert.hint')}</p>
+          </div>
+        </div>
+
+        {/* 单价（估算任务费用用）：公共云服务与自建端点都适用；留空 = 不估算 */}
+        <div className="mt-4 rounded-lg border border-glass-border bg-bg-panel/30 p-4" data-testid="llm-pricing">
+          <p className="text-xs text-fg-primary mb-1">{t('settings.llm.pricing')}</p>
+          <p className="text-[11px] text-fg-muted mb-3">{t('settings.llm.pricing.hint')}</p>
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+            <div>
+              <label className="block text-xs text-fg-muted mb-1">{t('settings.llm.pricingInput')}</label>
+              <Input type="number" min={0} step="any" value={llmForm.priceInput} onChange={e => setLlmForm(p => ({ ...p, priceInput: e.target.value }))} placeholder="0" />
+            </div>
+            <div>
+              <label className="block text-xs text-fg-muted mb-1">{t('settings.llm.pricingCached')}</label>
+              <Input type="number" min={0} step="any" value={llmForm.priceCached} onChange={e => setLlmForm(p => ({ ...p, priceCached: e.target.value }))} placeholder="0" />
+            </div>
+            <div>
+              <label className="block text-xs text-fg-muted mb-1">{t('settings.llm.pricingOutput')}</label>
+              <Input type="number" min={0} step="any" value={llmForm.priceOutput} onChange={e => setLlmForm(p => ({ ...p, priceOutput: e.target.value }))} placeholder="0" />
+            </div>
           </div>
         </div>
 

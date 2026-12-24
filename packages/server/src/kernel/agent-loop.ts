@@ -1,4 +1,5 @@
 import type { ChatMessage, ChatRequest, ChatResponse, ChatUsage, ToolDefinition } from '../providers/types.js';
+import { describeRateLimit, type RateLimitEvent } from '../providers/rate-limit.js';
 import type { Tool, ToolResult } from '../tools/types.js';
 import { makeToolContext } from '../tools/types.js';
 import { clipToolResults, compressIfNeeded, shelveOldToolResults, usageLevel, deterministicCompress, cooldownFor, TOOL_RESULT_CLIP_CHARS } from './context-window.js';
@@ -191,9 +192,14 @@ export interface LoopResult {
 /** LLM 接口（llmClient 天然满足；测试注入脚本化桩） */
 export interface LoopLLM {
   /** LLM 接口（llmClient 天然满足；测试注入脚本化桩）。chatStream 可选 — 未注入回退 chat；
-   *  第三个参数是推理过程的增量回调（可选） */
+   *  第三个参数是推理过程的增量回调（可选）；第四个是限流观察者（可选）：模型因 429 重试时收到"服务端说何时恢复" */
   chat(req: ChatRequest): Promise<ChatResponse>;
-  chatStream?(req: ChatRequest, onDelta: (delta: string) => void, onReasoning?: (delta: string) => void): Promise<ChatResponse>;
+  chatStream?(
+    req: ChatRequest,
+    onDelta: (delta: string) => void,
+    onReasoning?: (delta: string) => void,
+    onRateLimit?: (info: RateLimitEvent) => void,
+  ): Promise<ChatResponse>;
 }
 
 const BASE_SYSTEM = `You are CORAL, a personal local-first agent runtime. You accomplish the user's goal autonomously.
@@ -532,9 +538,13 @@ export class AgentLoop {
         try {
           // 推理模型（GLM-5.3 等）的 reasoning 计入 maxTokens——4096 时推理花 3900
           // 只剩不到 200 给正文（GAIA 实测 4 题空回答的根因）。16384 是常态；上一轮被截断时用放大值。
+          // 第四个参数：模型因限流重试时记一条事件（第几次、服务端说多久恢复）——事后查"为什么卡住"不用翻服务端日志
           const callWith = (maxTokens: number) =>
             this.llm.chatStream
-              ? this.llm.chatStream({ system, messages, tools: reporting ? [] : toolDefs, signal, maxTokens }, onDelta, onReasoning)
+              ? this.llm.chatStream(
+                { system, messages, tools: reporting ? [] : toolDefs, signal, maxTokens }, onDelta, onReasoning,
+                info => this.emit('loop.rate_limited', { step: steps, ...info, message: describeRateLimit(info) }),
+              )
               : this.llm.chat({ system, messages, tools: reporting ? [] : toolDefs, signal, maxTokens });
           try {
             response = await callWith(outputTokens);

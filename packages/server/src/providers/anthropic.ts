@@ -2,7 +2,7 @@ import Anthropic from '@anthropic-ai/sdk';
 import type {
   ChatProvider, ChatRequest, ChatResponse, ChatMessage, ProviderConfig, StopReason,
 } from './types.js';
-import { withRetry, classifyProviderError, describeError, type RetryPolicy } from './retry.js';
+import { withRetry, classifyProviderError, describeError, withRateLimitObservation, type RetryPolicy } from './retry.js';
 
 /**
  * M1-1：Anthropic 原生 provider。
@@ -23,9 +23,11 @@ export class AnthropicProvider implements ChatProvider {
   private policy: RetryPolicy;
 
   constructor(config: ProviderConfig, defaultPolicy: RetryPolicy) {
+    // fetch 包一层限流观测：这个 SDK 也默认自己先重试 2 次，那几次 429 只有 fetch 层看得见（同 openai-compat）
     this.client = config.clientOverride ?? new Anthropic({
       apiKey: config.apiKey || 'placeholder',
       baseURL: config.baseUrl || undefined,
+      fetch: withRateLimitObservation(),
     });
     this.model = config.model;
     // D15：默认开启（显式传 false 关闭）

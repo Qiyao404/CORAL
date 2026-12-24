@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import {
   parseBuiltinToolTable, parseSkillList, countClaims, docShape, shapeDifference,
   checkPublicContent, digestOfWord, versionClaims, listSkillDirs, runReconcile,
+  declaredTestCounts, testCountClaims, testCountProblems, platformDefaultBudget, budgetClaims, budgetProblems,
   BLOCKED_WORD_DIGESTS, REPO_ROOT, type DocShape,
 } from '../../../../scripts/reconcile.mts';
 
@@ -76,6 +77,89 @@ describe('解析：README 里的清单', () => {
     const text = '共 25 个内置工具，25 built-in tools，另有 42 个技能 / 42-skill / 42 skills，图里写 Skills (42)';
     expect(countClaims(text)).toEqual({ builtinTools: [25], skills: [42] });
     expect(countClaims('版本 2.8.3 与 12345 无关')).toEqual({ builtinTools: [], skills: [] });
+  });
+});
+
+describe('解析：测试数（定义在验证记录顶部，其余文档照着它查）', () => {
+  const VERIFICATION = [
+    '# 验证记录', '', '## 2.8.6', '', '| 项 | 结果 | 怎么复现 |', '|---|---|---|',
+    '| 单元 / 集成测试（服务端） | 1448 条全绿 | `npx vitest run` |',
+    '| 进度协议包 | 4 条全绿 | `npm run test -w packages/progress` |',
+    '| 前端 | 137 条全绿 | `npx vitest run` |',
+    '', '**没跑什么**', '', '## 2.8.5', '',
+    '| 单元 / 集成测试（服务端） | 1339 条全绿 | x |', '| 前端 | 124 条全绿 | x |',
+  ].join('\n');
+
+  it('定义只认最上面一节"跑了什么"表里的三行；下面各版本的历史数字不算', () => {
+    expect(declaredTestCounts(VERIFICATION)).toEqual({ server: 1448, progress: 4, web: 137 });
+    // 找不到就是 null——由调用方报"定义缺失"，不能悄悄退回历史数字
+    expect(declaredTestCounts('# 验证记录\n\n## 2.8.6\n\n没有表\n')).toEqual({ server: null, progress: null, web: null });
+  });
+
+  it('文档里的说法：中英各两种写法、去重；端口、Node 版本这类数字不算', () => {
+    // 每种写法单独一段例文：两种写在同一段里会互相掩护——删掉一种的识别，另一种顶上，用例照样绿
+    expect(testCountClaims('| 质量 | Vitest（1205 用例 + 前端 95）+ GitHub Actions（ubuntu × Node 20/22）|')).toEqual({ server: [1205], web: [95] });
+    expect(testCountClaims('- **测试**：1205 个用例（Vitest，服务端）+ 95 个（前端），覆盖内核循环等模块。')).toEqual({ server: [1205], web: [95] });
+    expect(testCountClaims('| Quality | Vitest (1205 cases + 95 web) + GitHub Actions (ubuntu × Node 20/22) |')).toEqual({ server: [1205], web: [95] });
+    expect(testCountClaims('- **Tests**: 1205 cases (Vitest, server) + 95 (web) covering the kernel loop.')).toEqual({ server: [1205], web: [95] });
+    // 同一个数在一份文档里出现多次只算一个
+    expect(testCountClaims('Vitest（1205 用例 + 前端 95）\n1205 个用例（Vitest，服务端）+ 95 个（前端）')).toEqual({ server: [1205], web: [95] });
+    // 端口与 Node 版本：不带"用例 / cases / Vitest"的行不看；带了的行里也不会被当成测试数
+    expect(testCountClaims('npm run dev            # 后端 3001 + 前端 5173')).toEqual({ server: [], web: [] });
+    // 一份完全没提测试数的文档 → 空
+    expect(testCountClaims('# 标题\n\nnpm run dev  # 后端 3001 + 前端 5173\n')).toEqual({ server: [], web: [] });
+  });
+
+  it('与定义不一致 → 每处报一条，写明哪里写了多少、定义是多少；一致 → 空', () => {
+    const stale = { 'README.md': 'Vitest（1205 用例 + 前端 95）', 'README.en.md': 'Vitest (1448 cases + 95 web)', 'DEMO.md': '# 没提测试数' };
+    expect(testCountProblems(stale, VERIFICATION)).toEqual([
+      { check: '测试数（服务端）', detail: 'README.md 里写 1205，验证记录是 1448' },
+      { check: '测试数（前端）', detail: 'README.md 里写 95，验证记录是 137' },
+      { check: '测试数（前端）', detail: 'README.en.md 里写 95，验证记录是 137' },
+    ]);
+    expect(testCountProblems({ 'README.md': 'Vitest（1448 用例 + 前端 137）' }, VERIFICATION)).toEqual([]);
+  });
+
+  it('定义本身缺行 → 报"定义缺失"并点名缺哪几行（而不是拿 null 去比、把所有文档都判成不一致）', () => {
+    const got = testCountProblems({ 'README.md': 'Vitest（1448 用例 + 前端 137）' }, '# 验证记录\n\n## 2.8.6\n\n| 前端 | 137 条全绿 |\n');
+    expect(got).toEqual([{ check: '测试数（定义）', detail: 'docs/VERIFICATION.md 顶部一节的"跑了什么"表里没找到：server、progress（要写成"| 前端 | 137 条全绿 |"这样）' }]);
+  });
+});
+
+describe('解析：平台默认预算（定义在代码里，其余位置照着它查）', () => {
+  const CONFIG_TS = "export const PLATFORM_DEFAULT_BUDGET = { steps: 200, tokens: 10_000_000 } as const;\n";
+
+  it('从 config.ts 里读出唯一定义（下划线分隔的数也认）；找不到 → null', () => {
+    expect(platformDefaultBudget(CONFIG_TS)).toEqual({ steps: 200, tokens: 10_000_000 });
+    expect(platformDefaultBudget('export const X = 1;\n')).toBeNull();
+  });
+
+  it("各种写法都认：中文两种、英文两种、模板里的注释行；无关的数字不算", () => {
+    expect(budgetClaims('都没设时默认 200 步 / 1000 万 token。')).toEqual({ steps: [200], tokens: [10_000_000] });
+    expect(budgetClaims('填 0 = 无上限（默认 1000 万 token）\n填 0 = 无上限（默认 200 步）')).toEqual({ steps: [200], tokens: [10_000_000] });
+    expect(budgetClaims('Code default: 200 steps / 10M tokens; 0 means no cap')).toEqual({ steps: [200], tokens: [10_000_000] });
+    expect(budgetClaims('Enter 0 = unlimited (default 10M tokens)\nEnter 0 = unlimited (default 200 steps)')).toEqual({ steps: [200], tokens: [10_000_000] });
+    expect(budgetClaims('# RUN_MAX_STEPS=200\n# RUN_MAX_TOKENS=10000000\n')).toEqual({ steps: [200], tokens: [10_000_000] });
+    // 这些不是"默认预算"的说法：进度百分比、绝对步数档、单次输出上限、历史数字
+    expect(budgetClaims('步数到 70% 档注入收敛提示，无上限预算用 20/40 绝对步数档\nLLM_MAX_OUTPUT_TOKENS=8192\n默认最多重试 2 次')).toEqual({ steps: [], tokens: [] });
+  });
+
+  it('与定义不一致 → 每处报一条；一致 → 空；定义找不到 → 报"定义缺失"', () => {
+    const stale = {
+      'README.md': '默认 100 万 token，上限 1000 万',
+      'README.en.md': 'defaults to 200 steps / 10M tokens',
+      '.env.example': 'RUN_MAX_STEPS=40\nRUN_MAX_TOKENS=500000',
+      'USE.md': '# 没提',
+    };
+    expect(budgetProblems(stale, CONFIG_TS)).toEqual([
+      { check: '默认预算（token）', detail: 'README.md 里写 1M token，代码定义是 10M token' },
+      { check: '默认预算（步数）', detail: '.env.example 里写 40 步，代码定义是 200 步' },
+      { check: '默认预算（token）', detail: '.env.example 里写 500000 token，代码定义是 10M token' },
+    ]);
+    expect(budgetProblems({ 'README.md': '默认 200 步 / 1000 万 token' }, CONFIG_TS)).toEqual([]);
+    expect(budgetProblems({ 'README.md': '默认 200 步' }, 'export const X = 1;')).toEqual([
+      { check: '默认预算（定义）', detail: 'packages/server/src/services/config.ts 里没找到 PLATFORM_DEFAULT_BUDGET = { steps: …, tokens: … }' },
+    ]);
   });
 });
 
@@ -328,6 +412,34 @@ describe('当前仓库：文档 ↔ 源码', () => {
     expect([...en.names].sort()).toEqual(disk);
     expect(zh.claimedCount).toBe(disk.length);
     expect(en.claimedCount).toBe(disk.length);
+  });
+
+  it('测试数：README 中英里的说法 = 验证记录顶部的定义', () => {
+    const read = (rel: string) => readFileSync(join(REPO_ROOT, rel), 'utf-8');
+    const docs = { 'README.md': read('README.md'), 'README.en.md': read('README.en.md') };
+    // 前提：两份 README 里各读到了"服务端、前端"两个数——不是解析没认出来才没有问题
+    for (const rel of Object.keys(docs)) {
+      const claims = testCountClaims(docs[rel as keyof typeof docs]);
+      expect(claims.server.length, rel).toBe(1);
+      expect(claims.web.length, rel).toBe(1);
+    }
+    expect(testCountProblems(docs, read('docs/VERIFICATION.md'))).toEqual([]);
+  });
+
+  it('默认预算：README 中英、环境变量模板、设置页提示里的说法 = 代码里的定义', () => {
+    const read = (rel: string) => readFileSync(join(REPO_ROOT, rel), 'utf-8');
+    const sources = {
+      'README.md': read('README.md'), 'README.en.md': read('README.en.md'), '.env.example': read('.env.example'),
+      'packages/web/src/i18n/zh.settings.ts': read('packages/web/src/i18n/zh.settings.ts'),
+      'packages/web/src/i18n/en.settings.ts': read('packages/web/src/i18n/en.settings.ts'),
+    };
+    // 前提：每个位置都确实读到了步数与 token 两个说法（不是解析没认出来才没有问题）
+    for (const [rel, text] of Object.entries(sources)) {
+      expect(budgetClaims(text).steps.length, rel).toBeGreaterThan(0);
+      expect(budgetClaims(text).tokens.length, rel).toBeGreaterThan(0);
+    }
+    expect(platformDefaultBudget(read('packages/server/src/services/config.ts'))).not.toBeNull();
+    expect(budgetProblems(sources, read('packages/server/src/services/config.ts'))).toEqual([]);
   });
 
   it('一条命令的全量对账：没有问题', () => {

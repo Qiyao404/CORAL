@@ -176,6 +176,8 @@ export const api = {
     /** 自建 / 私有部署端点（可选）：省略 = 保持原值；null = 清掉 */
     caCert?: string | null;
     extraBody?: Record<string, unknown> | null;
+    /** 单价（可选，美元 / 百万 token）：省略 = 保持原值；null = 清掉（不估算费用） */
+    pricing?: { input: number; cachedInput?: number; output: number } | null;
   }) =>
     request<any>('/llm/configs', {
       method: 'POST',

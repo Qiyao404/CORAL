@@ -23,6 +23,11 @@ export const en: Record<string, string> = {
   'taskdetail.logCount': 'Logs {n}',
   'taskdetail.eventCount': 'Events {n}',
   'taskdetail.archived': 'Archived',
+  // Usage and estimated cost (2026-12-23)
+  'taskdetail.usage': 'Usage {tokens} tokens',
+  'taskdetail.costEstimate': 'Estimated cost ≈ {cost}',
+  'taskdetail.noPricing': 'Cost: no pricing set (fill in prices for the model configuration on the Settings page to start estimating)',
+  'taskdetail.costTooltip': 'Estimated with the prices on the Settings page (input / cache hit / output priced separately, USD per million tokens); may differ from the actual bill',
   'taskdetail.noLogsTitle': 'No logs yet',
   'taskdetail.noLogsDesc': 'The task has not run yet, or its events were evicted from both memory and persistence',
   'taskdetail.archivedNote': 'ⓘ Task archived: high-frequency logs (skill.log / skill.progress) are not persisted due to size; the key event timeline below is rebuilt from audit_logs.',

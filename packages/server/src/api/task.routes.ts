@@ -116,7 +116,8 @@ export function registerTaskRoutes(
             status: run.status === 'waiting_human' ? 'waiting_human' : run.status,
             result: run.final_content ? { finalContent: run.final_content } : undefined,
             error: run.error ?? undefined,
-            metadata: { kind: 'run', mode: run.mode, sessionId: run.session_id, budget: run.budget, tokensIn: run.tokens_in, tokensOut: run.tokens_out, endReason: run.end_reason },
+            // costPriced（迁移 009）：false = 没填单价，costUsd 的 0 不代表"没花钱"——界面据此写"未设单价"
+            metadata: { kind: 'run', mode: run.mode, sessionId: run.session_id, budget: run.budget, tokensIn: run.tokens_in, tokensOut: run.tokens_out, costUsd: run.cost_usd, costPriced: run.cost_priced === 1, endReason: run.end_reason },
             createdAt: run.created_at,
             updatedAt: run.updated_at,
             completedAt: run.completed_at ?? undefined,

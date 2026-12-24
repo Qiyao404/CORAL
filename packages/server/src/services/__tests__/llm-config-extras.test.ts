@@ -246,16 +246,24 @@ describe('LLMClient.reconfigureFromProfile：按配置重配的唯一入口', ()
     }
   });
 
-  it('没有证书与额外字段的配置 → 通道保持原样（不装自定义通道），额外字段为空', () => {
+  it('没有证书与额外字段的配置 → 不装证书通道（fetch 里就是全局 fetch，外面只包着限流观测），额外字段为空', async () => {
     const spy = vi.spyOn(OpenAICompatProvider as any, 'clientOptions');
+    const real = globalThis.fetch;
     try {
       const client = new LLMClient();
       spy.mockClear();
       client.reconfigureFromProfile(profile({}));
       expect(spy).toHaveBeenCalledTimes(1);
-      expect(spy.mock.results[0].value.fetch).toBeUndefined();
+      expect(spy.mock.calls[0][0].caCert ?? null).toBeNull();         // 没有证书 → 不装证书通道
+      const wrapped = spy.mock.results[0].value.fetch;
+      expect(typeof wrapped).toBe('function');                        // 限流观测那一层照包（SDK 自己重试时的 429 只有这里看得见）
+      let hits = 0;
+      (globalThis as any).fetch = async () => { hits++; return new Response('{}', { status: 200 }); };
+      await wrapped('http://unit.test/v1/x', { method: 'POST' });
+      expect(hits).toBe(1);                                           // 里面就是此刻的全局 fetch，请求原样转交
       expect((client as any).provider.extra).toBeUndefined();
     } finally {
+      (globalThis as any).fetch = real;
       spy.mockRestore();
     }
   });

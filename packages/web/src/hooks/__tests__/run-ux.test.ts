@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
-  appendReasoning, classifyRunError, deriveRunView, deriveThinking, eventTime,
+  appendReasoning, classifyRunError, deriveCostUsage, deriveRateLimitNotice, deriveRunView, deriveThinking, eventTime, formatCostUsd,
   FETCH_FAILURE_WARN_AT, REASONING_CAP, TRANSIENT_EVENT_TYPES,
   type RunEventItem,
 } from '../useRunStream';
@@ -162,5 +162,78 @@ describe('失败原因归类 · classifyRunError（样例取自真实失败信�
     expect(classifyRunError('检测到原地打转：工具 http_fetch 的同一调用已重复 15 次，运行时已强制收尾')).toBeNull();
     expect(classifyRunError('')).toBeNull();
     expect(classifyRunError(null)).toBeNull();
+  });
+});
+
+// ─── 模型限流（2026-12-23）：服务端读出了"何时恢复"，界面要说出来 ───────────────
+
+describe('模型限流提示 · deriveRateLimitNotice', () => {
+  const limited = (attempt: number, extra: Record<string, any> = {}) =>
+    ev('loop.rate_limited', { step: 1, by: 'runtime', attempt, delayMs: 2000, retryAfterMs: 20_000, source: 'retry-after', ...extra });
+
+  it('主循环最后一条事件是限流 → 给出第几次重试、服务端说多久恢复、实际多久后再发', () => {
+    const events = [ev('run.started'), ev('loop.step_started', { step: 1 }), limited(1), limited(2)];
+    expect(deriveRateLimitNotice(events, null)).toEqual({ step: 1, by: 'runtime', attempt: 2, delayMs: 2000, retryAfterMs: 20_000 });
+    expect(deriveRateLimitNotice(events, 'completed')).toBeNull();      // 任务已结束：不再提示
+    expect(deriveRateLimitNotice([ev('run.started'), ev('loop.step_started', { step: 1 })], null)).toBeNull();
+  });
+
+  it('限流之后模型已经回话或开始调工具 → 提示消失；服务端没说恢复时间 → 不带 retryAfterMs（界面明说"没说明"）', () => {
+    expect(deriveRateLimitNotice([ev('run.started'), limited(1), ev('loop.delta', { delta: '答' })], null)).toBeNull();
+    expect(deriveRateLimitNotice([ev('run.started'), limited(1), ev('tool.call_started', { callId: 'c1', tool: 'http_fetch' })], null)).toBeNull();
+    expect(deriveRateLimitNotice([ev('run.started'), limited(3, { retryAfterMs: undefined, source: 'none' })], null))
+      .toEqual({ step: 1, by: 'runtime', attempt: 3, delayMs: 2000, retryAfterMs: undefined });
+  });
+
+  it('模型 SDK 自己在重试的那几次（by: sdk）：没有第几次、等多久——不带，不编；只带服务端说的恢复时间', () => {
+    const sdk = ev('loop.rate_limited', { step: 2, by: 'sdk', retryAfterMs: 20_000, source: 'retry-after' });
+    expect(deriveRateLimitNotice([ev('run.started'), sdk], null)).toEqual({ step: 2, by: 'sdk', retryAfterMs: 20_000 });
+    expect(deriveRateLimitNotice([ev('run.started'), ev('loop.rate_limited', { step: 1, by: 'sdk', source: 'none' })], null))
+      .toEqual({ step: 1, by: 'sdk', retryAfterMs: undefined });
+    // 平台重试层的事件缺了第几次 / 等多久 → 不提示（宁可不显示，也不显示"第 undefined 次"）
+    expect(deriveRateLimitNotice([ev('run.started'), limited(Number.NaN)], null)).toBeNull();
+  });
+
+  it('子代理 / 队友的限流不提示在主线程上', () => {
+    const sub = ev('loop.rate_limited', { step: 1, attempt: 1, delayMs: 1 }, { agentId: 'sub-1-abcd' });
+    expect(deriveRateLimitNotice([ev('run.started'), ev('loop.step_started', { step: 1 }), sub], null)).toBeNull();
+  });
+
+  it('等重试的这段时间仍然算"模型思考中"，计时起点还是这一步开始的时候（不被限流事件打断、也不重新计时）', () => {
+    const events = [
+      ev('run.started'),
+      ev('loop.step_started', { step: 1 }, { timestamp: '2026-01-01T00:00:10.000Z' }),
+      limited(1),
+    ];
+    expect(deriveThinking(events, null)).toEqual({ since: Date.parse('2026-01-01T00:00:10.000Z'), step: 1 });
+  });
+});
+
+// ─── 估算费用（2026-12-23）：任务收尾后显示；没填单价就明说，不把 0 说成"没花钱" ─────────
+
+describe('估算费用 · deriveCostUsage / formatCostUsd', () => {
+  const usage = (costUsd: unknown, over: Partial<RunEventItem> = {}) =>
+    ev('run.usage', costUsd === undefined ? { tokensIn: 10, tokensOut: 5 } : { tokensIn: 10, tokensOut: 5, costUsd }, over);
+
+  it('收尾事件里带数 → 估算费用是它；带 null → 没填单价；老任务（没有这个字段）→ 也按没填单价；没收尾 → null', () => {
+    expect(deriveCostUsage([ev('run.started'), usage(0.00642)], 'completed')).toEqual({ costUsd: 0.00642 });
+    expect(deriveCostUsage([ev('run.started'), usage(null)], 'completed')).toEqual({ costUsd: null });
+    expect(deriveCostUsage([ev('run.started'), usage(undefined)], 'completed')).toEqual({ costUsd: null });
+    expect(deriveCostUsage([ev('run.started'), usage(0.00642)], null)).toBeNull();       // 还在跑：不显示
+    expect(deriveCostUsage([ev('run.started')], 'completed')).toBeNull();
+  });
+
+  it('只认主循环的收尾事件：子代理自己的收尾不算数（没有主循环的收尾事件 = 不显示）', () => {
+    expect(deriveCostUsage([ev('run.started'), usage(0.5, { agentId: 'sub-1-abcd' })], 'completed')).toBeNull();
+    expect(deriveCostUsage([usage(0.5, { agentId: 'sub-1-abcd' }), usage(0.25)], 'completed')).toEqual({ costUsd: 0.25 });
+  });
+
+  it('写法：金额小的时候多留小数，四舍五入之后不会变成 0', () => {
+    expect(formatCostUsd(0.00642)).toBe('$0.0064');
+    expect(formatCostUsd(0.012345)).toBe('$0.012');
+    expect(formatCostUsd(0.99)).toBe('$0.990');
+    expect(formatCostUsd(1.5)).toBe('$1.50');
+    expect(formatCostUsd(12.3456)).toBe('$12.35');
+    expect(formatCostUsd(0)).toBe('$0.0000');
   });
 });
