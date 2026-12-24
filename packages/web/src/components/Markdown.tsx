@@ -47,13 +47,16 @@ export const Markdown = memo(function Markdown({ text, streaming, replay }: { te
       return;
     }
     const now = performance.now();
-    next.current = Math.max(now, next.current);
+    const start = Math.max(now, next.current);
+    // 延迟按固定步长累加（0、30、60…），不用"下一个时刻 − 现在"去减：浮点数相减会出现 29.999… 毫秒
+    let delay = start - now;
     for (let i = count.current; i < glyphs.length; i++) {
       glyphs[i].animate?.([
         { opacity: 0, filter: 'blur(6px)' }, { opacity: 1, filter: 'blur(0)' },
-      ], { duration: 120, delay: next.current - now, easing: 'ease-out', fill: 'backwards' });
-      next.current += 30;
+      ], { duration: 120, delay, easing: 'ease-out', fill: 'backwards' });
+      delay += 30;
     }
+    next.current = start + 30 * (glyphs.length - count.current);
     count.current = glyphs.length;
   }, [streaming, text, replay]);
   return (

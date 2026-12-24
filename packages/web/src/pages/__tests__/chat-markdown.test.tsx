@@ -179,6 +179,9 @@ it('逐字渐显保留组合字符和 Markdown 结构，新增文字不重播已
   const animate = vi.fn();
   const previous = HTMLElement.prototype.animate;
   HTMLElement.prototype.animate = animate;
+  // 时钟钉在一个"加上 30 再减回来不精确"的浮点数上（100.7 + 30 − 100.7 ≠ 30）：
+  // 延迟要是用"下一个时刻 − 现在"算出来的，这里就会得到 29.999…；按步长累加才不会随机器波动
+  const nowSpy = vi.spyOn(performance, 'now').mockReturnValue(100.7);
   try {
     await emit(1, 'loop.delta', { delta: '**中文**👩‍💻' });
     expect(mount.querySelector('.markdown-streaming strong')?.textContent).toBe('中文');
@@ -186,7 +189,7 @@ it('逐字渐显保留组合字符和 Markdown 结构，新增文字不重播已
     expect(delays()).toEqual([0, 30, 60]);
     await emit(2, 'loop.delta', { delta: '。' });
     expect(delays()).toHaveLength(4);
-  } finally { HTMLElement.prototype.animate = previous; }
+  } finally { nowSpy.mockRestore(); HTMLElement.prototype.animate = previous; }
 });
 
 it('不执行原始 HTML，不加载远程图片，危险协议不生成链接', async () => {

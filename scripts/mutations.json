@@ -648,5 +648,19 @@
     "mustRed": [
       "模型 SDK 自己在重试的那几次"
     ]
+  },
+  {
+    "id": "markdown-glyph-delay",
+    "what": "逐字渐显的步长改错：字符延迟不再是 0 / 30 / 60 毫秒",
+    "file": "packages/web/src/components/Markdown.tsx",
+    "find": "delay += 30;",
+    "replace": "delay += 25;",
+    "cwd": "packages/web",
+    "tests": [
+      "src/pages/__tests__/chat-markdown.test.tsx"
+    ],
+    "mustRed": [
+      "逐字渐显保留组合字符"
+    ]
   }
 ]
