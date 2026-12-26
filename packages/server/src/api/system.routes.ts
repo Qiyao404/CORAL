@@ -5,6 +5,7 @@ import { taskStore, agentStore } from '../store/index.js';
 import { taskCounts } from '../store/task-overview.js';
 import type { FilesystemSkillRegistry } from '../skill-runtime/filesystem-registry.js';
 import { llmClient } from '../services/llm-client.js';
+import { getBuildInfo, processStartedAt } from '../services/build-info.js';
 
 // P1-3：版本号从 package.json 读取 — 不再手写硬编码（修复 v1 的 1.0.0 漂移）
 const require = createRequire(import.meta.url);
@@ -21,13 +22,17 @@ export function registerSystemRoutes(
   app: FastifyInstance,
   registry: FilesystemSkillRegistry
 ) {
-  // 健康检查
+  // 健康检查。进程身份（2026-12-25）：pid / startedAt / build——用来确认"答话的就是刚起的那个进程、
+  // 跑的就是刚构建的那一版"。版本号没变的时候，只有这几项分得出来。拿不到的事实是 null，不编。
   app.get('/api/health', async () => {
     return {
       status: 'healthy',
       timestamp: new Date().toISOString(),
       version: SERVER_VERSION,
       platform: 'CORAL',
+      pid: process.pid,
+      startedAt: processStartedAt(),
+      build: { ...getBuildInfo() },
     };
   });
 

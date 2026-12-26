@@ -62,6 +62,8 @@ beforeEach(async () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   vi.stubGlobal('EventSource', Stream);
   localStorage.setItem('coral.workspaceId', 'ws-a');
+  // 这组用例不管会话分组：关掉"长期不动自动收起"（夹具里的会话日期很旧，否则会被折进"已收起"里点不到）
+  localStorage.setItem('coral.sessions.prefs', JSON.stringify({ pinned: [], collapsedAt: {}, autoCollapseDays: 0 }));
   mount = document.body.appendChild(document.createElement('div'));
   root = createRoot(mount);
   await act(async () => root.render(<MemoryRouter><ChatPage /></MemoryRouter>));
@@ -103,7 +105,7 @@ it('任务中心的新建入口不继承最近会话，指定任务入口定位�
   await submit('新请求');
   expect(createRun.mock.calls[0][0].sessionId).toMatch(/^sess_/);
   await act(async () => root.render(<MemoryRouter key="task" initialEntries={['/chat?session=session-b&run=b']}><ChatPage /></MemoryRouter>));
-  expect(mount.querySelector('select')?.value).toBe('ws-b');
+  expect(mount.querySelector<HTMLSelectElement>('.chat-main select')?.value).toBe('ws-b');
   expect(mount.textContent).toContain('已完成任务的全文');
   expect(vi.mocked(api.getRun).mock.calls.filter(([id]) => id === 'b')).toHaveLength(1);
   expect(Stream.open.size).toBe(0);
@@ -150,8 +152,8 @@ it('来回切换会话隔离草稿、附件和工作区，预览跟随产物来�
   await openSession('b');
   expect(mount.querySelector('textarea')?.value).toBe('');
   expect(mount.textContent).not.toContain('a.md');
-  expect(mount.querySelector('select')?.value).toBe('ws-b');
-  const ws = mount.querySelector('select')!;
+  expect(mount.querySelector<HTMLSelectElement>('.chat-main select')?.value).toBe('ws-b');
+  const ws = mount.querySelector<HTMLSelectElement>('.chat-main select')!;
   await act(async () => { ws.value = 'ws-a'; ws.dispatchEvent(new Event('change', { bubbles: true })); });
   await button('report.md');
   expect(previewFile).toHaveBeenCalledWith('ws-b', 'report.md');
@@ -163,7 +165,7 @@ it('来回切换会话隔离草稿、附件和工作区，预览跟随产物来�
 
 it('已发送的附件刷新后可从原工作区预览，引用含空格的文件不把内部指令放进标题', async () => {
   await openSession('b');
-  expect(mount.querySelector('select')?.value).toBe('ws-b');
+  expect(mount.querySelector<HTMLSelectElement>('.chat-main select')?.value).toBe('ws-b');
   await button('参考资料.md');
   expect(previewFile).toHaveBeenCalledWith('ws-b', '参考资料.md');
   await act(async () => window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })));
@@ -252,7 +254,7 @@ it('在 B 中浏览时，A 的排队消息只在 A 结束后发往原会话和�
   await openSession('b');
   expect(createRun).not.toHaveBeenCalled();
 
-  const workspace = mount.querySelector('select')!;
+  const workspace = mount.querySelector<HTMLSelectElement>('.chat-main select')!;
   await act(async () => {
     workspace.value = 'ws-b';
     workspace.dispatchEvent(new Event('change', { bubbles: true }));

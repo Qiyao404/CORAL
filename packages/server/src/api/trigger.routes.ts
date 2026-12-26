@@ -6,6 +6,7 @@ import type { TriggerService } from '../services/trigger-service.js';
  *  · GET/POST   /api/triggers                  列表 / 创建（interval|cron|webhook；可带单轮时限 maxDurationMin）
  *  · PATCH      /api/triggers/:id              启停 { enabled } / 改单轮时限 { maxDurationMin }（null = 不限）
  *  · GET        /api/triggers/:id/executions   逐次执行记录（发射 / 跳过 / 失败 / 超时）
+ *  · GET        /api/triggers/executions       所有触发器的执行记录合在一起（控制台"等你拍板"看失败）；?status= 可筛
  *  · DELETE     /api/triggers/:id              删除
  *  · POST       /api/hooks/:id                 webhook 入站（body 变量注入 goal 的 {{key}}）；
  *                                              上一轮还没跑完时回 409（防重叠）
@@ -66,6 +67,23 @@ export function registerTriggerRoutes(app: FastifyInstance, triggers: TriggerSer
     if (!triggers.get(id)) return reply.status(404).send({ error: '触发器不存在' });
     const limit = Number((request.query as any)?.limit);
     return { items: triggers.listExecutions(id, Number.isFinite(limit) && limit > 0 ? limit : undefined) };
+  });
+
+  // 所有触发器的执行记录合在一起（控制台"等你拍板"看失败用，2026-12-25）：新的在前；
+  // status 可筛（started / skipped / failed / timed_out，不认识的值当没筛）；limit 管合并后的总数
+  app.get('/api/triggers/executions', async (request) => {
+    const q = (request.query ?? {}) as { limit?: string; status?: string };
+    const limit = Math.trunc(Number(q.limit));
+    const wanted = ['started', 'skipped', 'failed', 'timed_out'].includes(q.status ?? '') ? q.status : undefined;
+    const items: Array<Record<string, any>> = [];
+    for (const s of triggers.list()) {
+      for (const e of triggers.listExecutions(s.id, limit)) {
+        if (wanted && e.status !== wanted) continue;
+        items.push({ ...e, triggerName: s.name, triggerEnabled: s.enabled === 1 });
+      }
+    }
+    items.sort((a, b) => b.firedAt.localeCompare(a.firedAt) || b.id.localeCompare(a.id));
+    return { items: limit > 0 ? items.slice(0, limit) : items };
   });
 
   app.delete('/api/triggers/:id', async (request, reply) => {

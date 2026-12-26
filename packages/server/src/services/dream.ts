@@ -1,5 +1,6 @@
 import { existsSync, readFileSync, renameSync, writeFileSync } from 'fs';
 import { join, resolve } from 'path';
+import { stripSuperseded } from './memory-service.js';
 import type { MemoryService } from './memory-service.js';
 import type { SearchStore } from '../store/search-store.js';
 import type { EvolutionService } from './evolution-service.js';
@@ -174,9 +175,12 @@ export async function auditMemory(deps: {
       if (!mem) continue;
       result.audited++;
 
+      // 只核对"现状"：标着"已被取代"的旧说法是已知过时的内容，不拿去和轨迹比（否则每次对账都会再报一遍矛盾）
+      const current = stripSuperseded(mem.content);
+
       // 证据面：从历史轨迹（FTS5）捞相关片段 — 底账是"当时真实发生了什么"
       const hits: string[] = [];
-      for (const term of searchTerms(mem.content)) {
+      for (const term of searchTerms(current)) {
         for (const h of search.search(term, 4)) {
           hits.push(`[run ${h.runId.slice(0, 10)} / ${h.kind}] ${h.snippet}`);
         }
@@ -186,7 +190,7 @@ export async function auditMemory(deps: {
 
       const prompt =
         `You are auditing a long-term memory entry of a personal agent runtime AGAINST the raw evidence of what actually happened in past runs.\n\n` +
-        `== Memory entry (${meta.name}) ==\n${mem.content.slice(0, MAX_MEMORY_CHARS)}\n\n` +
+        `== Memory entry (${meta.name}) ==\n${current.slice(0, MAX_MEMORY_CHARS)}\n\n` +
         `== Evidence: full-text search hits from historical run transcripts ==\n${evidenceBlock}\n\n` +
         `${profileBlock}` +
         `Judge: does the evidence CONTRADICT any factual claim in the memory entry? A claim is contradicted only when ` +

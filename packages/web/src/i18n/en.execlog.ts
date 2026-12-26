@@ -29,4 +29,6 @@ export const en: Record<string, string> = {
   'execlog.stepsTitle': 'Steps',
   'execlog.stepCount': '{n} steps',
   'execlog.waitingAgent': 'Waiting for the agent to start…',
+  // Full text is kept in the evidence store when a result is too large (2026-12-25)
+  'execlog.viewEvidence': 'View full text ({n} chars; the model only got a summary)',
 };

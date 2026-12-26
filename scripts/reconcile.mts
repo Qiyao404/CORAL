@@ -10,6 +10,7 @@
  *   6. 测试数：README / DEMO / CONTRIBUTING 里的说法 ↔ docs/VERIFICATION.md 顶部的定义
  *   7. 模块依赖方向：AGENTS.md 里那张表 ↔ 源码里实际的 import（规则在 scripts/dep-rules.mts）
  *   8. 平台默认预算：代码里的唯一定义（PLATFORM_DEFAULT_BUDGET）↔ README、.env.example、设置页提示里的说法
+ *   9. 错题集：索引表 ↔ 正文 ↔ 锚点；新条目必带「对应测试」「覆盖缺口」
  *
  * 为什么要有它：上一版收尾时 README 抬头还是上一个版本号、内置工具清单少一个、技能数四处打架——
  * 都是"改了实现、没人回头改声明，也没有脚本去对"。中英两份文档同步同理。
@@ -28,6 +29,7 @@ import { execFileSync } from 'node:child_process';
 import * as nodeCrypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { checkRepo } from './dep-rules.mts';
+import { SECRET_SHAPE_RULES, TEST_FILE as TEST_FILE_RE } from '../packages/server/src/security/secret-shapes.ts';
 
 export const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -184,14 +186,12 @@ export function shapeDifference(a: DocShape, b: DocShape, nameA = '中文版', n
 
 export interface PublicFinding { file: string; line: number; category: string }
 
-/** 形态类规则：按样子就能判定的（密钥、带具体用户名的本机路径） */
+/**
+ * 形态类规则：按样子就能判定的。
+ * 密钥那一半在 packages/server/src/security/secret-shapes.ts（与技能导入拒收同源，2026-12-25）；这里只加"带具体用户名的本机路径"。
+ */
 const SHAPE_RULES: ReadonlyArray<readonly [category: string, re: RegExp]> = [
-  ['私钥', /-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP )?PRIVATE KEY-----/],
-  ['模型服务密钥', /\bsk-(?:ant-)?[A-Za-z0-9_-]{24,}/],
-  ['代码托管平台令牌', /\b(?:ghp|gho|ghs|ghu)_[A-Za-z0-9]{30,}|\bgithub_pat_[A-Za-z0-9_]{30,}/],
-  ['云访问密钥', /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/],
-  ['数据集访问令牌', /\bhf_[A-Za-z0-9]{30,}\b/],
-  ['带值的凭据赋值', /\b(?:api[_-]?key|secret[_-]?key|access[_-]?token|auth[_-]?token|password)\s*[:=]\s*["'][A-Za-z0-9_\-./+=]{20,}["']/i],
+  ...SECRET_SHAPE_RULES,
   ['带具体用户名的本机路径', /[A-Za-z]:[\\/]Users[\\/](?!(?:public|default|you|your|<|name|username|user)\b)[^\\/\s"'`|)<>]+[\\/]/i],
 ];
 
@@ -292,8 +292,9 @@ const BAD_PATH_RULES: ReadonlyArray<readonly [category: string, re: RegExp]> = [
 /**
  * 形态类规则不查测试文件：测试里要有"长得像密钥的假值"才能测掩码与拦截。
  * 它们照样过"词"的检查——真密钥不会因为待在测试里就不算密钥，所以测试里的假值要明显是假的。
+ * （什么叫测试文件，与技能导入用的是同一个判法：security/secret-shapes.ts 的 TEST_FILE）
  */
-const TEST_FILE = /(?:^|\/)__tests__\/|\.(?:test|spec)\.[a-z]+$/;
+const TEST_FILE: RegExp = TEST_FILE_RE;
 
 const BINARY_EXTENSIONS = new Set([
   '.png', '.jpg', '.jpeg', '.gif', '.webp', '.ico', '.bmp', '.pdf', '.docx', '.xlsx', '.pptx', '.zip', '.gz', '.tgz',
@@ -458,6 +459,78 @@ export function budgetProblems(sources: Record<string, string>, configTs: string
   return problems;
 }
 
+// ─── 8. 错题集 ─────────────────────────────────────────────────────────────
+
+/** 从这一条起（含），错题集的每一条都要带「对应测试」与「覆盖缺口」两行（2026-12-25） */
+export const REGRESSION_FIELDS_FROM = 73;
+
+export interface RegressionSection {
+  number: number;
+  /** 正文前有没有目录用的锚点（没有它，索引里指向这一条的链接就是坏的） */
+  anchored: boolean;
+  /** 「对应测试」行里引用的文件 */
+  testPaths: string[];
+  /** 有没有「覆盖缺口」行 */
+  hasGaps: boolean;
+}
+
+/** 错题集的结构：正文各节（编号 / 锚点 / 两个字段）、索引行里的编号、锚点里的编号 */
+export function parseRegressions(markdown: string): { sections: RegressionSection[]; indexed: number[]; anchors: number[] } {
+  const sections: RegressionSection[] = [];
+  const indexed: number[] = [];
+  const anchors: number[] = [];
+  let current: RegressionSection | null = null;
+  for (const line of markdown.split(/\r?\n/)) {
+    const anchor = /<a name="reg-(\d+)"><\/a>/.exec(line);
+    if (anchor) anchors.push(Number(anchor[1]));
+    const row = /^\|\s*\[REG-(\d+)\]\(#reg-\d+\)/.exec(line);
+    if (row) indexed.push(Number(row[1]));
+    const heading = /^## REG-(\d+)\b/.exec(line);
+    if (heading) {
+      current = { number: Number(heading[1]), anchored: false, testPaths: [], hasGaps: false };
+      sections.push(current);
+      continue;
+    }
+    if (/^## /.test(line)) current = null;      // 别的二级标题（雷区地图）开始：错题集正文结束
+    if (!current) continue;
+    if (/^\*\*对应测试\*\*：/.test(line)) {
+      // 反引号里是文件路径，后面可以跟一个说明；只认带目录分隔符的
+      for (const m of line.matchAll(/`([^`]+)`/g)) if (m[1].includes('/')) current.testPaths.push(m[1].trim().split(/\s+/)[0]);
+    }
+    if (/^\*\*覆盖缺口\*\*：/.test(line)) current.hasGaps = true;
+  }
+  for (const s of sections) s.anchored = anchors.includes(s.number);
+  return { sections, indexed, anchors };
+}
+
+/**
+ * 错题集的三处对账：索引表 ↔ 正文各节 ↔ 锚点；从 REGRESSION_FIELDS_FROM 起，
+ * 每条都要有「对应测试」（引用真实存在的测试文件，用上面公开内容体检那套"什么算测试文件"的判法）与「覆盖缺口」（没有缺口就写「无」）。
+ */
+export function regressionProblems(markdown: string, root: string = REPO_ROOT, from: number = REGRESSION_FIELDS_FROM): ReconcileProblem[] {
+  const problems: ReconcileProblem[] = [];
+  const { sections, indexed, anchors } = parseRegressions(markdown);
+  const numbers = sections.map(s => s.number);
+  const duplicates = (xs: number[]) => [...new Set(xs.filter((x, i) => xs.indexOf(x) !== i))];
+  for (const n of duplicates(numbers)) problems.push({ check: '错题集（正文重复）', detail: `REG-${n} 在正文里出现了两次` });
+  for (const n of duplicates(indexed)) problems.push({ check: '错题集（索引重复）', detail: `REG-${n} 在索引表里出现了两次` });
+  for (const s of sections) {
+    const id = `REG-${s.number}`;
+    if (!indexed.includes(s.number)) problems.push({ check: '错题集（缺索引）', detail: `${id} 有正文，索引表里没有这一行` });
+    if (!s.anchored) problems.push({ check: '错题集（缺锚点）', detail: `${id} 正文前没有 <a name="reg-${s.number}"></a>，索引里指向它的链接是坏的` });
+    if (s.number < from) continue;
+    if (s.testPaths.length === 0) problems.push({ check: '错题集（对应测试）', detail: `${id} 缺「**对应测试**：」行，或行里没有引用测试文件` });
+    for (const p of s.testPaths) {
+      if (!TEST_FILE.test(p)) problems.push({ check: '错题集（对应测试）', detail: `${id} 引用的 ${p} 不是测试文件` });
+      else if (!existsSync(join(root, p))) problems.push({ check: '错题集（对应测试）', detail: `${id} 引用的 ${p} 不存在` });
+    }
+    if (!s.hasGaps) problems.push({ check: '错题集（覆盖缺口）', detail: `${id} 缺「**覆盖缺口**：」行（没有缺口就写「无」）` });
+  }
+  for (const n of indexed) if (!numbers.includes(n)) problems.push({ check: '错题集（索引孤儿）', detail: `REG-${n} 在索引表里，正文里没有这一节` });
+  for (const n of anchors) if (!numbers.includes(n)) problems.push({ check: '错题集（锚点孤儿）', detail: `锚点 reg-${n} 后面没有对应的正文` });
+  return problems;
+}
+
 // ─── 汇总 ─────────────────────────────────────────────────────────────────
 
 export interface ReconcileProblem { check: string; detail: string }
@@ -547,6 +620,9 @@ export function runReconcile(root: string = REPO_ROOT): ReconcileProblem[] {
   const budgetSources: Record<string, string> = {};
   for (const rel of BUDGET_SOURCES) if (existsSync(join(root, rel))) budgetSources[rel] = read(rel);
   problems.push(...budgetProblems(budgetSources, read('packages/server/src/services/config.ts')));
+
+  // 9. 错题集：索引 ↔ 正文 ↔ 锚点；新条目的「对应测试」「覆盖缺口」
+  if (existsSync(join(root, 'docs/REGRESSIONS.md'))) problems.push(...regressionProblems(read('docs/REGRESSIONS.md'), root));
 
   return problems;
 }

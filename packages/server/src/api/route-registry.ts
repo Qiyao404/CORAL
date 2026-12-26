@@ -43,6 +43,8 @@ export const ROUTE_REGISTRY: Readonly<Record<string, RouteClass>> = {
   'GET /api/memory': 'read',
   'GET /api/memory/:name': 'read',
   'GET /api/personalization': 'read',
+  // 跨 run 的待回答问题（控制台"等你拍板"）：只读
+  'GET /api/questions/pending': 'read',
   'GET /api/runs': 'read',
   'GET /api/runs/:runId': 'read',
   'GET /api/runs/:runId/approvals': 'read',
@@ -76,6 +78,8 @@ export const ROUTE_REGISTRY: Readonly<Record<string, RouteClass>> = {
   // 任务事件流（SSE）：只读长连接
   'GET /api/tasks/:taskId/stream': 'read',
   'GET /api/triggers': 'read',
+  // 所有触发器的执行记录合在一起（控制台"等你拍板"看失败）：只读
+  'GET /api/triggers/executions': 'read',
   // 逐次执行记录（发射 / 跳过 / 失败 / 超时）：只读
   'GET /api/triggers/:id/executions': 'read',
   'GET /api/user-profile': 'read',

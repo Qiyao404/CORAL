@@ -119,4 +119,19 @@ describe('装配：服务启动时把两样判断接给了触发器', () => {
     expect(block).toContain("endReason: 'time_limit'");
     expect(block).toContain('eventReason: reason'); // 触发器给的原因标识原样写进取消事件
   });
+
+  it('心跳（2026-12-25）：带 sessionId 的触发器续写既有会话（continueSession），不开新对话；会话里已有任务在跑就不并发', async () => {
+    const { readFileSync } = await import('fs');
+    const { fileURLToPath } = await import('url');
+    const text = readFileSync(fileURLToPath(new URL('../../index.ts', import.meta.url)), 'utf8');
+    const start = text.indexOf('triggerService.bind({');
+    const end = text.indexOf('triggerService.startLoop()', start);
+    expect(start).toBeGreaterThanOrEqual(0); // 前提：找到了绑定
+    const block = text.slice(start, end);
+    expect(block).toContain('continueSession: true');
+    expect(block).toContain('isSessionActive:');
+    expect(block).toContain('hasActiveRunInSession');
+    // 无人值守：定时 / 触发的任务现场没有人，不反问、不等人点审批
+    expect(block).toContain('unattended: true');
+  });
 });

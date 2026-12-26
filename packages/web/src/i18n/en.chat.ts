@@ -22,6 +22,30 @@ export const en: Record<string, string> = {
   'chat.deleteThread': 'Delete this thread',
   'chat.deleteConversation': 'Delete this conversation',
 
+  // Fetch the full text from the evidence store by id (2026-12-25)
+  'chat.evidenceNote': 'This tool result was too large; the model only got a summary. Below is the full text that was kept.',
+  'chat.evidenceTruncated': 'This tool result was too large; the model only got a summary. Only the first {shown} characters are shown here ({total} in total).',
+  'chat.evidenceLoadFailed': 'Could not load the full text: {error}',
+  // Line notes on approval cards (2026-12-25): shared by the chat page and the approvals page
+  'lineComment.add': 'Comment on this line',
+  'lineComment.placeholder': 'Your note on this line (up to {n} characters; sent to the model with the reason when you reject)',
+  'lineComment.remove': 'Remove this note',
+  'lineComment.summary': 'Notes on {n} line(s) — they are sent to the model when you reject, and not sent when you approve',
+  'lineComment.limit': 'You can note up to {n} lines',
+  // Session groups and pinning (2026-12-25)
+  'chat.group.pinned': 'Pinned',
+  'chat.group.running': 'Running',
+  'chat.group.waiting': 'Waiting for you',
+  'chat.group.today': 'Today',
+  'chat.group.earlier': 'Earlier',
+  'chat.group.collapsed': 'Put away',
+  'chat.session.pin': 'Pin to the top of the list',
+  'chat.session.unpin': 'Unpin',
+  'chat.session.collapse': 'Put this conversation away',
+  'chat.autoCollapseLabel': 'Put away after',
+  'chat.autoCollapse.off': 'Off',
+  'chat.autoCollapse.days': '{n} days',
+  'chat.autoCollapseHint': 'Pinned conversations are never put away; a conversation with new messages comes back to the list on its own.',
   // Status badges
   'chat.statusCreated': 'Created',
   'chat.statusRunning': 'Running',
@@ -192,6 +216,18 @@ export const en: Record<string, string> = {
   'chat.costEstimate': '≈ {cost} (estimated)',
   'chat.costNone': 'Cost: no pricing set',
   'chat.costTooltip': 'Estimated with the prices on the Settings page (input / cache hit / output priced separately, USD per million tokens); may differ from the actual bill',
+  // Follow-ups that never reached the model (run interrupted or ended before delivery)
+  'chat.inputUndeliveredTitle': '{n} follow-up(s) did not reach the model',
+  'chat.inputUndeliveredHint': 'The run ended or was interrupted before these follow-ups were handed to the model.',
+  'chat.inputUndeliveredRestore': 'Put back in the input box',
+  'chat.inputUndeliveredNoContent': '(content not saved)',
+  // Post-run review that looked at this run and decided not to change anything
+  'chat.evoNoChange.title': 'Reviewed after the run: looked at this run and decided not to change anything',
+  'chat.evoNoChange.skill_revision': 'Skill revision ({skill}): it ran into problems this time, but the evidence does not support changing it',
+  'chat.evoNoChange.skill_new': 'New skill: the approach in this run is not worth saving as a skill',
+  'chat.evoNoChange.profile_update': 'Profile: nothing new worth recording about you in this run',
+  'chat.evoNoChange.invalid': 'The model drafted a change, but it did not pass checks ({note}); no proposal was created',
+  'chat.evoNoChange.byModel': "The model's own words (not verified): {note}",
   // Interim report
   'chat.reportNow': 'Ask for interim findings',
   'chat.reportNowSent': 'Report requested for the next step. Work will then continue automatically.',

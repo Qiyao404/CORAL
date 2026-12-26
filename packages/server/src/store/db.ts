@@ -1,7 +1,7 @@
 import Database from 'better-sqlite3';
 import { mkdirSync } from 'fs';
 import { dirname } from 'path';
-import { platformConfig } from '../services/config.js';
+import { platformConfig, assertDataDirIsIntended } from '../services/config.js';
 import { migrate } from './migrate.js';
 
 export type DB = Database.Database;
@@ -9,6 +9,7 @@ export type DB = Database.Database;
 /**
  * 打开（或创建）SQLite 数据库并应用全部迁移。
  * WAL 模式：写入即持久（修复 v1 JsonStore 全量重写 + 崩溃丢数据的 A7 缺陷）。
+ * 直接给路径的调用（测试、工具）不受数据目录校验管——路径就是你指定的。
  */
 export function createDb(filePath: string): DB {
   mkdirSync(dirname(filePath), { recursive: true });
@@ -29,9 +30,16 @@ export function createDb(filePath: string): DB {
 
 let instance: DB | null = null;
 
-/** 进程级单例 — 数据库路径来自 platformConfig.databasePath（默认 data/coral.db） */
+/**
+ * 进程级单例 — 数据库路径来自 platformConfig.databasePath（默认 data/coral.db）。
+ * 开库之前先过数据目录校验（2026-12-25）：每个入口最后都从这里开库，所以守在这里——
+ * 不在"从当前目录推出来的地方"悄悄新建数据库；显式允许用 CORAL_ALLOW_NEW_CWD_DATA=1。
+ */
 export function getDb(): DB {
-  if (!instance) instance = createDb(platformConfig.databasePath);
+  if (!instance) {
+    assertDataDirIsIntended();
+    instance = createDb(platformConfig.databasePath);
+  }
   return instance;
 }
 

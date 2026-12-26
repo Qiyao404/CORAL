@@ -49,7 +49,10 @@ export interface ApiDeps {
  */
 export function registerApiRoutes(app: FastifyInstance, deps: ApiDeps): void {
   registerTaskRoutes(app, deps.planningEngine, deps.dagScheduler, deps.runEngine);
-  registerSkillRoutes(app, deps.registry, deps.executor);
+  // 技能的采纳记录存在进化服务那里；版本历史接口要一并返回（按请求时才去取）
+  registerSkillRoutes(app, deps.registry, deps.executor, {
+    listAdoptions: name => deps.runEngine.evolutionService.listAdoptions(name),
+  });
   registerEventRoutes(app);
   registerSystemRoutes(app, deps.registry);
   registerSkillBuilderRoutes(app, deps.skillBuilderService);

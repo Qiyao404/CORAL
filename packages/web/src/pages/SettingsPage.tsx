@@ -5,6 +5,7 @@ import { Card, Button, Input, Textarea, Tag, Select, Skeleton } from '../compone
 import { useTheme, type ThemeMode } from '../contexts/ThemeContext';
 import { useI18n, LANGS, type Lang } from '../i18n';
 import { EvolutionProposals } from '../components/EvolutionProposals';
+import { buildText, deriveIdentity, processText, type Identity } from '../hooks/process-identity';
 
 interface LlmProfile {
   profileId: string;
@@ -134,6 +135,8 @@ export default function SettingsPage() {
   const [config, setConfig] = useState<ConfigState | null>(null);
   // 平台版本：与健康接口同源（侧边栏也是这么读的）— 此前这里写死 v2.4.0，早已与实际版本不符
   const [version, setVersion] = useState('…');
+  // 进程身份（2026-12-25）：构建 + 进程两行；老版本的服务没有这些字段 → null，不显示
+  const [identity, setIdentity] = useState<Identity | null>(null);
   const [profiles, setProfiles] = useState<LlmProfile[]>([]);
   const [selectedProfileId, setSelectedProfileId] = useState<string>('');
   const [llmForm, setLlmForm] = useState({
@@ -211,6 +214,7 @@ export default function SettingsPage() {
     ]);
     setConfig(configRes);
     if (healthRes?.version) setVersion(healthRes.version);
+    setIdentity(deriveIdentity(healthRes));
     const items: LlmProfile[] = llmRes.items || [];
     setProfiles(items);
     const active = items.find(p => p.profileId === llmRes.activeProfileId) || items[0];
@@ -1171,6 +1175,8 @@ export default function SettingsPage() {
           <ConfigItem label={t('settings.platform.maxTasks')} value={config?.maxConcurrentTasks} />
           <ConfigItem label={t('settings.platform.maxAgents')} value={config?.maxConcurrentAgentsPerTask} />
           <ConfigItem label={t('settings.platform.version')} value={`CORAL v${version}`} />
+          {identity && <ConfigItem label={t('settings.platform.build')} value={buildText(identity, t)} />}
+          {identity && <ConfigItem label={t('settings.platform.process')} value={processText(identity, t)} />}
         </div>
       </Card>
     </div>

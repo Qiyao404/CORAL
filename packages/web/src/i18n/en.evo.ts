@@ -30,6 +30,12 @@ export const en: Record<string, string> = {
   'evo.explain.retry': 'Retry',
   'evo.explain.close': 'Not yet',
   'evo.explain.confirm': 'Confirm and accept',
+  // Reason for accepting (2026-12-25): optional; saved with the adopted skill version and shown in its history
+  'evo.reasonLabel': 'Why accept (optional)',
+  // Stale notice (2026-12-25): the experience entry carries the fingerprint of the skill version it was written against
+  'evo.stale': 'The skill changed after this draft; the experience below may be out of date',
+  'evo.staleDetail': 'Since this proposal was drafted, the skill {skill} has changed. The experience and draft below were written against the older version; accepting replaces the current version with the draft as a whole (the current one is backed up first). Compare with the current version before deciding.',
+  'evo.reasonPlaceholder': 'One sentence is enough. It is saved with the skill version being adopted and shown in its version history.',
   'evo.explain.s1': '1) What changes',
   'evo.explain.s2': '2) Why',
   'evo.explain.s3': '3) What it affects',

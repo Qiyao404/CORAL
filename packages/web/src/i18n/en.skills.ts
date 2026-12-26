@@ -57,4 +57,9 @@ export const en: Record<string, string> = {
   'skills.historyFull': 'View full version',
   'skills.rollback': 'Roll back to this version',
   'skills.rollbackDone': 'Rolled back to {file} (current version auto-backed up; rollback itself is rollback-able)',
+  // Adoption records (2026-12-25): the reason given when a proposal was accepted + which version it produced
+  'skills.historyAdoptions': 'Adoption records',
+  'skills.historyAdoption.revision': 'Revision: {from} → {to}',
+  'skills.historyAdoption.new': 'New skill: {version}',
+  'skills.historyAdoption.noReason': 'No reason was given at the time',
 };

@@ -14,6 +14,7 @@ import { makePastRunsTool } from '../tools/builtin/past-runs.js';
 import { makeSpawnTool, makeTeamSpawnTool } from '../tools/builtin/spawn.js';
 import { makeTeamSendTool, makeTeamTasksTool, makeTeamWaitTool } from '../tools/builtin/team.js';
 import { TeamService } from './team-service.js';
+import { diffUndelivered, undeliveredFromEvents, type QueuedInput } from './user-input-ledger.js';
 import { SearchStore } from '../store/search-store.js';
 import { makeSessionSearchTool } from '../tools/builtin/search.js';
 import { makeMemoryTools, MEMORY_GUIDE } from '../tools/builtin/memory.js';
@@ -174,7 +175,12 @@ export class RunEngine {
   /** runId → 会话/目标（习惯观察的上下文标注） */
   private runMeta = new Map<string, { sessionId: string; goal: string }>();
   /** 运行中用户补充的注入邮箱（runId → 有序消息；步边界与团队邮箱合流排空） */
-  private userInboxByRun = new Map<string, Array<{ queuedAt: number; content: string }>>();
+  private userInboxByRun = new Map<string, Array<{ queuedAt: number; content: string; inputId: string }>>();
+  /**
+   * 用户补充的台账（2026-12-25）：runId → { 收下的（按序）、送达回执里的编号 }。
+   * 收尾时两者一对，收下了却没送达的如实发 run.user_input_undelivered（正文在收下的事件里）。
+   */
+  private userInputLedger = new Map<string, { received: QueuedInput[]; delivered: Set<string> }>();
   /** 平台自身的步边界提示（runId → 有序提示）— 与用户补充分开存放：它不是用户说的话，
    * 不能借用 [user follow-up] 的外壳，也不该发"用户补充已送达"事件（UI 会误显示） */
   private systemInboxByRun = new Map<string, string[]>();
@@ -285,12 +291,55 @@ export class RunEngine {
           // 先把"发出过但没有下文"的反问与审批落定，再发终态事件 —
           // 界面是从事件流派生问题卡/审批卡的：只改任务状态，卡片会一直挂着等人操作
           this.closeDanglingInteractions(run.id);
+          // 收下了却没来得及送达的用户补充：如实留一条（正文在 run.user_input_received 里）
+          const lostInputs = this.reportUndeliveredUserInputs(run.id);
+          if (lostInputs > 0) {
+            console.log(`[服务启动] 任务 ${run.id.slice(0, 12)} 有 ${lostInputs} 条补充没来得及送达（内容在它的事件 run.user_input_received 里）`);
+          }
           this.emitRunEvent(run.id, 'run.failed', { error: '服务停止或重启，任务被中断', interrupted: true, previousStatus: status });
           n++;
         }
       }
     }
     return n;
+  }
+
+  /**
+   * 收下了却没送达的用户补充 → 发一条 run.user_input_undelivered（编号 / 字数 / 时间；不带正文——正文在收下的事件里）。
+   * 进程里的收尾用内存台账；服务重启后的收尸只有事件可看，走 undeliveredFromEvents。
+   */
+  private emitUndeliveredUserInputs(runId: string, inputs: readonly QueuedInput[], interrupted: boolean): number {
+    if (inputs.length === 0) return 0;
+    this.emitRunEvent(runId, 'run.user_input_undelivered', {
+      count: inputs.length,
+      inputs: inputs.map(i => ({ inputId: i.inputId, chars: i.chars, queuedAt: i.queuedAt })),
+      interrupted,
+    });
+    return inputs.length;
+  }
+
+  /** run 收尾（finally）：台账里收下了、没有送达回执的，如实列出来，然后释放台账 */
+  private settleUserInputs(runId: string, interrupted: boolean): void {
+    const ledger = this.userInputLedger.get(runId);
+    this.userInputLedger.delete(runId);
+    if (!ledger) return;
+    try {
+      this.emitUndeliveredUserInputs(runId, diffUndelivered(ledger.received, ledger.delivered), interrupted);
+    } catch { /* 留痕失败不影响收尾 */ }
+  }
+
+  /**
+   * 收尸配套：上个进程收下、没来得及送达的用户补充——内存里的邮箱已经随进程没了，只能从事件里还原。
+   * 返回没送达的条数（给启动日志用）。
+   */
+  private reportUndeliveredUserInputs(runId: string): number {
+    try {
+      const maxSeq = this.deps.eventStore.maxSeq(runId);
+      const evs = this.deps.eventStore.listByRun(runId, Math.max(0, maxSeq - 2000), 2000);
+      return this.emitUndeliveredUserInputs(runId, undeliveredFromEvents(evs), true);
+    } catch {
+      return 0;
+    }
   }
 
   /**
@@ -332,7 +381,7 @@ export class RunEngine {
    * 与 teammate 消息同门（不丢、不打断正在执行的步骤）。
    * 仅接受 running / waiting_human 状态；终态 run 由前端走"排队→续接下一轮"。
    */
-  injectUserInput(runId: string, content: string): { ok: boolean; message: string; queued?: number } {
+  injectUserInput(runId: string, content: string): { ok: boolean; message: string; queued?: number; inputId?: string } {
     const text = String(content ?? '').trim();
     if (!text) return { ok: false, message: '补充内容为空' };
     if (text.length > 8000) return { ok: false, message: '补充内容过长（上限 8000 字符）' };
@@ -348,19 +397,29 @@ export class RunEngine {
     }
     let inbox = this.userInboxByRun.get(runId);
     if (!inbox) { inbox = []; this.userInboxByRun.set(runId, inbox); }
-    inbox.push({ queuedAt: Date.now(), content: text });
-    this.emitRunEvent(runId, 'run.user_input_received', { chars: text.length, queued: inbox.length });
-    return { ok: true, message: '已加入注入队列，将在下一步边界送达当前任务', queued: inbox.length };
+    const inputId = `ui_${nanoid(10)}`;
+    const queuedAt = Date.now();
+    inbox.push({ queuedAt, content: text, inputId });
+    // 台账：收下了。正文进事件（开关 CORAL_PERSIST_USER_INPUT 可关）；关掉时只记字数——丢了就找不回来
+    let ledger = this.userInputLedger.get(runId);
+    if (!ledger) { ledger = { received: [], delivered: new Set() }; this.userInputLedger.set(runId, ledger); }
+    ledger.received.push({ inputId, chars: text.length, queuedAt });
+    this.emitRunEvent(runId, 'run.user_input_received', {
+      inputId, chars: text.length, queued: inbox.length, queuedAt,
+      ...(platformConfig.persistUserInput ? { content: text } : {}),
+    });
+    return { ok: true, message: '已加入注入队列，将在下一步边界送达当前任务', queued: inbox.length, inputId };
   }
 
   /** 步边界排空用户补充邮箱（pollInbox 合流用 — 与团队邮箱同一注入点） */
-  private drainUserInput(runId: string): Array<{ from: string; content: string; kind: 'user' }> {
+  private drainUserInput(runId: string): Array<{ from: string; content: string; kind: 'user'; inputId: string }> {
     const inbox = this.userInboxByRun.get(runId);
     if (!inbox || inbox.length === 0) return [];
     this.userInboxByRun.set(runId, []);
     return inbox.map(m => ({
       from: 'user',
       kind: 'user' as const,
+      inputId: m.inputId,
       // 大方向改变的引导：todo 全量替换是模型的既有操作 — 注入即提醒先重排计划
       content: `${m.content}\n\n[system note] If this changes the plan significantly, rewrite your todo list FIRST (todo_write), then continue from the new plan. Keep already-done work that is still useful.`,
     }));
@@ -666,6 +725,18 @@ export class RunEngine {
   isRunActive(runId: string): boolean {
     const run = this.deps.runStore.get(runId);
     return Boolean(run) && !['completed', 'failed', 'cancelled'].includes(run!.status);
+  }
+
+  /**
+   * 这个会话里还有任务在跑吗（续写同一会话的触发器靠它防并发）：没有终态的都算，含等审批 / 等回答。
+   * 只看本进程正在执行的 run——重启后遗留的"运行中"记录由启动收尸改成失败，不算在跑。
+   */
+  hasActiveRunInSession(sessionId: string): boolean {
+    if (!sessionId) return false;
+    for (const runId of this.liveRunIds) {
+      if (this.deps.runStore.get(runId)?.session_id === sessionId && this.isRunActive(runId)) return true;
+    }
+    return false;
   }
 
   /** 删除 run（运行中先取消；事件/检查点/证据记录级联清除） */
@@ -1125,6 +1196,7 @@ export class RunEngine {
             if (e.type === 'loop.gate_rejected') gateRejections++;
             if (e.type === 'subagent.failed' || e.type === 'team.teammate_failed') subagentFailures++;
           }
+          // 留痕出口：复盘"看过但决定不改"时，在这条 run 的事件流里记一笔（evolution.no_change）
           void this.evolution.considerRun({
             runId,
             goal: input.goal,
@@ -1138,6 +1210,7 @@ export class RunEngine {
               .slice(-15)
               .map(m => `${m.role}: ${String(m.content ?? '').slice(0, 300)}`)
               .join('\n'),
+            onEvent: (type, payload) => this.emitRunEvent(runId, type, payload),
           });
         } catch { /* 信号收集失败不影响 run */ }
       }
@@ -1201,6 +1274,8 @@ export class RunEngine {
         } catch { /* 记账失败不影响 run */ }
       }
       this.memoryReadsByRun.delete(runId);
+      // 用户补充：收下了却没送达的（取消 / 失败 / 收尾时才到）如实留一条——以前随邮箱一起被删，事后查不到
+      this.settleUserInputs(runId, false);
       this.userInboxByRun.delete(runId);
       this.reportRequests.delete(runId);
       // run 级内部状态一律随 run 释放（REG-29：清单 promise / 判决 / 已问数 / 平台提示 —
@@ -1290,6 +1365,11 @@ export class RunEngine {
     if (TRANSIENT_LOOP_EVENTS.has(e.type)) {
       this.bridgeToBus({ type: e.type, runId, payload: { ...payload, __transient: true } });
       return;
+    }
+    // 用户补充的送达回执（带编号）：记进台账，收尾时与"收下了"对照
+    const inputId = (e.payload as any)?.inputId;
+    if (e.type === 'run.user_input_injected' && typeof inputId === 'string') {
+      this.userInputLedger.get(runId)?.delivered.add(inputId);
     }
     const toolName = typeof (payload as any).tool === 'string' ? (payload as any).tool : undefined;
     const stored = this.deps.eventStore.insert({

@@ -23,13 +23,16 @@
  *   npx tsx scripts/mutate.mts                  跑整份清单
  *   npx tsx scripts/mutate.mts --only a,b       只跑 id 是 a、b 的
  *   npx tsx scripts/mutate.mts --list           只列出清单，不跑
+ *   npx tsx scripts/mutate.mts --save <文件>      把这次的报告另存一份（证据入库：docs/evidence/）
  *   也可以把清单路径当参数传入（以 .json 结尾的那个参数）
  */
-import { readFileSync, writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { join, resolve, dirname } from 'node:path';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { applyMutation, runVitest, matchNames, REPO_ROOT, type VitestRun } from './prove.mts';
+import { execFileSync } from 'node:child_process';
+import { relative } from 'node:path';
 
 export interface Mutation {
   id: string;
@@ -90,8 +93,40 @@ export function parseCli(argv: readonly string[], repoRoot = REPO_ROOT): { manif
   };
 }
 
+/** --save <文件>：报告另存的路径（按仓库根解析）；没写、或后面没跟文件 → null（纯函数，有单元测试） */
+export function parseSavePath(argv: readonly string[], repoRoot = REPO_ROOT): string | null {
+  const i = argv.indexOf('--save');
+  const value = i >= 0 ? argv[i + 1] : undefined;
+  return value && !value.startsWith('--') ? resolve(repoRoot, value) : null;
+}
+
+/** 仓库相对路径、正斜杠：屏幕输出与另存的报告里都这么写（报告会进公开目录，不能带本机绝对路径）（纯函数，有单元测试） */
+export function repoRelPath(p: string, repoRoot = REPO_ROOT): string {
+  return relative(repoRoot, p).replace(/\\/g, '/');
+}
+
+/** 报告正文：抬头（时间、基于的提交、清单）+ 这次打印的每一行（纯函数，有单元测试） */
+export function renderReport(r: { generatedAt: string; commit: string; manifest: string; lines: string[] }): string {
+  return [
+    '# 变异验证报告',
+    '',
+    `- 生成时间：${r.generatedAt}`,
+    `- 基于的提交：${r.commit}（工作区里可以带有未提交的改动）`,
+    `- 清单：${r.manifest}`,
+    '',
+    '```',
+    ...r.lines,
+    '```',
+    '',
+  ].join('\n');
+}
+
 function main(): void {
   const { manifest: manifestPath, only, list: listOnly } = parseCli(process.argv.slice(2));
+  const savePath = parseSavePath(process.argv.slice(2));
+  /** 这次打印过的每一行——另存报告时原样收进去 */
+  const report: string[] = [];
+  const out = (line: string) => { console.log(line); report.push(line); };
 
   const parsed: unknown = JSON.parse(readFileSync(manifestPath, 'utf-8'));
   if (!Array.isArray(parsed)) { console.error('清单要是一个数组'); process.exit(2); }
@@ -106,7 +141,7 @@ function main(): void {
     return;
   }
 
-  console.log(`变异验证：${selected.length} 条（清单：${manifestPath}）`);
+  out(`变异验证：${selected.length} 条（清单：${repoRelPath(manifestPath)}）`);
   const baselines = new Map<string, VitestRun>();
   const results: Array<{ m: Mutation; verdict: Verdict }> = [];
   let aborted = '';
@@ -116,14 +151,14 @@ function main(): void {
     const cwd = join(REPO_ROOT, cwdRel);
     const groupKey = `${cwdRel}::${[...m.tests].sort().join(',')}`;
     if (!baselines.has(groupKey)) {
-      console.log(`· 基线（${cwdRel}：${m.tests.join(' ')}）…`);
+      out(`· 基线（${cwdRel}：${m.tests.join(' ')}）…`);
       const base = runVitest(cwd, m.tests);
       baselines.set(groupKey, base);
       if (!base.ran || base.loadError || base.failed.length) {
         aborted = `基线不是全绿，先让基线全绿再来变异（${base.loadError ?? `有 ${base.failed.length} 条红：${base.failed.slice(0, 3).join('；')}`}）`;
         break;
       }
-      console.log(`  全绿，${base.passed.length} 条`);
+      out(`  全绿，${base.passed.length} 条`);
     }
 
     const abs = join(REPO_ROOT, m.file);
@@ -132,7 +167,7 @@ function main(): void {
     const { text: mutated, count } = applyMutation(original, m.find, m.replace);
     if (count !== 1) {
       results.push({ m, verdict: { kind: 'invalid', why: `要找的原文在 ${m.file} 里出现了 ${count} 次（要恰好 1 次）——清单过期了` } });
-      console.log(`  ? ${m.id}：清单过期（要找的原文出现 ${count} 次）`);
+      out(`  ? ${m.id}：清单过期（要找的原文出现 ${count} 次）`);
       continue;
     }
     writeFileSync(abs, mutated, 'utf-8');
@@ -148,16 +183,27 @@ function main(): void {
     }
     const verdict = judge(m, run);
     results.push({ m, verdict });
-    if (verdict.kind === 'killed') console.log(`  ✓ ${m.id}：红了 ${verdict.redCount} 条，必须红的都在内`);
-    else if (verdict.kind === 'survived') console.log(`  ✗ ${m.id}：存活——这些仍然绿着：${verdict.stillGreen.join('；')}`);
-    else console.log(`  ? ${m.id}：无效——${verdict.why}`);
+    if (verdict.kind === 'killed') out(`  ✓ ${m.id}：红了 ${verdict.redCount} 条，必须红的都在内`);
+    else if (verdict.kind === 'survived') out(`  ✗ ${m.id}：存活——这些仍然绿着：${verdict.stillGreen.join('；')}`);
+    else out(`  ? ${m.id}：无效——${verdict.why}`);
   }
 
   const killed = results.filter(r => r.verdict.kind === 'killed').length;
   const survived = results.filter(r => r.verdict.kind === 'survived');
   const invalid = results.filter(r => r.verdict.kind === 'invalid');
-  console.log(`\n结果：杀死 ${killed} / 存活 ${survived.length} / 无效 ${invalid.length} / 共 ${selected.length}；还原后核对 ${results.length} 个文件，哈希全部一致。`);
+  out(`\n结果：杀死 ${killed} / 存活 ${survived.length} / 无效 ${invalid.length} / 共 ${selected.length}；还原后核对 ${results.length} 个文件，哈希全部一致。`);
   if (aborted) console.error(aborted);
+  if (savePath) {
+    let commit = '未知';
+    try { commit = execFileSync('git', ['rev-parse', '--short', 'HEAD'], { cwd: REPO_ROOT, encoding: 'utf-8' }).trim(); } catch { /* 不在 git 仓库里 */ }
+    mkdirSync(dirname(savePath), { recursive: true });
+    writeFileSync(savePath, renderReport({
+      generatedAt: new Date().toISOString(), commit,
+      manifest: repoRelPath(manifestPath),
+      lines: report,
+    }), 'utf-8');
+    console.log(`报告已存：${repoRelPath(savePath)}`);
+  }
   process.exit(aborted || survived.length || invalid.length || killed !== selected.length ? 1 : 0);
 }
 

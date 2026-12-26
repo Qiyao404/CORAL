@@ -229,7 +229,9 @@ export function makeMemoryTools(service: MemoryService, llm?: RouterLlm, automat
       const meta = new Map(service.list().map((f) => [f.name, f] as const));
       const matches = r.matches.map((m) => {
         const f = meta.get(m.file);
-        return { ...m, trust: f?.trust ?? ('reviewed' as const), ...(f?.source ? { source: f.source } : {}) };
+        // 被取代的旧说法：除了 superseded 字段，在文字后面也点明（模型读到的是这段文字，不一定去看字段）
+        const text = m.superseded ? `${m.text}（已被取代的旧说法，仅作历史参考，不是现状）` : m.text;
+        return { ...m, text, trust: f?.trust ?? ('reviewed' as const), ...(f?.source ? { source: f.source } : {}) };
       });
       // 使用追踪：命中文件上报（去重；与 memory.read 同通道记账）
       try {

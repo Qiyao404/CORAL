@@ -16,10 +16,11 @@
 
 import { existsSync, mkdirSync, statSync, readdirSync, closeSync, openSync, unlinkSync, readFileSync } from 'fs';
 import { statfs as statFsPromised } from 'node:fs/promises';
-import { join, dirname, resolve } from 'path';
+import { join, resolve } from 'path';
 import { createServer } from 'net';
 import { createRequire } from 'node:module';
 import { MIGRATIONS } from '../store/migrations/index.js';
+import { dataDirVerdict, dataDirSummary, envForStartDir, refusalMessage, resolveDataDir, resolvePathFromEnv, type DataDirResolution } from '../services/config.js';
 
 // ESM 环境下的同步 require（better-sqlite3 是 CJS 原生模块）
 const require = createRequire(import.meta.url);
@@ -257,29 +258,41 @@ function checkMcp(dbPath: string): DoctorCheck {
   }
 }
 
-export async function runDoctor(serverRootInput?: string): Promise<DoctorReport> {
+/**
+ * 自检看的路径（2026-12-25 起）：和启动时同一套解析——从 packages/server 往上找项目根 → 读那一份 .env →
+ * 按它算 DATABASE_PATH / SKILLS_DIR / PORT（相对路径按项目根算）。以前写死"<仓库根>/data/coral.db"与
+ * "<仓库根>/skills"，服务实际用着别处时，自检查的是另一份。
+ * `baseEnv` 缺省是当前进程的环境变量（已有的键优先于 .env，与启动时一致）。
+ */
+export function resolveDoctorPaths(serverRootInput?: string, baseEnv: NodeJS.ProcessEnv = process.env): DoctorPaths & { dbPath: string; resolution: DataDirResolution } {
   const serverRoot = resolve(serverRootInput ?? process.cwd());
-  // serverRoot = packages/server → 仓库根 = 上两级（.env 与 skills/ 都在仓库根）
-  const repoRoot = dirname(dirname(serverRoot));
-  // 1.5 数据目录统一：server 的 PROJECT_ROOT = 仓库根 → 真实数据目录是仓库根 data/
-  //（此前误用 packages/server/data，曾导致 ESTOP/技能检查看错目录）
-  const paths: DoctorPaths = {
+  const env = envForStartDir(serverRoot, baseEnv);
+  const resolution = resolveDataDir(serverRoot, env);
+  // 项目根 = 仓库根（.env 与 skills/ 都在仓库根）。不在项目里时服务会把当前目录（packages/server）当根——
+  // 自检跟着它走，这样"启动会被拒绝"的情况在自检里就是同一个结论
+  const repoRoot = resolution.projectRoot ?? serverRoot;
+  return {
     serverRoot,
     repoRoot,
-    dataDir: join(repoRoot, 'data'),
-    skillsDir: resolve(repoRoot, 'skills'),
-    port: Number(process.env.PORT || 3001),
+    dataDir: resolution.dataDir,
+    skillsDir: resolvePathFromEnv(repoRoot, env, 'SKILLS_DIR', 'skills'),
+    port: Number(env.PORT || 3001),
+    dbPath: resolution.databasePath,
+    resolution,
   };
-  const dbPath = join(paths.dataDir, 'coral.db');
+}
+
+export async function runDoctor(serverRootInput?: string): Promise<DoctorReport> {
+  const { dbPath, resolution, ...paths } = resolveDoctorPaths(serverRootInput);
   const checks: DoctorCheck[] = [];
 
   // 1. 构建产物
-  const distIndex = join(serverRoot, 'dist', 'index.js');
+  const distIndex = join(paths.serverRoot, 'dist', 'index.js');
   if (!existsSync(distIndex)) {
     checks.push({ id: 'build', status: 'fail', summary: `构建产物缺失: ${distIndex}`, fix: '运行 npm run build -w packages/server' });
   } else {
     const distMtime = statSync(distIndex).mtimeMs;
-    const srcNewest = newestSourceMtime(serverRoot);
+    const srcNewest = newestSourceMtime(paths.serverRoot);
     const staleness = buildStaleness(distMtime, srcNewest);
     if (staleness === 'stale') {
       checks.push({
@@ -314,17 +327,22 @@ export async function runDoctor(serverRootInput?: string): Promise<DoctorReport>
     });
   }
 
-  // 3. 数据目录 + 磁盘
-  try {
-    mkdirSync(paths.dataDir, { recursive: true });
-    const probeFile = join(paths.dataDir, '.doctor-probe');
-    closeSync(openSync(probeFile, 'w'));
-    unlinkSync(probeFile);
-    checks.push({ id: 'datadir', status: 'ok', summary: `数据目录可写: ${paths.dataDir}` });
-  } catch (err: any) {
-    checks.push({ id: 'datadir', status: 'fail', summary: `数据目录不可写: ${err?.message ?? err}`, fix: '检查目录权限或换 DATABASE_PATH/MEMORY_DIR' });
+  // 3. 数据目录 + 磁盘（先把"数据在哪、这个位置是怎么来的"说出来；启动会被拒绝的情况在这里就报出来）
+  const origin = resolution.explicit ? 'DATABASE_PATH 指定' : resolution.projectRoot ? '项目根下的默认位置' : '从当前目录推出来的默认位置';
+  if (dataDirVerdict(resolution) === 'refuse') {
+    checks.push({ id: 'datadir', status: 'fail', summary: `按现在的解析，启动会被拒绝：${dataDirSummary(resolution)}`, detail: refusalMessage(resolution), fix: '确认数据目录是不是你以为的那份：回到项目里启动，或用 DATABASE_PATH 指定' });
+  } else {
+    try {
+      mkdirSync(paths.dataDir, { recursive: true });
+      const probeFile = join(paths.dataDir, '.doctor-probe');
+      closeSync(openSync(probeFile, 'w'));
+      unlinkSync(probeFile);
+      checks.push({ id: 'datadir', status: 'ok', summary: `数据目录可写: ${paths.dataDir}（数据库 ${dbPath}；${origin}）` });
+    } catch (err: any) {
+      checks.push({ id: 'datadir', status: 'fail', summary: `数据目录不可写: ${err?.message ?? err}`, fix: '检查目录权限或换 DATABASE_PATH/MEMORY_DIR' });
+    }
+    checks.push(await checkDiskSpace(paths.dataDir));
   }
-  checks.push(await checkDiskSpace(paths.dataDir));
 
   // 3.5 ESTOP 急停哨兵（存在 = 拉闸中，新任务全拒）
   const estopFile = join(paths.dataDir, 'ESTOP');

@@ -34,6 +34,24 @@ function wrapText() {
 }
 const liveComponents: Components = { ...components, span: ({ children }) => <Glyphs text={String(children)} /> };
 
+/** 新到的字再多，这一批也最多分这么多毫秒放完 */
+export const MAX_BATCH_MS = 300;
+/** 出场队列最多排在"现在"之后这么多毫秒：模型写得比放得快时，排队的字压缩着放，不越积越多 */
+export const MAX_LAG_MS = 250;
+
+/**
+ * 这一批字怎么排出场（纯函数，有单元测试）：{ start, step }——第一个字何时出、相邻两个字隔多久。
+ * 字少时照旧每字 30 毫秒（看得见的"逐字"）；一批里字多了就缩短间隔，整批不超过 MAX_BATCH_MS；
+ * 上一批还没放完又来新的一批时，接在上一批后面，但队尾最多只许排在"现在 + MAX_LAG_MS"。
+ * 实测模型每秒写 200～400 字，按每字 30 毫秒放只有每秒 33 字：不设上限的话一万字要放 5 分钟，
+ * 模型早写完了、验收打回一换稿，用户看到的就是"回答被截断"（REG-83）。
+ */
+export function stagger(added: number, now: number, previousTail: number): { start: number; step: number } {
+  const start = Math.max(now, Math.min(previousTail, now + MAX_LAG_MS));
+  const step = Math.min(30, MAX_BATCH_MS / Math.max(1, added));
+  return { start, step };
+}
+
 export const Markdown = memo(function Markdown({ text, streaming, replay }: { text: string; streaming?: boolean; replay?: boolean }) {
   const root = useRef<HTMLDivElement>(null);
   const count = useRef(0);
@@ -47,16 +65,20 @@ export const Markdown = memo(function Markdown({ text, streaming, replay }: { te
       return;
     }
     const now = performance.now();
-    const start = Math.max(now, next.current);
-    // 延迟按固定步长累加（0、30、60…），不用"下一个时刻 − 现在"去减：浮点数相减会出现 29.999… 毫秒
-    let delay = start - now;
+    const added = glyphs.length - count.current;
+    const { start, step } = stagger(added, now, next.current);
+    // 延迟一律是"整数个步长"（0、step、2×step…）：不用"队尾 − 现在"去减——浮点数相减会出现 59.999… 毫秒
+    const first = Math.round((start - now) / step) * step;
+    const batchStart = now + first;
+    let delay = first;
     for (let i = count.current; i < glyphs.length; i++) {
       glyphs[i].animate?.([
         { opacity: 0, filter: 'blur(6px)' }, { opacity: 1, filter: 'blur(0)' },
       ], { duration: 120, delay, easing: 'ease-out', fill: 'backwards' });
-      delay += 30;
+      delay += step;
     }
-    next.current = start + 30 * (glyphs.length - count.current);
+    // 队尾 = 这一批最后一个字的出场时刻（下一个字紧挨着它出，不多等一个步长）
+    next.current = batchStart + step * Math.max(0, added - 1);
     count.current = glyphs.length;
   }, [streaming, text, replay]);
   return (

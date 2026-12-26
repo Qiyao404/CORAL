@@ -72,6 +72,13 @@ export const zh: Record<string, string> = {
 'connectors.execSkipped': '因重叠跳过',
 'connectors.execFailed': '失败',
 'connectors.execTimedOut': '超时取消',
-  'connectors.sessionIdPlaceholder': '续写会话 ID（可选，sess_…，留空则每次开新对话）',
-  'connectors.sessionIdHint': '填写会话 ID 后，触发不再开新对话，而是把任务作为新消息投递到该会话（从最近 checkpoint 续接上下文）',
+  // 触发器的落点（2026-12-25）：到点把任务放在哪条对话里
+  'connectors.sessionTargetLabel': '任务落在哪里',
+  'connectors.sessionMode.new': '每次开新对话',
+  'connectors.sessionMode.existing': '接着某条已有会话继续',
+  'connectors.sessionMode.own': '自己起一条对话线，之后都在这条线里',
+  'connectors.sessionMode.ownHint': '这个触发器每一轮都落在同一条对话线里，和手动开的对话分开；到点时上一轮还没跑完就跳过这一次。',
+  'connectors.sessionPickPlaceholder': '选一条会话…',
+  'connectors.sessionPickEmpty': '还没有可以续写的会话',
+  'connectors.sessionPickFailed': '会话列表没取到：可以选另外两档，或刷新页面再试',
 };

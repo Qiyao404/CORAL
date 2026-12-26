@@ -651,16 +651,2206 @@
   },
   {
     "id": "markdown-glyph-delay",
-    "what": "逐字渐显的步长改错：字符延迟不再是 0 / 30 / 60 毫秒",
+    "what": "逐字渐显的步长改错：小批量时字符延迟不再是 0 / 30 / 60 毫秒",
     "file": "packages/web/src/components/Markdown.tsx",
-    "find": "delay += 30;",
-    "replace": "delay += 25;",
+    "find": "delay += step;",
+    "replace": "delay += step * 0.8;",
     "cwd": "packages/web",
     "tests": [
       "src/pages/__tests__/chat-markdown.test.tsx"
     ],
     "mustRed": [
       "逐字渐显保留组合字符"
+    ]
+  },
+  {
+    "id": "regression-threshold",
+    "what": "错题集两个字段的要求从 999 号才开始（等于不要求）",
+    "file": "scripts/reconcile.mts",
+    "find": "export const REGRESSION_FIELDS_FROM = 73;",
+    "replace": "export const REGRESSION_FIELDS_FROM = 999;",
+    "tests": [
+      "src/__tests__/docs-reconcile.test.ts"
+    ],
+    "mustRed": [
+      "新条目缺字段、引用了不存在"
+    ]
+  },
+  {
+    "id": "regression-anchor-skip",
+    "what": "不再检查正文前有没有锚点",
+    "file": "scripts/reconcile.mts",
+    "find": "if (!s.anchored) problems.push(",
+    "replace": "if (false) problems.push(",
+    "tests": [
+      "src/__tests__/docs-reconcile.test.ts"
+    ],
+    "mustRed": [
+      "新条目缺字段、引用了不存在"
+    ]
+  },
+  {
+    "id": "regression-path-exists",
+    "what": "「对应测试」引用的文件不存在也不报",
+    "file": "scripts/reconcile.mts",
+    "find": "else if (!existsSync(join(root, p))) problems.push(",
+    "replace": "else if (false) problems.push(",
+    "tests": [
+      "src/__tests__/docs-reconcile.test.ts"
+    ],
+    "mustRed": [
+      "新条目缺字段、引用了不存在"
+    ]
+  },
+  {
+    "id": "regression-gaps-skip",
+    "what": "不再要求「覆盖缺口」",
+    "file": "scripts/reconcile.mts",
+    "find": "if (!s.hasGaps) problems.push(",
+    "replace": "if (false) problems.push(",
+    "tests": [
+      "src/__tests__/docs-reconcile.test.ts"
+    ],
+    "mustRed": [
+      "新条目缺字段、引用了不存在"
+    ]
+  },
+  {
+    "id": "regression-index-orphan",
+    "what": "索引表里有、正文里没有的条目不再报",
+    "file": "scripts/reconcile.mts",
+    "find": "for (const n of indexed) if (!numbers.includes(n)) problems.push(",
+    "replace": "for (const n of indexed) if (false) problems.push(",
+    "tests": [
+      "src/__tests__/docs-reconcile.test.ts"
+    ],
+    "mustRed": [
+      "新条目缺字段、引用了不存在"
+    ]
+  },
+  {
+    "id": "buildinfo-accept-any-head",
+    "what": "git rev-parse 的输出不像提交号也采信",
+    "file": "scripts/write-build-info.mjs",
+    "find": "if (/^[0-9a-f]{7,40}$/.test(head)) {",
+    "replace": "if (true) {",
+    "tests": [
+      "src/__tests__/build-info-script.test.ts"
+    ],
+    "mustRed": [
+      "HEAD 的输出不像提交号"
+    ]
+  },
+  {
+    "id": "buildinfo-dirty-untracked",
+    "what": "判断有没有改动时把未跟踪的文件也算进去",
+    "file": "scripts/write-build-info.mjs",
+    "find": "['status', '--porcelain', '--untracked-files=no']",
+    "replace": "['status', '--porcelain']",
+    "tests": [
+      "src/__tests__/build-info-script.test.ts"
+    ],
+    "mustRed": [
+      "在 git 仓库里：HEAD 的完整提交号"
+    ]
+  },
+  {
+    "id": "buildinfo-not-in-repo-guess",
+    "what": "不在 git 仓库里时编一个提交号",
+    "file": "scripts/write-build-info.mjs",
+    "find": "return { commit, dirty, builtAt: now().toISOString() };",
+    "replace": "return { commit: commit ?? 'unknown', dirty, builtAt: now().toISOString() };",
+    "tests": [
+      "src/__tests__/build-info-script.test.ts"
+    ],
+    "mustRed": [
+      "不在 git 仓库里（git 报错）"
+    ]
+  },
+  {
+    "id": "buildinfo-normalize-commit",
+    "what": "读回来的提交号不校验形态",
+    "file": "packages/server/src/services/build-info.ts",
+    "find": "commit: typeof r.commit === 'string' && /^[0-9a-f]{7,40}$/.test(r.commit.trim()) ? r.commit.trim() : null,",
+    "replace": "commit: typeof r.commit === 'string' ? r.commit.trim() : null,",
+    "tests": [
+      "src/services/__tests__/build-info.test.ts"
+    ],
+    "mustRed": [
+      "字段齐、类型对 → 原样"
+    ]
+  },
+  {
+    "id": "buildinfo-normalize-dirty",
+    "what": "改动状态拿不到时默认说\"干净\"",
+    "file": "packages/server/src/services/build-info.ts",
+    "find": "dirty: typeof r.dirty === 'boolean' ? r.dirty : null,",
+    "replace": "dirty: typeof r.dirty === 'boolean' ? r.dirty : false,",
+    "tests": [
+      "src/services/__tests__/build-info.test.ts"
+    ],
+    "mustRed": [
+      "字段齐、类型对 → 原样"
+    ]
+  },
+  {
+    "id": "buildinfo-cache-miss",
+    "what": "没读到构建身份也记住：之后文件出现了也一直说不知道",
+    "file": "packages/server/src/services/build-info.ts",
+    "find": "if (raw === null || raw === undefined) return { ...UNKNOWN_BUILD };",
+    "replace": "if (false) return { ...UNKNOWN_BUILD };",
+    "tests": [
+      "src/services/__tests__/build-info.test.ts"
+    ],
+    "mustRed": [
+      "按\"模块所在的目录的上一级\"读"
+    ]
+  },
+  {
+    "id": "buildinfo-started-at-now",
+    "what": "启动时刻直接报\"现在\"",
+    "file": "packages/server/src/services/build-info.ts",
+    "find": "return new Date(now - uptimeSec * 1000).toISOString();",
+    "replace": "return new Date(now).toISOString();",
+    "tests": [
+      "src/services/__tests__/build-info.test.ts"
+    ],
+    "mustRed": [
+      "钉住时钟与运行秒数"
+    ]
+  },
+  {
+    "id": "buildinfo-describe-why",
+    "what": "不知道构建身份时不说为什么",
+    "file": "packages/server/src/services/build-info.ts",
+    "find": "if (!info.commit) return '未知（源码直接运行，或不在 git 仓库里）';",
+    "replace": "if (!info.commit) return '未知';",
+    "tests": [
+      "src/services/__tests__/build-info.test.ts"
+    ],
+    "mustRed": [
+      "给人看的一句"
+    ]
+  },
+  {
+    "id": "health-pid-wrong",
+    "what": "健康接口报的进程号不是自己",
+    "file": "packages/server/src/api/system.routes.ts",
+    "find": "pid: process.pid,",
+    "replace": "pid: 0,",
+    "tests": [
+      "src/services/__tests__/build-info.test.ts"
+    ],
+    "mustRed": [
+      "GET /api/health"
+    ]
+  },
+  {
+    "id": "health-started-at-now",
+    "what": "健康接口把\"现在\"当启动时刻",
+    "file": "packages/server/src/api/system.routes.ts",
+    "find": "startedAt: processStartedAt(),",
+    "replace": "startedAt: new Date().toISOString(),",
+    "tests": [
+      "src/services/__tests__/build-info.test.ts"
+    ],
+    "mustRed": [
+      "GET /api/health"
+    ]
+  },
+  {
+    "id": "web-build-claim-dirty",
+    "what": "界面在改动状态未知时也说\"含未提交的改动\"",
+    "file": "packages/web/src/hooks/process-identity.ts",
+    "find": "if (identity.dirty === true) parts.push(t('settings.platform.buildDirty'));",
+    "replace": "if (identity.dirty !== null) parts.push(t('settings.platform.buildDirty'));",
+    "cwd": "packages/web",
+    "tests": [
+      "src/hooks/__tests__/process-identity.test.ts"
+    ],
+    "mustRed": [
+      "构建：短提交号"
+    ]
+  },
+  {
+    "id": "web-build-unknown-hidden",
+    "what": "拿不到提交号时不显示\"未知\"，显示空的",
+    "file": "packages/web/src/hooks/process-identity.ts",
+    "find": "if (!identity.commit) return t('settings.platform.buildUnknown');",
+    "replace": "if (!identity.commit) return '';",
+    "cwd": "packages/web",
+    "tests": [
+      "src/hooks/__tests__/process-identity.test.ts"
+    ],
+    "mustRed": [
+      "构建：拿不到提交号"
+    ]
+  },
+  {
+    "id": "web-identity-legacy-rows",
+    "what": "老版本服务没有身份字段时也显示这两行",
+    "file": "packages/web/src/hooks/process-identity.ts",
+    "find": "if (pid === null && Object.keys(build).length === 0) return null;",
+    "replace": "if (false) return null;",
+    "cwd": "packages/web",
+    "tests": [
+      "src/hooks/__tests__/process-identity.test.ts",
+      "src/pages/__tests__/settings-platform-identity.test.tsx"
+    ],
+    "mustRed": [
+      "老版本的服务没有这些字段",
+      "老版本的服务没有这些字段 → 这两行不显示"
+    ]
+  },
+  {
+    "id": "web-identity-build-row",
+    "what": "设置页不显示\"构建\"这一行",
+    "file": "packages/web/src/pages/SettingsPage.tsx",
+    "find": "{identity && <ConfigItem label={t('settings.platform.build')} value={buildText(identity, t)} />}",
+    "replace": "",
+    "cwd": "packages/web",
+    "tests": [
+      "src/pages/__tests__/settings-platform-identity.test.tsx"
+    ],
+    "mustRed": [
+      "健康接口带身份",
+      "源码直接运行（没有构建信息）"
+    ]
+  },
+  {
+    "id": "datadir-verdict-always-ok",
+    "what": "数据目录校验永远放行",
+    "file": "packages/server/src/services/config.ts",
+    "find": "if (r.projectRoot !== null || r.explicit || r.exists || allowNewUnderCwd) return 'ok';",
+    "replace": "if (true) return 'ok';",
+    "tests": [
+      "src/services/__tests__/data-dir-guard.test.ts"
+    ],
+    "mustRed": [
+      "项目外 + 没显式给 + 库不存在 → 拒绝",
+      "没给 DATABASE_PATH、库里也没有"
+    ]
+  },
+  {
+    "id": "datadir-ignore-explicit",
+    "what": "显式给了 DATABASE_PATH 也拒绝",
+    "file": "packages/server/src/services/config.ts",
+    "find": "|| r.explicit || r.exists ||",
+    "replace": "|| r.exists ||",
+    "tests": [
+      "src/services/__tests__/data-dir-guard.test.ts"
+    ],
+    "mustRed": [
+      "显式给了 DATABASE_PATH → 放行",
+      "显式给了 DATABASE_PATH → 照常在指定位置建库"
+    ]
+  },
+  {
+    "id": "datadir-ignore-exists",
+    "what": "库已经存在也拒绝（把老用户的启动拦掉）",
+    "file": "packages/server/src/services/config.ts",
+    "find": "|| r.exists || allowNewUnderCwd)",
+    "replace": "|| allowNewUnderCwd)",
+    "tests": [
+      "src/services/__tests__/data-dir-guard.test.ts"
+    ],
+    "mustRed": [
+      "库已经在这儿（之前就在用）→ 放行"
+    ]
+  },
+  {
+    "id": "datadir-ignore-allow",
+    "what": "显式允许（CORAL_ALLOW_NEW_CWD_DATA=1）不起作用",
+    "file": "packages/server/src/services/config.ts",
+    "find": "|| allowNewUnderCwd) return 'ok';",
+    "replace": ") return 'ok';",
+    "tests": [
+      "src/services/__tests__/data-dir-guard.test.ts"
+    ],
+    "mustRed": [
+      "显式允许在当前目录下新建 → 放行",
+      "显式允许（CORAL_ALLOW_NEW_CWD_DATA=1）"
+    ]
+  },
+  {
+    "id": "datadir-root-detect-and",
+    "what": "项目根的判断写错：workspaces 和名字要同时满足",
+    "file": "packages/server/src/services/config.ts",
+    "find": "if (p.workspaces || p.name === 'coral') return dir;",
+    "replace": "if (p.workspaces && p.name === 'coral') return dir;",
+    "tests": [
+      "src/services/__tests__/data-dir-guard.test.ts",
+      "src/cli/__tests__/doctor-paths.test.ts"
+    ],
+    "mustRed": [
+      "从起始目录往上找",
+      "在项目里、没给 DATABASE_PATH",
+      "没有 .env → 项目根下的 data/coral.db"
+    ]
+  },
+  {
+    "id": "datadir-exists-always",
+    "what": "库文件存不存在一律当\"已存在\"",
+    "file": "packages/server/src/services/config.ts",
+    "find": "exists: existsSync(databasePath) };",
+    "replace": "exists: true };",
+    "tests": [
+      "src/services/__tests__/data-dir-guard.test.ts"
+    ],
+    "mustRed": [
+      "项目外 + 没显式给 + 库不存在 → 拒绝"
+    ]
+  },
+  {
+    "id": "datadir-getdb-no-guard",
+    "what": "开库前不再过数据目录校验",
+    "file": "packages/server/src/store/db.ts",
+    "find": "    assertDataDirIsIntended();",
+    "replace": "    // guard removed",
+    "tests": [
+      "src/services/__tests__/data-dir-guard.test.ts"
+    ],
+    "mustRed": [
+      "没给 DATABASE_PATH、库里也没有"
+    ]
+  },
+  {
+    "id": "datadir-doctor-hardcoded-dir",
+    "what": "自检又回去看写死的 <仓库根>/data",
+    "file": "packages/server/src/cli/doctor.ts",
+    "find": "dataDir: resolution.dataDir,",
+    "replace": "dataDir: join(repoRoot, 'data'),",
+    "tests": [
+      "src/cli/__tests__/doctor-paths.test.ts"
+    ],
+    "mustRed": [
+      ".env 里写了 DATABASE_PATH"
+    ]
+  },
+  {
+    "id": "datadir-doctor-hardcoded-skills",
+    "what": "自检又回去看写死的 <仓库根>/skills",
+    "file": "packages/server/src/cli/doctor.ts",
+    "find": "skillsDir: resolvePathFromEnv(repoRoot, env, 'SKILLS_DIR', 'skills'),",
+    "replace": "skillsDir: join(repoRoot, 'skills'),",
+    "tests": [
+      "src/cli/__tests__/doctor-paths.test.ts"
+    ],
+    "mustRed": [
+      ".env 里写了 DATABASE_PATH"
+    ]
+  },
+  {
+    "id": "datadir-doctor-ignore-dotenv",
+    "what": "自检不读项目里的 .env",
+    "file": "packages/server/src/cli/doctor.ts",
+    "find": "const env = envForStartDir(serverRoot, baseEnv);",
+    "replace": "const env = { ...baseEnv };",
+    "tests": [
+      "src/cli/__tests__/doctor-paths.test.ts"
+    ],
+    "mustRed": [
+      ".env 里写了 DATABASE_PATH"
+    ]
+  },
+  {
+    "id": "datadir-env-dotenv-overrides",
+    "what": ".env 盖过了调用方自己的环境变量（与启动时的优先级相反）",
+    "file": "packages/server/src/services/config.ts",
+    "find": "return { ...dotenvParse(readFileSync(file, 'utf-8')), ...base };",
+    "replace": "return { ...base, ...dotenvParse(readFileSync(file, 'utf-8')) };",
+    "tests": [
+      "src/cli/__tests__/doctor-paths.test.ts"
+    ],
+    "mustRed": [
+      "调用方自己的环境变量优先于 .env"
+    ]
+  },
+  {
+    "id": "import-secrets-never-check",
+    "what": "导入技能时根本不查密钥",
+    "file": "packages/server/src/skill-runtime/skill-importer.ts",
+    "find": "if (options.allowSecrets) {",
+    "replace": "if (true) {",
+    "tests": [
+      "src/skill-runtime/__tests__/skill-importer-secrets.test.ts"
+    ],
+    "mustRed": [
+      "根目录有 .env",
+      "脚本里写死的密钥",
+      "清单正文里的私钥块",
+      "子目录配置文件里的密钥 → 同样拒收",
+      "覆盖已有的技能时被拒收"
+    ]
+  },
+  {
+    "id": "import-secrets-ignore-names",
+    "what": "不看文件名（.env、*.pem 这类直接放过）",
+    "file": "packages/server/src/skill-runtime/skill-importer.ts",
+    "find": "const byName = secretLikeFileName(entry.name);",
+    "replace": "const byName = null;",
+    "tests": [
+      "src/skill-runtime/__tests__/skill-importer-secrets.test.ts"
+    ],
+    "mustRed": [
+      "根目录有 .env",
+      "测试目录里的 .env 照样拒收"
+    ]
+  },
+  {
+    "id": "import-secrets-scan-tests",
+    "what": "测试文件也查正文（测试里要有长得像密钥的假值）",
+    "file": "packages/server/src/skill-runtime/skill-importer.ts",
+    "find": "} else if (!TEST_FILE.test(rel)) {",
+    "replace": "} else {",
+    "tests": [
+      "src/skill-runtime/__tests__/skill-importer-secrets.test.ts"
+    ],
+    "mustRed": [
+      "二进制文件不查正文、测试文件不查正文"
+    ]
+  },
+  {
+    "id": "import-secrets-scan-binary",
+    "what": "二进制文件也当文本查",
+    "file": "packages/server/src/skill-runtime/skill-importer.ts",
+    "find": "for (let i = 0; i < Math.min(buf.length, 8000); i++) if (buf[i] === 0) return null;",
+    "replace": "for (let i = 0; i < 0; i++) if (buf[i] === 0) return null;",
+    "tests": [
+      "src/skill-runtime/__tests__/skill-importer-secrets.test.ts"
+    ],
+    "mustRed": [
+      "二进制文件不查正文、测试文件不查正文"
+    ]
+  },
+  {
+    "id": "secret-name-env-variants",
+    "what": "只认 .env 这一个名字，.env.local 这类放过",
+    "file": "packages/server/src/security/secret-shapes.ts",
+    "find": "if (/^\\.env(?:\\.(?!(?:example|sample|template)$).+)?$/.test(n)) return '环境变量文件';",
+    "replace": "if (/^\\.env$/.test(n)) return '环境变量文件';",
+    "tests": [
+      "src/security/__tests__/secret-shapes.test.ts"
+    ],
+    "mustRed": [
+      "环境变量文件、密钥 / 证书文件"
+    ]
+  },
+  {
+    "id": "secret-name-templates",
+    "what": "把 .env.example 这类模板也当成密钥文件",
+    "file": "packages/server/src/security/secret-shapes.ts",
+    "find": "if (/^\\.env(?:\\.(?!(?:example|sample|template)$).+)?$/.test(n)) return '环境变量文件';",
+    "replace": "if (/^\\.env(?:\\..+)?$/.test(n)) return '环境变量文件';",
+    "tests": [
+      "src/security/__tests__/secret-shapes.test.ts",
+      "src/skill-runtime/__tests__/skill-importer-secrets.test.ts"
+    ],
+    "mustRed": [
+      "模板与样例",
+      "模板里只有占位符 → 照常导入"
+    ]
+  },
+  {
+    "id": "secret-shape-line-number",
+    "what": "报的行号永远是 1",
+    "file": "packages/server/src/security/secret-shapes.ts",
+    "find": "if (re.test(lines[i])) return { category, line: i + 1 };",
+    "replace": "if (re.test(lines[i])) return { category, line: 1 };",
+    "tests": [
+      "src/security/__tests__/secret-shapes.test.ts",
+      "src/skill-runtime/__tests__/skill-importer-secrets.test.ts"
+    ],
+    "mustRed": [
+      "私钥块、模型服务密钥",
+      "脚本里写死的密钥"
+    ]
+  },
+  {
+    "id": "secret-shape-no-assignment",
+    "what": "认不出\"带值的凭据赋值\"（password: \"……\"）",
+    "file": "packages/server/src/security/secret-shapes.ts",
+    "find": "['带值的凭据赋值', /\\b(?:api[_-]?key|secret[_-]?key|access[_-]?token|auth[_-]?token|password)\\s*[:=]\\s*[\"'][A-Za-z0-9_\\-./+=]{20,}[\"']/i],",
+    "replace": "['带值的凭据赋值', /(?!) /],",
+    "tests": [
+      "src/security/__tests__/secret-shapes.test.ts"
+    ],
+    "mustRed": [
+      "私钥块、模型服务密钥"
+    ]
+  },
+  {
+    "id": "import-secrets-route-truthy",
+    "what": "接口把 allowSecrets: \"true\" 这类也当成 true",
+    "file": "packages/server/src/api/skill-import.routes.ts",
+    "find": "allowSecrets: body.allowSecrets === true,",
+    "replace": "allowSecrets: Boolean(body.allowSecrets),",
+    "tests": [
+      "src/api/__tests__/skill-import-secrets.test.ts"
+    ],
+    "mustRed": [
+      "不写 → false；true → true"
+    ]
+  },
+  {
+    "id": "reconcile-drops-secret-rules",
+    "what": "公开体检不再用共用的密钥规则",
+    "file": "scripts/reconcile.mts",
+    "find": "  ...SECRET_SHAPE_RULES,",
+    "replace": "",
+    "tests": [
+      "src/__tests__/docs-reconcile.test.ts"
+    ],
+    "mustRed": [
+      "密钥形态、私钥、带具体用户名的本机路径、屏蔽词各报一条"
+    ]
+  },
+  {
+    "id": "userinput-no-content",
+    "what": "收下的事件不带正文（又回到只记字数）",
+    "file": "packages/server/src/kernel/run-engine.ts",
+    "find": "...(platformConfig.persistUserInput ? { content: text } : {}),",
+    "replace": "...(false ? { content: text } : {}),",
+    "tests": [
+      "src/kernel/__tests__/user-input-persistence.test.ts"
+    ],
+    "mustRed": [
+      "收下的事件有编号与正文"
+    ]
+  },
+  {
+    "id": "userinput-ledger-not-tracked",
+    "what": "送达回执不记进台账：送达过的也算没送达",
+    "file": "packages/server/src/kernel/run-engine.ts",
+    "find": "this.userInputLedger.get(runId)?.delivered.add(inputId);",
+    "replace": "void inputId;",
+    "tests": [
+      "src/kernel/__tests__/user-input-persistence.test.ts"
+    ],
+    "mustRed": [
+      "收下的事件有编号与正文"
+    ]
+  },
+  {
+    "id": "userinput-no-settle",
+    "what": "任务收尾时不对照台账",
+    "file": "packages/server/src/kernel/run-engine.ts",
+    "find": "this.settleUserInputs(runId, false);",
+    "replace": "this.userInputLedger.delete(runId);",
+    "tests": [
+      "src/kernel/__tests__/user-input-persistence.test.ts",
+      "src/kernel/__tests__/user-input-persistence-off.test.ts"
+    ],
+    "mustRed": [
+      "任务在补充送达前被取消",
+      "收下的事件没有 content"
+    ]
+  },
+  {
+    "id": "userinput-reconcile-skip",
+    "what": "重启收尸时不找没送达的补充",
+    "file": "packages/server/src/kernel/run-engine.ts",
+    "find": "const lostInputs = this.reportUndeliveredUserInputs(run.id);",
+    "replace": "const lostInputs = 0;",
+    "tests": [
+      "src/kernel/__tests__/user-input-persistence.test.ts"
+    ],
+    "mustRed": [
+      "收尸时：上个进程收下、没送达的补充"
+    ]
+  },
+  {
+    "id": "userinput-inject-no-inputid",
+    "what": "送达回执不带编号",
+    "file": "packages/server/src/kernel/agent-loop.ts",
+    "find": "...(msg.inputId ? { inputId: msg.inputId } : {}),",
+    "replace": "...{},",
+    "tests": [
+      "src/kernel/__tests__/user-input-persistence.test.ts"
+    ],
+    "mustRed": [
+      "收下的事件有编号与正文"
+    ]
+  },
+  {
+    "id": "userinput-diff-ignores-delivered",
+    "what": "对照时把送达过的也列出来",
+    "file": "packages/server/src/kernel/user-input-ledger.ts",
+    "find": "if (done.has(r.inputId) || seen.has(r.inputId)) continue;",
+    "replace": "if (seen.has(r.inputId)) continue;",
+    "tests": [
+      "src/kernel/__tests__/user-input-ledger.test.ts"
+    ],
+    "mustRed": [
+      "按收下的顺序列出没送达的",
+      "received 里有、injected 里没有的 → 列出来"
+    ]
+  },
+  {
+    "id": "web-undelivered-no-trigger",
+    "what": "有\"没送达\"的事件也不列",
+    "file": "packages/web/src/hooks/useRunStream.ts",
+    "find": "} else if (ev.type === 'run.user_input_undelivered' && Array.isArray(p.inputs)) {",
+    "replace": "} else if (ev.type === 'never' && Array.isArray(p.inputs)) {",
+    "cwd": "packages/web",
+    "tests": [
+      "src/hooks/__tests__/run-ux.test.ts",
+      "src/pages/__tests__/chat-undelivered-input.test.tsx"
+    ],
+    "mustRed": [
+      "有\"没送达\"的事件 → 列出这些补充",
+      "任务结束时有没送达的补充"
+    ]
+  },
+  {
+    "id": "web-undelivered-no-restore",
+    "what": "界面不渲染组件（提示与\"放回输入框\"都没了）",
+    "file": "packages/web/src/pages/ChatPage.tsx",
+    "find": "<UndeliveredInputs events={events} onRestore={onRestoreInput} />",
+    "replace": "",
+    "cwd": "packages/web",
+    "tests": [
+      "src/pages/__tests__/chat-undelivered-input.test.tsx"
+    ],
+    "mustRed": [
+      "任务结束时有没送达的补充",
+      "输入框里已有文字"
+    ]
+  },
+  {
+    "id": "evo-nochange-never-trace",
+    "what": "问过模型、结论是不改：不留痕",
+    "file": "packages/server/src/services/evolution-service.ts",
+    "find": "if (!r.made && r.asked) {",
+    "replace": "if (false) {",
+    "tests": [
+      "src/services/__tests__/evolution-no-change.test.ts"
+    ],
+    "mustRed": [
+      "技能修订：模型说\"不改\"",
+      "新技能 / 画像两个阶段各自留痕",
+      "新技能的草案撞了已装的技能名"
+    ]
+  },
+  {
+    "id": "evo-nochange-skip-word-kept",
+    "what": "模型只回了一个 skip 也当成\"它说的话\"存下来",
+    "file": "packages/server/src/services/evolution-service.ts",
+    "find": "return /^skip[.!。]?$/i.test(text) ? '' : text.slice(0, 300);",
+    "replace": "return text.slice(0, 300);",
+    "tests": [
+      "src/services/__tests__/evolution-no-change.test.ts"
+    ],
+    "mustRed": [
+      "技能修订：模型说\"不改\"",
+      "新技能 / 画像两个阶段各自留痕"
+    ]
+  },
+  {
+    "id": "evo-nochange-skip-sentence-dropped",
+    "what": "skip 后面跟着的那句话丢掉",
+    "file": "packages/server/src/services/evolution-service.ts",
+    "find": "return /^skip[.!。]?$/i.test(text) ? '' : text.slice(0, 300);",
+    "replace": "return '';",
+    "tests": [
+      "src/services/__tests__/evolution-no-change.test.ts"
+    ],
+    "mustRed": [
+      "skip 后面跟着一句话"
+    ]
+  },
+  {
+    "id": "evo-nochange-invalid-as-skip",
+    "what": "稿没过校验也说成\"证据不支持改\"",
+    "file": "packages/server/src/services/evolution-service.ts",
+    "find": "return noChange('skill_revision', 'invalid', '修订稿不完整', skillName);",
+    "replace": "return noChange('skill_revision', 'skip', '修订稿不完整', skillName);",
+    "tests": [
+      "src/services/__tests__/evolution-no-change.test.ts"
+    ],
+    "mustRed": [
+      "模型给了稿但没过校验"
+    ]
+  },
+  {
+    "id": "evo-nochange-garbage-as-skip",
+    "what": "模型没给出能用的稿（JSON 都解析不了）也说成\"证据不支持改\"",
+    "file": "packages/server/src/services/evolution-service.ts",
+    "find": "if (!parsed) return noChange('skill_revision', 'invalid', NO_DRAFT, skillName);",
+    "replace": "if (!parsed) return noChange('skill_revision', 'skip', NO_DRAFT, skillName);",
+    "tests": [
+      "src/services/__tests__/evolution-no-change.test.ts"
+    ],
+    "mustRed": [
+      "模型回的不是 JSON → invalid"
+    ]
+  },
+  {
+    "id": "evo-nochange-wrong-stage",
+    "what": "留痕里的阶段名写错（技能修订记成新技能）",
+    "file": "packages/server/src/services/evolution-service.ts",
+    "find": "if (/skip/i.test(String(parsed.rationale ?? ''))) return noChange('skill_revision', 'skip', skipNote(parsed.rationale), skillName);",
+    "replace": "if (/skip/i.test(String(parsed.rationale ?? ''))) return noChange('skill_new', 'skip', skipNote(parsed.rationale), skillName);",
+    "tests": [
+      "src/services/__tests__/evolution-no-change.test.ts"
+    ],
+    "mustRed": [
+      "技能修订：模型说\"不改\""
+    ]
+  },
+  {
+    "id": "evo-nochange-outcome-kind",
+    "what": "复盘的返回值永远是\"没问\"",
+    "file": "packages/server/src/services/evolution-service.ts",
+    "find": "return seen.noChange ? { kind: 'no_change', ...seen.noChange } : { kind: 'not_asked' };",
+    "replace": "return { kind: 'not_asked' };",
+    "tests": [
+      "src/services/__tests__/evolution-no-change.test.ts"
+    ],
+    "mustRed": [
+      "技能修订：模型说\"不改\"",
+      "模型给了稿但没过校验"
+    ]
+  },
+  {
+    "id": "evo-nochange-engine-no-outlet",
+    "what": "引擎调用复盘管线时不给留痕出口",
+    "file": "packages/server/src/kernel/run-engine.ts",
+    "find": "onEvent: (type, payload) => this.emitRunEvent(runId, type, payload),",
+    "replace": "",
+    "tests": [
+      "src/kernel/__tests__/evolution-no-change-event.test.ts"
+    ],
+    "mustRed": [
+      "任务正常跑完 → 引擎调用复盘管线时带上出口"
+    ]
+  },
+  {
+    "id": "web-evo-note-needs-event",
+    "what": "没有\"看过不改\"的事件也列（凭空显示）",
+    "file": "packages/web/src/hooks/useRunStream.ts",
+    "find": "if (ev.type !== 'evolution.no_change') continue;",
+    "replace": "if (false) continue;",
+    "cwd": "packages/web",
+    "tests": [
+      "src/hooks/__tests__/run-ux.test.ts"
+    ],
+    "mustRed": [
+      "没有这种事件 → 空"
+    ]
+  },
+  {
+    "id": "web-evo-note-bad-payload",
+    "what": "载荷不成形的事件也列（阶段 / 结论对不上）",
+    "file": "packages/web/src/hooks/useRunStream.ts",
+    "find": "if (!NO_CHANGE_STAGES.has(stage) || (outcome !== 'skip' && outcome !== 'invalid')) continue;",
+    "replace": "if (false) continue;",
+    "cwd": "packages/web",
+    "tests": [
+      "src/hooks/__tests__/run-ux.test.ts"
+    ],
+    "mustRed": [
+      "没有这种事件 → 空"
+    ]
+  },
+  {
+    "id": "web-chat-no-evo-note",
+    "what": "对话页不显示复盘留痕",
+    "file": "packages/web/src/pages/ChatPage.tsx",
+    "find": "<EvolutionNotes events={events} />",
+    "replace": "",
+    "cwd": "packages/web",
+    "tests": [
+      "src/pages/__tests__/chat-evo-no-change.test.tsx"
+    ],
+    "mustRed": [
+      "任务结束后来了\"看过不改\"的事件",
+      "模型的话只有一个 skip"
+    ]
+  },
+  {
+    "id": "evo-reason-dropped",
+    "what": "裁决时填的理由被丢掉",
+    "file": "packages/server/src/services/evolution-service.ts",
+    "find": "const reason = typeof opts.reason === 'string' ? opts.reason.trim().slice(0, 500) : '';",
+    "replace": "const reason = '';",
+    "tests": [
+      "src/services/__tests__/evolution-decision-reason.test.ts"
+    ],
+    "mustRed": [
+      "修订 + 填了理由",
+      "采纳新技能 → 记录是 skill_new",
+      "拒绝时填的理由只记在提议上"
+    ]
+  },
+  {
+    "id": "evo-reason-not-trimmed",
+    "what": "理由不先去掉两头空白",
+    "file": "packages/server/src/services/evolution-service.ts",
+    "find": "opts.reason.trim().slice(0, 500)",
+    "replace": "opts.reason.slice(0, 500)",
+    "tests": [
+      "src/services/__tests__/evolution-decision-reason.test.ts"
+    ],
+    "mustRed": [
+      "理由超长 → 截到 500 字"
+    ]
+  },
+  {
+    "id": "evo-adoption-not-written",
+    "what": "采纳时不写采纳记录（只剩提议上的理由，会随提议库上限被淘汰）",
+    "file": "packages/server/src/services/evolution-service.ts",
+    "find": "appendAdoption(this.dataDir, {",
+    "replace": "void ({",
+    "tests": [
+      "src/services/__tests__/evolution-decision-reason.test.ts",
+      "src/services/__tests__/evolution-invariants.test.ts"
+    ],
+    "mustRed": [
+      "修订 + 填了理由",
+      "采纳技能修订 / 新技能 / 记忆改写三类提议后"
+    ]
+  },
+  {
+    "id": "evo-adoption-no-hash",
+    "what": "记录里不带采纳后那一版的哈希",
+    "file": "packages/server/src/services/evolution-service.ts",
+    "find": "contentHash: applied?.contentHash ?? '',",
+    "replace": "contentHash: '',",
+    "tests": [
+      "src/services/__tests__/evolution-decision-reason.test.ts"
+    ],
+    "mustRed": [
+      "记录里的哈希就是采纳后这一版的哈希"
+    ]
+  },
+  {
+    "id": "evo-adoption-no-prev-version",
+    "what": "记录里不带修订前的版本号",
+    "file": "packages/server/src/services/evolution-service.ts",
+    "find": "const previousVersion = hadPrevious ? parseSkillMd(skillDir)?.version ?? null : null;",
+    "replace": "const previousVersion = null;",
+    "tests": [
+      "src/services/__tests__/evolution-decision-reason.test.ts"
+    ],
+    "mustRed": [
+      "修订 + 填了理由",
+      "同一技能再采纳一次 → 两条都在"
+    ]
+  },
+  {
+    "id": "evo-reason-not-settled",
+    "what": "裁决理由不记到提议上",
+    "file": "packages/server/src/services/evolution-service.ts",
+    "find": "const settle = () => { if (reason) p.decisionReason = reason; };",
+    "replace": "const settle = () => { if (false) p.decisionReason = reason; };",
+    "tests": [
+      "src/services/__tests__/evolution-decision-reason.test.ts"
+    ],
+    "mustRed": [
+      "修订 + 填了理由",
+      "拒绝时填的理由只记在提议上"
+    ]
+  },
+  {
+    "id": "evo-adoption-write-fails-run",
+    "what": "采纳记录写不进去时报采纳失败（技能其实已经在盘上）",
+    "file": "packages/server/src/services/evolution-service.ts",
+    "find": "console.warn(`[演化管线] 技能 ${name} 的采纳记录没写进去（技能已采纳）: ${err?.message ?? err}`);",
+    "replace": "throw err;",
+    "tests": [
+      "src/services/__tests__/evolution-decision-reason.test.ts"
+    ],
+    "mustRed": [
+      "采纳记录写不进去"
+    ]
+  },
+  {
+    "id": "route-reason-nonstring-ok",
+    "what": "接口把不是字符串的 reason 也往下传",
+    "file": "packages/server/src/api/evolution.routes.ts",
+    "find": "if (body.reason !== undefined && typeof body.reason !== 'string') {",
+    "replace": "if (false) {",
+    "tests": [
+      "src/api/__tests__/evolution-decide-reason.test.ts"
+    ],
+    "mustRed": [
+      "reason 不是字符串 → 400"
+    ]
+  },
+  {
+    "id": "route-reason-always-key",
+    "what": "没填理由时也带一个空 reason（老调用方的形状变了）",
+    "file": "packages/server/src/api/evolution.routes.ts",
+    "find": "...(reason ? { reason } : {}),",
+    "replace": "reason,",
+    "tests": [
+      "src/api/__tests__/evolution-decide-reason.test.ts"
+    ],
+    "mustRed": [
+      "reason 是字符串 → 带下去"
+    ]
+  },
+  {
+    "id": "adoption-store-no-skill-filter",
+    "what": "列采纳记录时不按技能过滤（别的技能的记录串过来）",
+    "file": "packages/server/src/services/skill-adoption-store.ts",
+    "find": ".filter(r => skillName === undefined || r.skillName === skillName)",
+    "replace": "",
+    "tests": [
+      "src/services/__tests__/evolution-decision-reason.test.ts",
+      "src/api/__tests__/evolution-decide-reason.test.ts"
+    ],
+    "mustRed": [
+      "adoptions.json 坏了 / 里面混着不像记录的条目",
+      "versions 照旧；adoptions 只有自己的那条"
+    ]
+  },
+  {
+    "id": "adoption-store-bad-entries-kept",
+    "what": "不像记录的条目也列出来",
+    "file": "packages/server/src/services/skill-adoption-store.ts",
+    "find": ".filter(isAdoptionRecord)",
+    "replace": ".filter(() => true)",
+    "tests": [
+      "src/services/__tests__/evolution-decision-reason.test.ts"
+    ],
+    "mustRed": [
+      "adoptions.json 坏了 / 里面混着不像记录的条目"
+    ]
+  },
+  {
+    "id": "web-reason-always-sent",
+    "what": "没填理由也带着空 reason 发请求",
+    "file": "packages/web/src/components/EvolutionProposals.tsx",
+    "find": "const r = reason ? await api.decideEvolutionProposal(id, accept, { reason }) : await api.decideEvolutionProposal(id, accept);",
+    "replace": "const r = await api.decideEvolutionProposal(id, accept, { reason });",
+    "cwd": "packages/web",
+    "tests": [
+      "src/pages/__tests__/evolution-decision-reason.test.tsx"
+    ],
+    "mustRed": [
+      "没填 / 只打了空格 → 请求的形状和从前一样",
+      "「拒绝」照旧一键"
+    ]
+  },
+  {
+    "id": "web-reason-not-trimmed",
+    "what": "理由框两头空白不去掉就发",
+    "file": "packages/web/src/components/SkillChangeDialog.tsx",
+    "find": "onClick={() => onConfirm(reason.trim())}",
+    "replace": "onClick={() => onConfirm(reason)}",
+    "cwd": "packages/web",
+    "tests": [
+      "src/pages/__tests__/evolution-decision-reason.test.tsx"
+    ],
+    "mustRed": [
+      "填了理由再点「确认采纳」"
+    ]
+  },
+  {
+    "id": "web-adoptions-not-shown",
+    "what": "版本历史里不列采纳记录",
+    "file": "packages/web/src/pages/SkillsPage.tsx",
+    "find": "adoptions: r.adoptions ?? []",
+    "replace": "adoptions: []",
+    "cwd": "packages/web",
+    "tests": [
+      "src/pages/__tests__/skills-history-adoptions.test.tsx"
+    ],
+    "mustRed": [
+      "历史弹窗顶部列出这个技能的采纳记录",
+      "没填理由的记录如实写\"没填\""
+    ]
+  },
+  {
+    "id": "web-adoptions-no-reason-fallback",
+    "what": "没填理由的记录显示成空白",
+    "file": "packages/web/src/pages/SkillsPage.tsx",
+    "find": "{a.reason || t('skills.historyAdoption.noReason')}",
+    "replace": "{a.reason}",
+    "cwd": "packages/web",
+    "tests": [
+      "src/pages/__tests__/skills-history-adoptions.test.tsx"
+    ],
+    "mustRed": [
+      "没填理由的记录如实写\"没填\""
+    ]
+  },
+  {
+    "id": "evo-fp-not-recorded-revision",
+    "what": "技能修订的经验条目不记指纹",
+    "file": "packages/server/src/services/evolution-service.ts",
+    "find": "...(sanitizeExperience(parsed.experience, skillFingerprintOf(current)) ? { experience: sanitizeExperience(parsed.experience, skillFingerprintOf(current))! } : {}),",
+    "replace": "...(sanitizeExperience(parsed.experience) ? { experience: sanitizeExperience(parsed.experience)! } : {}),",
+    "tests": [
+      "src/services/__tests__/evolution-experience-fingerprint.test.ts"
+    ],
+    "mustRed": [
+      "条目带 skillFingerprint = 起草时磁盘上 SKILL.md 的哈希",
+      "起草之后技能被改了"
+    ]
+  },
+  {
+    "id": "evo-fp-not-recorded-new",
+    "what": "新技能的经验条目不记指纹",
+    "file": "packages/server/src/services/evolution-service.ts",
+    "find": "...(sanitizeExperience(parsed.experience, skillFingerprintOf(String(parsed.skillMd))) ? { experience: sanitizeExperience(parsed.experience, skillFingerprintOf(String(parsed.skillMd)))! } : {}),",
+    "replace": "...(sanitizeExperience(parsed.experience) ? { experience: sanitizeExperience(parsed.experience)! } : {}),",
+    "tests": [
+      "src/services/__tests__/evolution-experience-fingerprint.test.ts"
+    ],
+    "mustRed": [
+      "技能还没建出来 → 不算过期",
+      "采纳之后又有人改了这个技能 → 过期"
+    ]
+  },
+  {
+    "id": "evo-fp-sanitize-drops",
+    "what": "消毒经验条目时把指纹丢掉",
+    "file": "packages/server/src/services/evolution-service.ts",
+    "find": "...(skillFingerprint ? { skillFingerprint } : {})",
+    "replace": "",
+    "tests": [
+      "src/services/__tests__/evolution-experience-fingerprint.test.ts"
+    ],
+    "mustRed": [
+      "条目带 skillFingerprint = 起草时磁盘上 SKILL.md 的哈希",
+      "技能还没建出来 → 不算过期"
+    ]
+  },
+  {
+    "id": "evo-stale-always-fresh",
+    "what": "技能改过也不标过期",
+    "file": "packages/server/src/services/evolution-service.ts",
+    "find": "return skillFingerprintOf(current) !== fingerprint;",
+    "replace": "return false;",
+    "tests": [
+      "src/services/__tests__/evolution-experience-fingerprint.test.ts"
+    ],
+    "mustRed": [
+      "起草之后技能被改了",
+      "采纳之后又有人改了这个技能 → 过期"
+    ]
+  },
+  {
+    "id": "evo-stale-ignores-missing",
+    "what": "技能被删了也不标过期",
+    "file": "packages/server/src/services/evolution-service.ts",
+    "find": "return p.kind === 'skill_new' ? false : true;",
+    "replace": "return false;",
+    "tests": [
+      "src/services/__tests__/evolution-experience-fingerprint.test.ts"
+    ],
+    "mustRed": [
+      "技能被删了 → 过期"
+    ]
+  },
+  {
+    "id": "evo-stale-new-pending-stale",
+    "what": "还没建出来的新技能也被标成过期",
+    "file": "packages/server/src/services/evolution-service.ts",
+    "find": "return p.kind === 'skill_new' ? false : true;",
+    "replace": "return true;",
+    "tests": [
+      "src/services/__tests__/evolution-experience-fingerprint.test.ts"
+    ],
+    "mustRed": [
+      "技能还没建出来 → 不算过期"
+    ]
+  },
+  {
+    "id": "evo-stale-old-marked-fresh",
+    "what": "没有指纹的存量提议被标成\"没过期\"（不知道冒充知道）",
+    "file": "packages/server/src/services/evolution-service.ts",
+    "find": "return stale === undefined ? p : { ...p, experienceStale: stale };",
+    "replace": "return { ...p, experienceStale: stale ?? false };",
+    "tests": [
+      "src/services/__tests__/evolution-experience-fingerprint.test.ts"
+    ],
+    "mustRed": [
+      "经验条目没有指纹（老提议）→ experienceStale 是 undefined"
+    ]
+  },
+  {
+    "id": "web-stale-tag-never",
+    "what": "卡片上不显示\"过期\"",
+    "file": "packages/web/src/components/EvolutionProposals.tsx",
+    "find": "{p.experienceStale === true && (",
+    "replace": "{false && (",
+    "cwd": "packages/web",
+    "tests": [
+      "src/pages/__tests__/evolution-experience-stale.test.tsx"
+    ],
+    "mustRed": [
+      "卡片：过期的那条标出来"
+    ]
+  },
+  {
+    "id": "web-stale-dialog-never",
+    "what": "改动说明里不提示\"过期\"",
+    "file": "packages/web/src/components/EvolutionProposals.tsx",
+    "find": "stale={reviewing.experienceStale === true}",
+    "replace": "stale={false}",
+    "cwd": "packages/web",
+    "tests": [
+      "src/pages/__tests__/evolution-experience-stale.test.tsx"
+    ],
+    "mustRed": [
+      "改动说明：过期的那条在开头写明白"
+    ]
+  },
+  {
+    "id": "mem-superseded-no-downweight",
+    "what": "被取代的行检索时不降权（和现行说法一样打分）",
+    "file": "packages/server/src/services/memory-service.ts",
+    "find": "if (superseded[i]) score *= SUPERSEDED_WEIGHT;",
+    "replace": "",
+    "tests": [
+      "src/services/__tests__/memory-superseded.test.ts"
+    ],
+    "mustRed": [
+      "被取代的行照样搜得到",
+      "即使旧说法在文件尾部"
+    ]
+  },
+  {
+    "id": "mem-superseded-flag-dropped",
+    "what": "命中结果不带 superseded 标记",
+    "file": "packages/server/src/services/memory-service.ts",
+    "find": "...(superseded[i] ? { superseded: true } : {})",
+    "replace": "",
+    "tests": [
+      "src/services/__tests__/memory-superseded.test.ts"
+    ],
+    "mustRed": [
+      "被取代的行照样搜得到",
+      "被取代的命中带 superseded 字段"
+    ]
+  },
+  {
+    "id": "mem-superseded-block-unbounded",
+    "what": "标记一开后不复位：后面整篇都被当成被取代",
+    "file": "packages/server/src/services/memory-service.ts",
+    "find": "if (!t || isHeading(t) || isMarkerLine(t)) inBlock = false;",
+    "replace": "",
+    "tests": [
+      "src/services/__tests__/memory-superseded.test.ts"
+    ],
+    "mustRed": [
+      "标记行 + 它后面同一段里的行",
+      "标记后面遇到标题就停"
+    ]
+  },
+  {
+    "id": "mem-superseded-fact-counted",
+    "what": "丢内容保护把被取代的行也当成现状事实",
+    "file": "packages/server/src/services/memory-service.ts",
+    "find": "return raw.map(normLine).filter((t, i) => t && !isHeading(t) && !isMarkerLine(t) && !sup[i]);",
+    "replace": "return raw.map(normLine).filter((t) => t && !isHeading(t) && !isMarkerLine(t));",
+    "tests": [
+      "src/services/__tests__/memory-superseded.test.ts"
+    ],
+    "mustRed": [
+      "factLines 不收它 → 改写稿把它删了不算丢内容"
+    ]
+  },
+  {
+    "id": "mem-strip-noop",
+    "what": "stripSuperseded 什么都不去（对账 / 整理照旧看到旧说法）",
+    "file": "packages/server/src/services/memory-service.ts",
+    "find": "return raw.filter((_, i) => !sup[i]).join('\\n');",
+    "replace": "return raw.join('\\n');",
+    "tests": [
+      "src/services/__tests__/memory-superseded.test.ts"
+    ],
+    "mustRed": [
+      "对账提示词里的记忆条目不带这一段",
+      "既有记忆库上下文里没有\"已被取代\"的段"
+    ]
+  },
+  {
+    "id": "mem-keep-drops-carried",
+    "what": "改写时把以前留下的\"已被取代\"段冲掉",
+    "file": "packages/server/src/services/memory-service.ts",
+    "find": "const keep = [...new Set([...vanishedLines(existing, proposed), ...supersededContentLines(existing)])];",
+    "replace": "const keep = [...vanishedLines(existing, proposed)];",
+    "tests": [
+      "src/services/__tests__/memory-superseded.test.ts"
+    ],
+    "mustRed": [
+      "以前留下的\"已被取代\"段，再改写一次还留着"
+    ]
+  },
+  {
+    "id": "mem-keep-drops-new",
+    "what": "改写时不留这次消失的旧说法（只剩以前的段）",
+    "file": "packages/server/src/services/memory-service.ts",
+    "find": "const keep = [...new Set([...vanishedLines(existing, proposed), ...supersededContentLines(existing)])];",
+    "replace": "const keep = [...supersededContentLines(existing)];",
+    "tests": [
+      "src/services/__tests__/memory-superseded.test.ts"
+    ],
+    "mustRed": [
+      "改写稿让一条旧说法整个消失"
+    ]
+  },
+  {
+    "id": "mem-keep-always-block",
+    "what": "没有要留的也硬加一个空的\"已被取代\"块",
+    "file": "packages/server/src/services/memory-service.ts",
+    "find": "if (keep.length === 0) return proposed;",
+    "replace": "",
+    "tests": [
+      "src/services/__tests__/memory-superseded.test.ts"
+    ],
+    "mustRed": [
+      "没有消失的行 → 原样返回"
+    ]
+  },
+  {
+    "id": "evo-rewrite-plain-write",
+    "what": "采纳改写时直接写改写稿，不留被取代的旧说法",
+    "file": "packages/server/src/services/evolution-service.ts",
+    "find": "const supersededNow = vanishedLines(current, rewritten).length;",
+    "replace": "const supersededNow = 0;",
+    "tests": [
+      "src/services/__tests__/memory-superseded.test.ts"
+    ],
+    "mustRed": [
+      "改写稿让一条旧说法整个消失"
+    ]
+  },
+  {
+    "id": "dream-audit-shows-superseded",
+    "what": "对账提示词里带着\"已被取代\"的旧说法（每次都会再报一遍矛盾）",
+    "file": "packages/server/src/services/dream.ts",
+    "find": "const current = stripSuperseded(mem.content);",
+    "replace": "const current = mem.content;",
+    "tests": [
+      "src/services/__tests__/memory-superseded.test.ts"
+    ],
+    "mustRed": [
+      "对账提示词里的记忆条目不带这一段"
+    ]
+  },
+  {
+    "id": "mem-distill-shows-superseded",
+    "what": "会话结束整理时给模型看的既有记忆带着旧说法",
+    "file": "packages/server/src/services/memory-service.ts",
+    "find": "const body = stripTrustMarker(stripSuperseded(service.read(f.name)?.content ?? '')).trim();",
+    "replace": "const body = stripTrustMarker(service.read(f.name)?.content ?? '').trim();",
+    "tests": [
+      "src/services/__tests__/memory-superseded.test.ts"
+    ],
+    "mustRed": [
+      "既有记忆库上下文里没有\"已被取代\"的段"
+    ]
+  },
+  {
+    "id": "mem-tool-no-suffix",
+    "what": "检索结果给模型时不在文字后面点明\"已被取代\"",
+    "file": "packages/server/src/tools/builtin/memory.ts",
+    "find": "const text = m.superseded ? `${m.text}（已被取代的旧说法，仅作历史参考，不是现状）` : m.text;",
+    "replace": "const text = m.text;",
+    "tests": [
+      "src/services/__tests__/memory-superseded.test.ts"
+    ],
+    "mustRed": [
+      "被取代的命中带 superseded 字段"
+    ]
+  },
+  {
+    "id": "trigger-session-busy-ignored",
+    "what": "要续写的会话里已有任务在跑也不跳过（并发写同一条对话线）",
+    "file": "packages/server/src/services/trigger-service.ts",
+    "find": "if (action.sessionId && this.ctx.isSessionActive?.(action.sessionId)) {",
+    "replace": "if (false) {",
+    "tests": [
+      "src/services/__tests__/trigger-heartbeat.test.ts",
+      "src/kernel/__tests__/trigger-heartbeat-engine.test.ts"
+    ],
+    "mustRed": [
+      "别的触发器发起的任务还占着这个会话",
+      "webhook 指向忙碌的会话",
+      "会话里第一轮还在跑"
+    ]
+  },
+  {
+    "id": "trigger-session-check-unconditional",
+    "what": "不带 sessionId 的触发器也去问会话忙不忙",
+    "file": "packages/server/src/services/trigger-service.ts",
+    "find": "if (action.sessionId && this.ctx.isSessionActive?.(action.sessionId)) {",
+    "replace": "if (this.ctx.isSessionActive?.(action.sessionId ?? '')) {",
+    "tests": [
+      "src/services/__tests__/trigger-heartbeat.test.ts"
+    ],
+    "mustRed": [
+      "不带 sessionId 的触发器（每次开新对话）不受影响"
+    ]
+  },
+  {
+    "id": "trigger-skip-keeps-due",
+    "what": "跳过后不推进下次时间（每一拍都会再来试）",
+    "file": "packages/server/src/services/trigger-service.ts",
+    "find": ".run(next ? next.toISOString() : null, nowIso(), row.id);",
+    "replace": ".run(row.next_fire_at ?? null, nowIso(), row.id);",
+    "tests": [
+      "src/services/__tests__/trigger-heartbeat.test.ts",
+      "src/services/__tests__/trigger-service.test.ts"
+    ],
+    "mustRed": [
+      "别的触发器发起的任务还占着这个会话",
+      "上一轮还在跑 → 到期也不发射"
+    ]
+  },
+  {
+    "id": "trigger-skip-logged-as-started",
+    "what": "跳过记成\"已发射\"",
+    "file": "packages/server/src/services/trigger-service.ts",
+    "find": "this.recordExecution(row.id, { runId: e.runId ?? null, status: 'skipped', detail: e.message });",
+    "replace": "this.recordExecution(row.id, { runId: e.runId ?? null, status: 'started', detail: e.message });",
+    "tests": [
+      "src/services/__tests__/trigger-heartbeat.test.ts",
+      "src/api/__tests__/trigger-guards.test.ts"
+    ],
+    "mustRed": [
+      "别的触发器发起的任务还占着这个会话",
+      "执行记录按次可查（新的在前：发射 / 跳过 / 发射）"
+    ]
+  },
+  {
+    "id": "engine-session-active-any-run",
+    "what": "任何任务在跑都算\"这个会话忙\"",
+    "file": "packages/server/src/kernel/run-engine.ts",
+    "find": "if (this.deps.runStore.get(runId)?.session_id === sessionId && this.isRunActive(runId)) return true;",
+    "replace": "if (this.isRunActive(runId)) return true;",
+    "tests": [
+      "src/kernel/__tests__/trigger-heartbeat-engine.test.ts"
+    ],
+    "mustRed": [
+      "会话里第一轮还在跑 → 另一个指向同一会话的触发器到点被跳过"
+    ]
+  },
+  {
+    "id": "entry-trigger-no-session-guard",
+    "what": "服务启动时没把\"会话是否忙\"接给触发器（护栏在生产路径上是空的）",
+    "file": "packages/server/src/index.ts",
+    "find": "isSessionActive: sessionId => runEngine.hasActiveRunInSession(sessionId),",
+    "replace": "",
+    "tests": [
+      "src/api/__tests__/trigger-guards.test.ts"
+    ],
+    "mustRed": [
+      "心跳（2026-12-25）：带 sessionId 的触发器续写既有会话"
+    ]
+  },
+  {
+    "id": "entry-trigger-no-continue",
+    "what": "带 sessionId 的触发器只进会话、不续接上下文（丢了 continueSession）",
+    "file": "packages/server/src/index.ts",
+    "find": "...(action.sessionId ? { sessionId: action.sessionId, continueSession: true } : {}),",
+    "replace": "...(action.sessionId ? { sessionId: action.sessionId } : {}),",
+    "tests": [
+      "src/api/__tests__/trigger-guards.test.ts"
+    ],
+    "mustRed": [
+      "心跳（2026-12-25）：带 sessionId 的触发器续写既有会话"
+    ]
+  },
+  {
+    "id": "engine-continue-ignored",
+    "what": "续写会话时不带上文（continueSession 不加载会话历史）",
+    "file": "packages/server/src/kernel/run-engine.ts",
+    "find": "} else if (input.continueSession && input.sessionId) {",
+    "replace": "} else if (false) {",
+    "tests": [
+      "src/kernel/__tests__/trigger-heartbeat-engine.test.ts"
+    ],
+    "mustRed": [
+      "两次到点落在同一条会话里；第二轮带着第一轮的上下文"
+    ]
+  },
+  {
+    "id": "web-session-options-keep-automation",
+    "what": "评测会话也出现在可续写的列表里",
+    "file": "packages/web/src/pages/trigger-sessions.ts",
+    "find": "if (!sid || it.mode === 'graph' || it.automation_session) continue;",
+    "replace": "if (!sid) continue;",
+    "cwd": "packages/web",
+    "tests": [
+      "src/pages/__tests__/connectors-trigger-session.test.tsx"
+    ],
+    "mustRed": [
+      "按会话归并",
+      "选\"接着某条已有会话继续\""
+    ]
+  },
+  {
+    "id": "web-trigger-target-always-new",
+    "what": "表单选了\"接着已有会话 / 自己起一条线\"，提交时仍不带会话",
+    "file": "packages/web/src/pages/ConnectorsPage.tsx",
+    "find": "const targetSessionId = sessionMode === 'existing' ? sessionPick.trim() : sessionMode === 'own' ? ownLineId : '';",
+    "replace": "const targetSessionId = '';",
+    "cwd": "packages/web",
+    "tests": [
+      "src/pages/__tests__/connectors-trigger-session.test.tsx"
+    ],
+    "mustRed": [
+      "选\"接着某条已有会话继续\"",
+      "选\"自己起一条对话线\""
+    ]
+  },
+  {
+    "id": "web-trigger-target-always-own",
+    "what": "选\"接着已有会话\"时提交的却是自动生成的会话 ID",
+    "file": "packages/web/src/pages/ConnectorsPage.tsx",
+    "find": "const targetSessionId = sessionMode === 'existing' ? sessionPick.trim() : sessionMode === 'own' ? ownLineId : '';",
+    "replace": "const targetSessionId = ownLineId;",
+    "cwd": "packages/web",
+    "tests": [
+      "src/pages/__tests__/connectors-trigger-session.test.tsx"
+    ],
+    "mustRed": [
+      "默认\"每次开新对话\"",
+      "选\"接着某条已有会话继续\""
+    ]
+  },
+  {
+    "id": "web-trigger-fetch-always",
+    "what": "不管选哪档都去取会话列表",
+    "file": "packages/web/src/pages/ConnectorsPage.tsx",
+    "find": "if (sessionMode !== 'existing' || sessions !== null || sessionsFailed) return;",
+    "replace": "if (sessions !== null || sessionsFailed) return;",
+    "cwd": "packages/web",
+    "tests": [
+      "src/pages/__tests__/connectors-trigger-session.test.tsx"
+    ],
+    "mustRed": [
+      "默认\"每次开新对话\""
+    ]
+  },
+  {
+    "id": "sess-group-pin-ignored",
+    "what": "固定的会话不进\"已固定\"",
+    "file": "packages/web/src/pages/session-groups.ts",
+    "find": "if (col.sessionIds.some(id => prefs.pinned.includes(id))) return 'pinned';",
+    "replace": "",
+    "cwd": "packages/web",
+    "tests": [
+      "src/pages/__tests__/session-groups.test.ts",
+      "src/pages/__tests__/chat-session-groups.test.tsx"
+    ],
+    "mustRed": [
+      "固定的最优先",
+      "各就各位",
+      "点图钉 → 这条会话进\"已固定\""
+    ]
+  },
+  {
+    "id": "sess-group-active-collapse",
+    "what": "进行中的会话也会被自动收起",
+    "file": "packages/web/src/pages/session-groups.ts",
+    "find": "if (ACTIVE_STATUSES.has(col.status)) return 'running';",
+    "replace": "",
+    "cwd": "packages/web",
+    "tests": [
+      "src/pages/__tests__/session-groups.test.ts",
+      "src/pages/__tests__/chat-session-groups.test.tsx"
+    ],
+    "mustRed": [
+      "进行中 / 等你处理的会话再久也不会被自动收起",
+      "各就各位"
+    ]
+  },
+  {
+    "id": "sess-group-waiting-collapse",
+    "what": "等你处理的会话也会被自动收起",
+    "file": "packages/web/src/pages/session-groups.ts",
+    "find": "if (col.status === WAITING_STATUS) return 'waiting';",
+    "replace": "",
+    "cwd": "packages/web",
+    "tests": [
+      "src/pages/__tests__/session-groups.test.ts",
+      "src/pages/__tests__/chat-session-groups.test.tsx"
+    ],
+    "mustRed": [
+      "进行中 / 等你处理的会话再久也不会被自动收起",
+      "各就各位"
+    ]
+  },
+  {
+    "id": "sess-group-manual-never-wakes",
+    "what": "手动收起后来了新消息也不醒来",
+    "file": "packages/web/src/pages/session-groups.ts",
+    "find": "if (collapsedAt && collapsedAt >= col.lastAt) return 'collapsed';",
+    "replace": "if (collapsedAt) return 'collapsed';",
+    "cwd": "packages/web",
+    "tests": [
+      "src/pages/__tests__/session-groups.test.ts",
+      "src/pages/__tests__/chat-session-groups.test.tsx"
+    ],
+    "mustRed": [
+      "手动收起：收起之后没有新消息 → 已收起；之后又来了新消息 → 自动醒来",
+      "手动收起今天的会话"
+    ]
+  },
+  {
+    "id": "sess-group-auto-ignores-off",
+    "what": "自动收起的开关不起作用（关了照样收）",
+    "file": "packages/web/src/pages/session-groups.ts",
+    "find": "if (prefs.autoCollapseDays > 0 && col.lastAt && now.getTime() - last.getTime() >= prefs.autoCollapseDays * DAY_MS) return 'collapsed';",
+    "replace": "if (col.lastAt && now.getTime() - last.getTime() >= prefs.autoCollapseDays * DAY_MS) return 'collapsed';",
+    "cwd": "packages/web",
+    "tests": [
+      "src/pages/__tests__/session-groups.test.ts",
+      "src/pages/__tests__/chat-session-groups.test.tsx"
+    ],
+    "mustRed": [
+      "N 天不动 → 自动收起",
+      "自动收起可以关"
+    ]
+  },
+  {
+    "id": "sess-group-no-earlier",
+    "what": "不分\"今天 / 更早\"（都算今天）",
+    "file": "packages/web/src/pages/session-groups.ts",
+    "find": "return col.lastAt && sameLocalDay(last, now) ? 'today' : 'earlier';",
+    "replace": "return 'today';",
+    "cwd": "packages/web",
+    "tests": [
+      "src/pages/__tests__/session-groups.test.ts",
+      "src/pages/__tests__/chat-session-groups.test.tsx"
+    ],
+    "mustRed": [
+      "今天有消息 → 今天；更早的 → 更早",
+      "自动收起可以关"
+    ]
+  },
+  {
+    "id": "sess-prefs-bad-shape",
+    "what": "读偏好时不检查字段形状（坏数据原样进来）",
+    "file": "packages/web/src/pages/session-groups.ts",
+    "find": "pinned: Array.isArray(p?.pinned) ? p.pinned.filter((x: unknown) => typeof x === 'string') : [],",
+    "replace": "pinned: p?.pinned ?? [],",
+    "cwd": "packages/web",
+    "tests": [
+      "src/pages/__tests__/session-groups.test.ts"
+    ],
+    "mustRed": [
+      "读偏好：没有 / 坏了 → 默认"
+    ]
+  },
+  {
+    "id": "sess-toggle-pin-append",
+    "what": "图钉只能钉、不能取消",
+    "file": "packages/web/src/pages/session-groups.ts",
+    "find": "const allPinned = sessionIds.length > 0 && sessionIds.every(id => prefs.pinned.includes(id));",
+    "replace": "const allPinned = false;",
+    "cwd": "packages/web",
+    "tests": [
+      "src/pages/__tests__/session-groups.test.ts",
+      "src/pages/__tests__/chat-session-groups.test.tsx"
+    ],
+    "mustRed": [
+      "固定：没钉过的钉上",
+      "点图钉 → 这条会话进\"已固定\""
+    ]
+  },
+  {
+    "id": "sess-collapse-no-time",
+    "what": "收起时不记时刻（之后永远算\"收起后没有新消息\"）",
+    "file": "packages/web/src/pages/session-groups.ts",
+    "find": "if (collapsed) collapsedAt[root] = now.toISOString();",
+    "replace": "if (collapsed) collapsedAt[root] = '';",
+    "cwd": "packages/web",
+    "tests": [
+      "src/pages/__tests__/session-groups.test.ts",
+      "src/pages/__tests__/chat-session-groups.test.tsx"
+    ],
+    "mustRed": [
+      "收起记下时刻",
+      "手动收起今天的会话"
+    ]
+  },
+  {
+    "id": "web-sess-prefs-not-loaded",
+    "what": "打开页面时不读本地保存的偏好",
+    "file": "packages/web/src/pages/ChatPage.tsx",
+    "find": "const [sessionPrefs, setSessionPrefs] = useState<SessionPrefs>(() => readStoredSessionPrefs());",
+    "replace": "const [sessionPrefs, setSessionPrefs] = useState<SessionPrefs>({ pinned: [], collapsedAt: {}, autoCollapseDays: 7 });",
+    "cwd": "packages/web",
+    "tests": [
+      "src/pages/__tests__/chat-session-groups.test.tsx"
+    ],
+    "mustRed": [
+      "固定的偏好下次打开还在"
+    ]
+  },
+  {
+    "id": "web-sess-prefs-not-saved",
+    "what": "改了偏好不存进本地",
+    "file": "packages/web/src/pages/ChatPage.tsx",
+    "find": "try { writeSessionPrefs(next); } catch { /* 本地存储不可用（隐私模式等） */ }",
+    "replace": "void next;",
+    "cwd": "packages/web",
+    "tests": [
+      "src/pages/__tests__/chat-session-groups.test.tsx"
+    ],
+    "mustRed": [
+      "点图钉 → 这条会话进\"已固定\"",
+      "自动收起可以关"
+    ]
+  },
+  {
+    "id": "web-sess-collapsed-open",
+    "what": "\"已收起\"那一组默认是展开的",
+    "file": "packages/web/src/pages/ChatPage.tsx",
+    "find": "const [showCollapsed, setShowCollapsed] = useState(false);",
+    "replace": "const [showCollapsed, setShowCollapsed] = useState(true);",
+    "cwd": "packages/web",
+    "tests": [
+      "src/pages/__tests__/chat-session-groups.test.tsx"
+    ],
+    "mustRed": [
+      "各就各位",
+      "点\"已收起\"的标题"
+    ]
+  },
+  {
+    "id": "questions-pending-no-context",
+    "what": "待回答问题的列表不带任务目标与会话（界面上没法点回去）",
+    "file": "packages/server/src/api/run.routes.ts",
+    "find": "items.push({ runId: r.id, goal: r.goal, sessionId: r.session_id ?? null, ...q });",
+    "replace": "items.push({ runId: r.id, ...q });",
+    "tests": [
+      "src/api/__tests__/pending-overview.test.ts"
+    ],
+    "mustRed": [
+      "只列\"等你处理\"的任务里还没答的问题"
+    ]
+  },
+  {
+    "id": "triggers-exec-status-ignored",
+    "what": "按结果筛不起作用",
+    "file": "packages/server/src/api/trigger.routes.ts",
+    "find": "if (wanted && e.status !== wanted) continue;",
+    "replace": "",
+    "tests": [
+      "src/api/__tests__/pending-overview.test.ts"
+    ],
+    "mustRed": [
+      "按结果筛"
+    ]
+  },
+  {
+    "id": "triggers-exec-no-limit",
+    "what": "合并后的列表不裁条数",
+    "file": "packages/server/src/api/trigger.routes.ts",
+    "find": "return { items: limit > 0 ? items.slice(0, limit) : items };",
+    "replace": "return { items };",
+    "tests": [
+      "src/api/__tests__/pending-overview.test.ts"
+    ],
+    "mustRed": [
+      "按结果筛"
+    ]
+  },
+  {
+    "id": "triggers-exec-not-newest-first",
+    "what": "合并后的列表不按时间排（新的不在前）",
+    "file": "packages/server/src/api/trigger.routes.ts",
+    "find": "items.sort((a, b) => b.firedAt.localeCompare(a.firedAt) || b.id.localeCompare(a.id));",
+    "replace": "",
+    "tests": [
+      "src/api/__tests__/pending-overview.test.ts"
+    ],
+    "mustRed": [
+      "把所有触发器的执行记录合在一起"
+    ]
+  },
+  {
+    "id": "triggers-exec-no-trigger-meta",
+    "what": "执行记录不带触发器的名字与启停状态",
+    "file": "packages/server/src/api/trigger.routes.ts",
+    "find": "items.push({ ...e, triggerName: s.name, triggerEnabled: s.enabled === 1 });",
+    "replace": "items.push({ ...e });",
+    "tests": [
+      "src/api/__tests__/pending-overview.test.ts"
+    ],
+    "mustRed": [
+      "把所有触发器的执行记录合在一起"
+    ]
+  },
+  {
+    "id": "web-pending-all-or-nothing",
+    "what": "一块没取到就整块都不显示",
+    "file": "packages/web/src/components/PendingDecisions.tsx",
+    "find": "const results = await Promise.allSettled([",
+    "replace": "const results = await Promise.all([",
+    "cwd": "packages/web",
+    "tests": [
+      "src/pages/__tests__/dashboard-pending-decisions.test.tsx"
+    ],
+    "mustRed": [
+      "一块没取到 → 其余几块照常显示"
+    ]
+  },
+  {
+    "id": "web-pending-shows-when-empty",
+    "what": "没事的时候也显示这一块",
+    "file": "packages/web/src/components/PendingDecisions.tsx",
+    "find": "if (total === 0 && data.failed.length === 0) return null;",
+    "replace": "if (false) return null;",
+    "cwd": "packages/web",
+    "tests": [
+      "src/pages/__tests__/dashboard-pending-decisions.test.tsx"
+    ],
+    "mustRed": [
+      "一件事都没有 → 整块不显示"
+    ]
+  },
+  {
+    "id": "web-pending-hide-partial-only",
+    "what": "只有没取到的那一块有事时整块不显示（瞒着）",
+    "file": "packages/web/src/components/PendingDecisions.tsx",
+    "find": "if (total === 0 && data.failed.length === 0) return null;",
+    "replace": "if (total === 0) return null;",
+    "cwd": "packages/web",
+    "tests": [
+      "src/pages/__tests__/dashboard-pending-decisions.test.tsx"
+    ],
+    "mustRed": [
+      "只有没取到的那一块有事"
+    ]
+  },
+  {
+    "id": "web-pending-failures-any-status",
+    "what": "触发器那一块不筛结果（成功的发射也挤进来）",
+    "file": "packages/web/src/components/PendingDecisions.tsx",
+    "find": "settle(() => api.listAllTriggerExecutions({ status: 'failed', limit: SHOW_PER_SECTION })),",
+    "replace": "settle(() => api.listAllTriggerExecutions({ limit: SHOW_PER_SECTION })),",
+    "cwd": "packages/web",
+    "tests": [
+      "src/pages/__tests__/dashboard-pending-decisions.test.tsx"
+    ],
+    "mustRed": [
+      "只取失败这一种结果"
+    ]
+  },
+  {
+    "id": "web-pending-proposal-link",
+    "what": "技能类提议链到设置页（那里处理不了）",
+    "file": "packages/web/src/components/PendingDecisions.tsx",
+    "find": "return kind === 'skill_revision' || kind === 'skill_new' ? '/skills' : '/settings';",
+    "replace": "return '/settings';",
+    "cwd": "packages/web",
+    "tests": [
+      "src/pages/__tests__/dashboard-pending-decisions.test.tsx"
+    ],
+    "mustRed": [
+      "提议：技能类 → 技能页"
+    ]
+  },
+  {
+    "id": "web-pending-question-link",
+    "what": "问题不带会话就链回对话（回到默认对话，找不到那一问）",
+    "file": "packages/web/src/components/PendingDecisions.tsx",
+    "find": "if (q.sessionId) qs.set('session', q.sessionId);",
+    "replace": "",
+    "cwd": "packages/web",
+    "tests": [
+      "src/pages/__tests__/dashboard-pending-decisions.test.tsx"
+    ],
+    "mustRed": [
+      "问题 → 那条对话"
+    ]
+  },
+  {
+    "id": "diff-rows-add-no-line",
+    "what": "新增行算不出新文件行号",
+    "file": "packages/web/src/components/diff-comments.ts",
+    "find": "out.push({ raw, kind: 'add', newLine: newLine || null, oldLine: null });",
+    "replace": "out.push({ raw, kind: 'add', newLine: null, oldLine: null });",
+    "cwd": "packages/web",
+    "tests": [
+      "src/components/__tests__/diff-comments.test.ts",
+      "src/components/__tests__/diff-with-comments.test.tsx",
+      "src/pages/__tests__/approvals-line-comments.test.tsx"
+    ],
+    "mustRed": [
+      "改动行带行号",
+      "新增行 / 被删行各有一个\"留意见\"按钮",
+      "留了意见再拒绝"
+    ]
+  },
+  {
+    "id": "diff-rows-del-no-line",
+    "what": "被删行算不出旧文件行号",
+    "file": "packages/web/src/components/diff-comments.ts",
+    "find": "out.push({ raw, kind: 'del', newLine: null, oldLine: oldLine || null });",
+    "replace": "out.push({ raw, kind: 'del', newLine: null, oldLine: null });",
+    "cwd": "packages/web",
+    "tests": [
+      "src/components/__tests__/diff-comments.test.ts",
+      "src/components/__tests__/diff-with-comments.test.tsx"
+    ],
+    "mustRed": [
+      "改动行带行号",
+      "新增行 / 被删行各有一个\"留意见\"按钮"
+    ]
+  },
+  {
+    "id": "diff-rows-context-commentable",
+    "what": "上下文行也能留意见（意见指着一行没改的行）",
+    "file": "packages/web/src/components/diff-comments.ts",
+    "find": "  return false;",
+    "replace": "  return true;",
+    "cwd": "packages/web",
+    "tests": [
+      "src/components/__tests__/diff-with-comments.test.tsx"
+    ],
+    "mustRed": [
+      "新增行 / 被删行各有一个\"留意见\"按钮"
+    ]
+  },
+  {
+    "id": "diff-feedback-no-line-ref",
+    "what": "合成的反馈不带行号（模型又得猜说的是哪一行）",
+    "file": "packages/web/src/components/diff-comments.ts",
+    "find": "const notes = clean.map(c => `[${c.side === 'add' ? '+' : '-'}${c.line}] ${c.text}`).join('；');",
+    "replace": "const notes = clean.map(c => c.text).join('；');",
+    "cwd": "packages/web",
+    "tests": [
+      "src/components/__tests__/diff-comments.test.ts",
+      "src/components/__tests__/diff-with-comments.test.tsx",
+      "src/pages/__tests__/approvals-line-comments.test.tsx"
+    ],
+    "mustRed": [
+      "每条写成 [+行号] / [-行号] + 意见",
+      "留了意见再拒绝"
+    ]
+  },
+  {
+    "id": "diff-merge-over-budget",
+    "what": "说明不给逐行意见让位（总数超 500，被服务端截掉后半）",
+    "file": "packages/web/src/components/diff-comments.ts",
+    "find": "const head = String(reason ?? '').trim().slice(0, reasonRoom(comments));",
+    "replace": "const head = String(reason ?? '').trim().slice(0, REASON_CAP);",
+    "cwd": "packages/web",
+    "tests": [
+      "src/components/__tests__/diff-comments.test.ts"
+    ],
+    "mustRed": [
+      "说明太长 → 给逐行意见让位"
+    ]
+  },
+  {
+    "id": "diff-room-ignores-comments",
+    "what": "说明框的可用长度不考虑意见占的长度",
+    "file": "packages/web/src/components/diff-comments.ts",
+    "find": "return Math.max(0, REASON_CAP - feedback.length - 1); // 1 = 中间那个换行",
+    "replace": "return REASON_CAP;",
+    "cwd": "packages/web",
+    "tests": [
+      "src/components/__tests__/diff-comments.test.ts",
+      "src/pages/__tests__/approvals-line-comments.test.tsx"
+    ],
+    "mustRed": [
+      "reasonRoom",
+      "对第 12 行留意见 + 写说明"
+    ]
+  },
+  {
+    "id": "web-diff-empty-note-kept",
+    "what": "把意见清空后还留着一条空意见",
+    "file": "packages/web/src/components/DiffWithComments.tsx",
+    "find": "onChange(text.trim() ? [...rest, { side, line, text }] : rest);",
+    "replace": "onChange([...rest, { side, line, text }]);",
+    "cwd": "packages/web",
+    "tests": [
+      "src/components/__tests__/diff-with-comments.test.tsx"
+    ],
+    "mustRed": [
+      "删掉：点 × → 意见移除"
+    ]
+  },
+  {
+    "id": "web-diff-no-comment-limit",
+    "what": "留满之后别的行还能接着留",
+    "file": "packages/web/src/components/DiffWithComments.tsx",
+    "find": "disabled={limitReached && note === undefined}",
+    "replace": "disabled={false}",
+    "cwd": "packages/web",
+    "tests": [
+      "src/components/__tests__/diff-with-comments.test.tsx"
+    ],
+    "mustRed": [
+      "留满 6 行后"
+    ]
+  },
+  {
+    "id": "web-chat-reject-drops-notes",
+    "what": "对话页拒绝时不带逐行意见",
+    "file": "packages/web/src/pages/ChatPage.tsx",
+    "find": "onClick={() => onDecide(a.approvalId, false, mergeReason(reason, lineComments))}",
+    "replace": "onClick={() => onDecide(a.approvalId, false, mergeReason(reason, []))}",
+    "cwd": "packages/web",
+    "tests": [
+      "src/pages/__tests__/approvals-line-comments.test.tsx"
+    ],
+    "mustRed": [
+      "留了意见再拒绝 → 说明 + 逐行意见一起发出去"
+    ]
+  },
+  {
+    "id": "web-approvals-reject-drops-notes",
+    "what": "审批中心拒绝时不带逐行意见",
+    "file": "packages/web/src/pages/ApprovalsPage.tsx",
+    "find": "mergeReason(reasons[item.approvalId] ?? '', lineComments[item.approvalId] ?? []) || undefined",
+    "replace": "mergeReason(reasons[item.approvalId] ?? '', []) || undefined",
+    "cwd": "packages/web",
+    "tests": [
+      "src/pages/__tests__/approvals-line-comments.test.tsx"
+    ],
+    "mustRed": [
+      "对第 12 行留意见 + 写说明 → 点拒绝",
+      "只留意见、没写说明"
+    ]
+  },
+  {
+    "id": "web-evidence-not-on-card",
+    "what": "存了全文的那次调用，卡上不带证据编号（界面上没有\"查看全文\"）",
+    "file": "packages/web/src/hooks/useRunStream.ts",
+    "find": "if (card && typeof p.evidenceId === 'string' && p.evidenceId) card.evidence = { id: p.evidenceId, chars: Number(p.chars) || 0 };",
+    "replace": "",
+    "cwd": "packages/web",
+    "tests": [
+      "src/hooks/__tests__/run-ux.test.ts",
+      "src/pages/__tests__/chat-evidence-preview.test.tsx"
+    ],
+    "mustRed": [
+      "tool.evidence_saved 落到对应调用的卡上",
+      "结果太长的那次调用带着证据编号"
+    ]
+  },
+  {
+    "id": "web-evidence-any-payload",
+    "what": "载荷不成形（没有编号）也往卡上挂",
+    "file": "packages/web/src/hooks/useRunStream.ts",
+    "find": "if (card && typeof p.evidenceId === 'string' && p.evidenceId) card.evidence =",
+    "replace": "if (card) card.evidence =",
+    "cwd": "packages/web",
+    "tests": [
+      "src/hooks/__tests__/run-ux.test.ts"
+    ],
+    "mustRed": [
+      "载荷不成形（没有编号 / 编号不是字符串）→ 不挂"
+    ]
+  },
+  {
+    "id": "web-evidence-link-hidden",
+    "what": "卡上有证据编号也不显示\"查看全文\"",
+    "file": "packages/web/src/components/ExecutionLog.tsx",
+    "find": "{card.evidence && onOpenEvidence && (",
+    "replace": "{false && (",
+    "cwd": "packages/web",
+    "tests": [
+      "src/pages/__tests__/chat-evidence-preview.test.tsx"
+    ],
+    "mustRed": [
+      "结果太长的那次调用带着证据编号 → 展开这一行能看到\"查看全文\""
+    ]
+  },
+  {
+    "id": "web-live-no-runid",
+    "what": "直播视图不把任务号交给执行过程（\"查看全文\"没法定向去取）",
+    "file": "packages/web/src/pages/ChatPage.tsx",
+    "find": "<ProcessSection runId={runId} liveView={view} defaultOpen={!view.runStatus} />",
+    "replace": "<ProcessSection liveView={view} defaultOpen={!view.runStatus} />",
+    "cwd": "packages/web",
+    "tests": [
+      "src/pages/__tests__/chat-evidence-preview.test.tsx"
+    ],
+    "mustRed": [
+      "结果太长的那次调用带着证据编号 → 展开这一行能看到\"查看全文\""
+    ]
+  },
+  {
+    "id": "web-evidence-cap-small",
+    "what": "全文预览只取一页（上限从 20 万字变成 6 万字）",
+    "file": "packages/web/src/components/EvidencePreview.tsx",
+    "find": "export const EVIDENCE_PREVIEW_CAP = 200_000;",
+    "replace": "export const EVIDENCE_PREVIEW_CAP = 60_000;",
+    "cwd": "packages/web",
+    "tests": [
+      "src/pages/__tests__/chat-evidence-preview.test.tsx"
+    ],
+    "mustRed": [
+      "超过 20 万字 → 停在 20 万字"
+    ]
+  },
+  {
+    "id": "web-evidence-no-truncate-note",
+    "what": "没取全也不说（把\"只显示了多少\"写成\"下面是全文\"）",
+    "file": "packages/web/src/components/EvidencePreview.tsx",
+    "find": "? t('chat.evidenceTruncated', { shown: state.content.length, total: Math.max(state.chars, evidence.chars) })",
+    "replace": "? t('chat.evidenceNote')",
+    "cwd": "packages/web",
+    "tests": [
+      "src/pages/__tests__/chat-evidence-preview.test.tsx"
+    ],
+    "mustRed": [
+      "超过 20 万字 → 停在 20 万字"
+    ]
+  },
+  {
+    "id": "mutate-save-wrong-root",
+    "what": "--save 的相对路径按仓库的上一级解析（存到仓库外面）",
+    "file": "scripts/mutate.mts",
+    "find": "return value && !value.startsWith('--') ? resolve(repoRoot, value) : null;",
+    "replace": "return value && !value.startsWith('--') ? resolve(dirname(repoRoot), value) : null;",
+    "tests": [
+      "src/__tests__/prove-tools.test.ts"
+    ],
+    "mustRed": [
+      "没写 --save → null"
+    ]
+  },
+  {
+    "id": "mutate-save-flag-only",
+    "what": "--save 后面没跟文件也当成要存",
+    "file": "scripts/mutate.mts",
+    "find": "return value && !value.startsWith('--') ? resolve(repoRoot, value) : null;",
+    "replace": "return value ? resolve(repoRoot, value) : null;",
+    "tests": [
+      "src/__tests__/prove-tools.test.ts"
+    ],
+    "mustRed": [
+      "没写 --save → null"
+    ]
+  },
+  {
+    "id": "mutate-report-no-commit",
+    "what": "另存的报告不写基于哪个提交",
+    "file": "scripts/mutate.mts",
+    "find": "    `- 基于的提交：${r.commit}（工作区里可以带有未提交的改动）`,",
+    "replace": "",
+    "tests": [
+      "src/__tests__/prove-tools.test.ts"
+    ],
+    "mustRed": [
+      "另存的内容 = 抬头"
+    ]
+  },
+  {
+    "id": "mutate-report-drops-lines",
+    "what": "另存的报告不收逐条结论",
+    "file": "scripts/mutate.mts",
+    "find": "    ...r.lines,",
+    "replace": "",
+    "tests": [
+      "src/__tests__/prove-tools.test.ts"
+    ],
+    "mustRed": [
+      "另存的内容 = 抬头"
+    ]
+  },
+  {
+    "id": "mutate-relpath-absolute",
+    "what": "屏幕输出与另存报告里写本机绝对路径（报告会进公开目录）",
+    "file": "scripts/mutate.mts",
+    "find": "return relative(repoRoot, p).replace(/\\\\/g, '/');",
+    "replace": "return p;",
+    "tests": [
+      "src/__tests__/prove-tools.test.ts"
+    ],
+    "mustRed": [
+      "都是仓库相对路径、正斜杠"
+    ]
+  },
+  {
+    "id": "web-pending-sync-throw",
+    "what": "\"等你拍板\"取数时不包住同步抛错（接口缺方法 → 未处理的异常）",
+    "file": "packages/web/src/components/PendingDecisions.tsx",
+    "find": "settle(() => api.listPendingApprovals()),",
+    "replace": "api.listPendingApprovals(),",
+    "cwd": "packages/web",
+    "tests": [
+      "src/pages/__tests__/dashboard-pending-decisions.test.tsx"
+    ],
+    "mustRed": [
+      "取数：算那一块没取到、不抛出去；其余几块照常"
+    ]
+  },
+  {
+    "id": "typewriter-batch-unbounded",
+    "what": "一批新字按每字 30 毫秒排（两千个字要排一分钟）",
+    "file": "packages/web/src/components/Markdown.tsx",
+    "find": "const step = Math.min(30, MAX_BATCH_MS / Math.max(1, added));",
+    "replace": "const step = 30;",
+    "cwd": "packages/web",
+    "tests": [
+      "src/pages/__tests__/chat-markdown.test.tsx"
+    ],
+    "mustRed": [
+      "一批新字再多也在 300 毫秒内放完"
+    ]
+  },
+  {
+    "id": "typewriter-lag-unbounded",
+    "what": "出场队列不设上限：模型写得比放得快时越积越多",
+    "file": "packages/web/src/components/Markdown.tsx",
+    "find": "const start = Math.max(now, Math.min(previousTail, now + MAX_LAG_MS));",
+    "replace": "const start = Math.max(now, previousTail);",
+    "cwd": "packages/web",
+    "tests": [
+      "src/pages/__tests__/chat-markdown.test.tsx"
+    ],
+    "mustRed": [
+      "模型写得比放得快时"
+    ]
+  },
+  {
+    "id": "typewriter-no-queue",
+    "what": "新来的字不等上一批（各批同时出，没有逐字的感觉）",
+    "file": "packages/web/src/components/Markdown.tsx",
+    "find": "const start = Math.max(now, Math.min(previousTail, now + MAX_LAG_MS));",
+    "replace": "const start = now;",
+    "cwd": "packages/web",
+    "tests": [
+      "src/pages/__tests__/chat-markdown.test.tsx"
+    ],
+    "mustRed": [
+      "新增文字不重播已有文字"
+    ]
+  },
+  {
+    "id": "typewriter-tail-extra-step",
+    "what": "队尾多算一个步长（上一批放完后下一批白等 30 毫秒）",
+    "file": "packages/web/src/components/Markdown.tsx",
+    "find": "next.current = batchStart + step * Math.max(0, added - 1);",
+    "replace": "next.current = batchStart + step * added;",
+    "cwd": "packages/web",
+    "tests": [
+      "src/pages/__tests__/chat-markdown.test.tsx"
+    ],
+    "mustRed": [
+      "新增文字不重播已有文字"
+    ]
+  },
+  {
+    "id": "typewriter-first-delay-subtracted",
+    "what": "第一个字的延迟用\"队尾 − 现在\"去减（浮点数误差：59.999… 毫秒）",
+    "file": "packages/web/src/components/Markdown.tsx",
+    "find": "const first = Math.round((start - now) / step) * step;",
+    "replace": "const first = start - now;",
+    "cwd": "packages/web",
+    "tests": [
+      "src/pages/__tests__/chat-markdown.test.tsx"
+    ],
+    "mustRed": [
+      "新增文字不重播已有文字"
     ]
   }
 ]

@@ -10,7 +10,8 @@ import { MemoryService } from '../memory-service.js';
 /**
  * 自进化的两条不变量（2026-12-03）：
  *  ① 只改"策略数据"——采纳任何提议，磁盘上被改动的只能是 SKILL.md、记忆文件、它们的 .history
- *     备份和提议库本身；永远不写可执行代码、不碰其他目录。
+ *     备份和提议库本身；永远不写可执行代码、不碰其他目录。（2026-12-25 起多了数据目录里的采纳记录
+ *     evolution/adoptions.json——采纳理由 + 采纳后是哪一版；同样是数据文件，不进技能目录）
  *  ② 提议库到上限时不静默丢掉人还没看过的提议——先淘汰已裁决的；全是待处理就拒收新的。
  */
 
@@ -139,6 +140,9 @@ describe('不变量①：自进化只改策略数据', () => {
     expect(readFileSync(join(memoryDir, 'note.md'), 'utf-8')).toContain('原有的一条（已更正）');
 
     const changed = changedPaths(before, snapshot(root));
+    // 前提：采纳记录确实写了（下面放行它的那一行不是空放）
+    const adoptions = JSON.parse(readFileSync(join(dataDir, 'evolution', 'adoptions.json'), 'utf-8'));
+    expect(adoptions.filter((a: any) => typeof a.reason === 'string')).toHaveLength(2);
     const allowed = [
       /^skills\/demo-skill\/SKILL\.md$/,
       /^skills\/demo-skill\/\.history\/[^/]+\.md$/,
@@ -146,6 +150,8 @@ describe('不变量①：自进化只改策略数据', () => {
       /^memory\/note\.md$/,
       /^memory\/\.history\/[^/]+--note\.md$/,
       /^data\/evolution\/proposals\.json$/,
+      // 采纳记录（为什么采纳某一版）：数据文件，不在技能目录里
+      /^data\/evolution\/adoptions\.json$/,
     ];
     const illegal = changed.filter((p) => !allowed.some((re) => re.test(p)));
     expect(illegal, '自进化写到了允许范围之外').toEqual([]);

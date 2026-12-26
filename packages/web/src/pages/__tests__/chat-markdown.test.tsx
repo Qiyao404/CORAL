@@ -189,6 +189,42 @@ it('逐字渐显保留组合字符和 Markdown 结构，新增文字不重播已
     expect(delays()).toEqual([0, 30, 60]);
     await emit(2, 'loop.delta', { delta: '。' });
     expect(delays()).toHaveLength(4);
+    expect(delays()[3]).toBe(60); // 没积压时接在上一批后面出场
+  } finally { nowSpy.mockRestore(); HTMLElement.prototype.animate = previous; }
+});
+
+it('逐字渐显不积压：一批新字再多也在 300 毫秒内放完（实测模型每秒写 200～400 字，按每字 30 毫秒要放到十倍之后）', async () => {
+  const animate = vi.fn();
+  const previous = HTMLElement.prototype.animate;
+  HTMLElement.prototype.animate = animate;
+  const nowSpy = vi.spyOn(performance, 'now').mockReturnValue(100.7);
+  try {
+    await emit(1, 'loop.delta', { delta: '字'.repeat(2000) });
+    const delays = animate.mock.calls.filter(([frames]) => frames[0]?.filter === 'blur(6px)').map(([, options]) => options.delay);
+    expect(delays).toHaveLength(2000); // 前提：每个字都排了出场
+    expect(delays[0]).toBe(0);
+    expect(Math.max(...delays)).toBeLessThanOrEqual(300); // 最后一个字 300 毫秒内出来（改之前是 59 970 毫秒）
+    expect(delays[999]).toBeLessThanOrEqual(150); // 是匀着放，不是前面照旧 30 毫秒、只有最后几个被提前
+  } finally { nowSpy.mockRestore(); HTMLElement.prototype.animate = previous; }
+});
+
+it('逐字渐显不积压：模型写得比放得快时，排队的字离"现在"最多约 0.25 秒，不会越积越多', async () => {
+  const animate = vi.fn();
+  const previous = HTMLElement.prototype.animate;
+  HTMLElement.prototype.animate = animate;
+  let clock = 100.7;
+  const nowSpy = vi.spyOn(performance, 'now').mockImplementation(() => clock);
+  try {
+    // 每 100 毫秒来一批 50 个字（= 每秒 500 字，比实测还快），连来 12 批
+    for (let batch = 0; batch < 12; batch++) {
+      clock = 100.7 + batch * 100;
+      await emit(batch + 1, 'loop.delta', { delta: '字'.repeat(50) });
+    }
+    const all = animate.mock.calls.filter(([frames]) => frames[0]?.filter === 'blur(6px)').map(([, options]) => options.delay);
+    expect(all).toHaveLength(600); // 前提：每个字都排了出场
+    const lastBatch = all.slice(-50);
+    // 最后一批的出场时刻（相对那时的"现在"）：最多落后 250 + 300 毫秒。改之前队列每批往后推 1500 毫秒，这时已经排到 16 秒开外
+    expect(Math.max(...lastBatch)).toBeLessThanOrEqual(550);
   } finally { nowSpy.mockRestore(); HTMLElement.prototype.animate = previous; }
 });
 

@@ -72,6 +72,13 @@ export const en: Record<string, string> = {
 'connectors.execSkipped': 'Skipped (previous run still going)',
 'connectors.execFailed': 'Failed',
 'connectors.execTimedOut': 'Cancelled at time limit',
-  'connectors.sessionIdPlaceholder': 'Continue session ID (optional, sess_…, empty = new conversation each fire)',
-  'connectors.sessionIdHint': 'With a session ID, the trigger delivers the task into that existing conversation instead of starting a new one (continues from its latest checkpoint)',
+  // Where each fired run lands (2026-12-25)
+  'connectors.sessionTargetLabel': 'Where each run lands',
+  'connectors.sessionMode.new': 'Start a new conversation every time',
+  'connectors.sessionMode.existing': 'Continue an existing conversation',
+  'connectors.sessionMode.own': 'Keep its own conversation line',
+  'connectors.sessionMode.ownHint': 'Every run of this trigger lands in the same conversation line, separate from the ones you start by hand; a tick is skipped while the previous run in that line is still going.',
+  'connectors.sessionPickPlaceholder': 'Pick a conversation…',
+  'connectors.sessionPickEmpty': 'No conversation to continue yet',
+  'connectors.sessionPickFailed': 'Could not load the conversation list: pick one of the other two options, or refresh and try again',
 };

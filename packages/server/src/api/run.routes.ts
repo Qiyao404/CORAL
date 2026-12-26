@@ -382,6 +382,19 @@ export function registerRunRoutes(app: FastifyInstance, engine: RunEngine, graph
     return { items };
   });
 
+  // 跨 run 的待回答问题（控制台"等你拍板"用，2026-12-25）：和 /api/approvals/pending 同一个扫法——
+  // 只看"等你处理"状态的任务里还没答的问题，带着任务目标与会话，界面上能直接点回去作答
+  app.get('/api/questions/pending', async () => {
+    const items: Array<Record<string, any>> = [];
+    for (const r of engine.store.list({ limit: 50 }).items) {
+      if (r.status !== 'waiting_human') continue;
+      for (const q of engine.listPendingQuestions(r.id)) {
+        items.push({ runId: r.id, goal: r.goal, sessionId: r.session_id ?? null, ...q });
+      }
+    }
+    return { items };
+  });
+
   // M1 复审补（用户反馈）：删除对话 — 单个 run / 整个会话
   app.delete('/api/runs/:runId', async (request, reply) => {
     const { runId } = request.params as any;

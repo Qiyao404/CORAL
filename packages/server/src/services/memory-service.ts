@@ -66,6 +66,8 @@ export interface MemorySearchMatch {
   file: string;
   line: number;
   text: string;
+  /** 这一行在一段"已被取代"的旧说法里（见 supersededLines）：照样搜得到，但已降权，不要再当成现状 */
+  superseded?: boolean;
 }
 
 export interface MemoryReadResult {
@@ -301,6 +303,7 @@ export class MemoryService {
       const text = this.read(meta.name)?.content;
       if (!text) continue;
       const lines = text.split('\n');
+      const superseded = supersededLines(text);
       for (let i = 0; i < lines.length; i++) {
         const lower = lines[i].toLowerCase();
         if (terms.every(t => lower.includes(t))) {
@@ -314,9 +317,11 @@ export class MemoryService {
             if (known?.includes(meta.name)) score += 0.5;
             else if (known) score += 0.2; // 实体存在但本文件未提 — 轻加成（同实体互串）
           }
+          // 已被取代的旧说法：只降权、不过滤（乘完之后一定排在任何没被取代的命中后面）
+          if (superseded[i]) score *= SUPERSEDED_WEIGHT;
           // 注：AND 行内匹配下"统计特异性"无法改变排序（匹配行必含全部查询词 →
           // 词在匹配文件中的分布恒同）— 不设该信号；语义级 OR 召回+排序留作后续
-          matches.push({ file: meta.name, line: i + 1, text: lines[i].slice(0, 300), score });
+          matches.push({ file: meta.name, line: i + 1, text: lines[i].slice(0, 300), score, ...(superseded[i] ? { superseded: true } : {}) });
           if (matches.length >= maxMatches * 2) break; // 收集超采样，排序后截断
         }
       }
@@ -532,7 +537,7 @@ function existingLibraryContext(service: MemoryService): string {
   const files = service.list();
   if (files.length === 0) return '(empty)';
   const blocks = files.slice(0, DISTILL_SHOW_FILES).map(f => {
-    const body = stripTrustMarker(service.read(f.name)?.content ?? '').trim();
+    const body = stripTrustMarker(stripSuperseded(service.read(f.name)?.content ?? '')).trim();
     return `### ${f.name}\n${body.length > DISTILL_FILE_CHARS ? `${body.slice(0, DISTILL_FILE_CHARS)}\n…[truncated]` : body}`;
   });
   const rest = files.slice(DISTILL_SHOW_FILES).map(f => f.name);
@@ -543,9 +548,85 @@ const normLine = (s: string) => s.replace(/\s+/g, ' ').trim();
 const isHeading = (t: string) => /^#{1,6}\s/.test(t);
 const isMarkerLine = (t: string) => /^<!--.*-->$/.test(t);
 
-/** 事实行：非空、非标题、非信任标记的行（空白归一化后返回 — 逐行比较用） */
+// ─── 「已被取代」的段（2026-12-25）──────────────────────────────────────────
+// 一条记忆被更新的说法取代后：旧的那条以前要么被整份改写掉（查不到来龙去脉），要么还留在文件里、
+// 检索时和新的说法一样被打分——模型分不清哪条是现状。现在在旧的那一段上面加一行行级标记：
+//     <!-- superseded: 被什么取代 / 为什么 -->
+// 这一段：检索照样找得到，但降权（search）；对账、丢内容保护、会话结束整理都不把它当成现状。
+
+/** 行级标记：一整行注释、以 superseded 开头 */
+const SUPERSEDED_MARKER = /^<!--\s*superseded\b.*-->$/i;
+/** 已被取代的行在检索里的权重：吃满"新近 + 实体"加成（1.9）也排不过一条没有任何加成的现行说法（1.0） */
+const SUPERSEDED_WEIGHT = 0.25;
+
+/**
+ * 每一行是不是"已被取代"：标记行本身 + 它后面同一段里的行（到空行 / 标题 / 下一个注释标记为止）。
+ * 按 split(/\r?\n/) 切出来的行一一对应。
+ */
+export function supersededLines(text: string): boolean[] {
+  const flags: boolean[] = [];
+  let inBlock = false;
+  for (const raw of String(text ?? '').split(/\r?\n/)) {
+    const t = raw.trim();
+    if (SUPERSEDED_MARKER.test(t)) {
+      inBlock = true;
+      flags.push(true);
+      continue;
+    }
+    if (!t || isHeading(t) || isMarkerLine(t)) inBlock = false;
+    flags.push(inBlock);
+  }
+  return flags;
+}
+
+/** 去掉"已被取代"的段：给对账 / 会话结束整理看的文本（它们只该看到现状） */
+export function stripSuperseded(text: string): string {
+  const raw = String(text ?? '').split(/\r?\n/);
+  const sup = supersededLines(raw.join('\n'));
+  return raw.filter((_, i) => !sup[i]).join('\n');
+}
+
+/** 已被取代的段里的内容行（不含标记行；原样、去两头空白） */
+function supersededContentLines(text: string): string[] {
+  const raw = String(text ?? '').split(/\r?\n/);
+  const sup = supersededLines(raw.join('\n'));
+  return raw
+    .filter((line, i) => sup[i] && !SUPERSEDED_MARKER.test(line.trim()))
+    .map(l => l.trim())
+    .filter(Boolean);
+}
+
+/**
+ * 改写稿里"整个消失"的原文行（判定与 rewriteCoverage 的 vanished 同一条线：片段召回率过低）。
+ * 原样返回（不归一化空白）；"已被取代"的段里的行不算——从现状里删掉它们不算消失。
+ */
+export function vanishedLines(existing: string, proposed: string): string[] {
+  const raw = String(existing ?? '').split(/\r?\n/);
+  const sup = supersededLines(raw.join('\n'));
+  const proposedText = String(proposed ?? '');
+  return raw
+    .filter((line, i) => {
+      const t = line.trim();
+      return !sup[i] && !!t && !isHeading(t) && !isMarkerLine(t) && fragmentRecall(line, proposedText) < ITEM_VANISHED_BELOW;
+    })
+    .map(l => l.trim());
+}
+
+/**
+ * 采纳改写时把"被取代的旧说法"留在文件末尾、带上标记：这次改写让它整个消失的行 + 文件里以前就标着的段
+ * （下一次改写不把以前的段冲掉）。没有要留的 → 原样返回改写稿。
+ */
+export function keepSuperseded(proposed: string, existing: string, note: string): string {
+  const keep = [...new Set([...vanishedLines(existing, proposed), ...supersededContentLines(existing)])];
+  if (keep.length === 0) return proposed;
+  return `${String(proposed).trimEnd()}\n\n<!-- superseded: ${note} -->\n${keep.join('\n')}\n`;
+}
+
+/** 事实行：非空、非标题、非注释标记、不在"已被取代"的段里（空白归一化后返回 — 逐行比较用） */
 export function factLines(text: string): string[] {
-  return String(text ?? '').split(/\r?\n/).map(normLine).filter(t => t && !isHeading(t) && !isMarkerLine(t));
+  const raw = String(text ?? '').split(/\r?\n/);
+  const sup = supersededLines(raw.join('\n'));
+  return raw.map(normLine).filter((t, i) => t && !isHeading(t) && !isMarkerLine(t) && !sup[i]);
 }
 
 /** 一条原文内容在改写稿里的"片段召回率"低于它 = 这条内容整个消失了 */

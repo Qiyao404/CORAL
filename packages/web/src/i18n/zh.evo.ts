@@ -30,6 +30,12 @@ export const zh: Record<string, string> = {
   'evo.explain.retry': '重试',
   'evo.explain.close': '再想想',
   'evo.explain.confirm': '确认采纳',
+  // 采纳理由（2026-12-25）：可留空；跟采纳后的这一版技能一起保存，版本历史里看得到
+  'evo.reasonLabel': '为什么采纳（可留空）',
+  // 过期提示（2026-12-25）：经验条目带起草时那一版技能的指纹，技能后来改了就对不上
+  'evo.stale': '起草之后技能又改过，下面的经验可能已经过期',
+  'evo.staleDetail': '这份提议起草之后，技能 {skill} 又被改过。下面的经验与草案是对着旧版写的；采纳会用草案整份替换现在的版本（替换前会先备份旧版）。先对照现在的版本再决定。',
+  'evo.reasonPlaceholder': '一句话就行。会跟采纳后的这一版技能一起保存，以后在版本历史里看得到。',
   'evo.explain.s1': '① 准备改什么',
   'evo.explain.s2': '② 为什么改',
   'evo.explain.s3': '③ 改完有什么影响',

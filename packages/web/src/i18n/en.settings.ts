@@ -142,6 +142,14 @@ export const en: Record<string, string> = {
   'settings.platform.maxTasks': 'Max concurrent tasks',
   'settings.platform.maxAgents': 'Max agents per task',
   'settings.platform.version': 'Platform version',
+  // Process identity (from the health endpoint)
+  'settings.platform.build': 'Build',
+  'settings.platform.buildDirty': 'with uncommitted changes',
+  'settings.platform.buildUnknown': 'Unknown (running from source, or not in a git repository)',
+  'settings.platform.process': 'Process',
+  'settings.platform.pid': 'PID {pid}',
+  'settings.platform.startedAt': 'started {time}',
+  'settings.platform.processUnknown': 'Unknown',
 
   'settings.theme.title': 'Appearance',
   'settings.theme.light': 'Light',

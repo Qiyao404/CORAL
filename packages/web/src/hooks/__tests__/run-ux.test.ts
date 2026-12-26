@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
-  appendReasoning, classifyRunError, deriveCostUsage, deriveRateLimitNotice, deriveRunView, deriveThinking, eventTime, formatCostUsd,
+  appendReasoning, classifyRunError, deriveCostUsage, deriveEvolutionNotes, deriveRateLimitNotice, deriveRunView, deriveThinking, deriveUndeliveredInputs, eventTime, formatCostUsd,
   FETCH_FAILURE_WARN_AT, REASONING_CAP, TRANSIENT_EVENT_TYPES,
   type RunEventItem,
 } from '../useRunStream';
@@ -235,5 +235,80 @@ describe('估算费用 · deriveCostUsage / formatCostUsd', () => {
     expect(formatCostUsd(1.5)).toBe('$1.50');
     expect(formatCostUsd(12.3456)).toBe('$12.35');
     expect(formatCostUsd(0)).toBe('$0.0000');
+  });
+});
+
+// ─── 没送达的用户补充（2026-12-25）：任务中断或结束时，收下了却没交给模型的话要列出来 ─────────
+
+describe('没送达的用户补充 · deriveUndeliveredInputs', () => {
+  const received = (inputId: string, content?: string) =>
+    ev('run.user_input_received', { inputId, chars: content?.length ?? 9, queuedAt: 1, ...(content !== undefined ? { content } : {}) });
+  const lost = (ids: string[]) => ev('run.user_input_undelivered', { count: ids.length, inputs: ids.map(inputId => ({ inputId, chars: 3, queuedAt: 1 })), interrupted: true });
+
+  it('有"没送达"的事件 → 列出这些补充，正文从"收下"的事件里按编号取回；送达过的不在列表里（事件里只列没送达的）', () => {
+    const events = [ev('run.started'), received('ui_1', '第一条'), received('ui_2', '第二条'), ev('run.user_input_injected', { inputId: 'ui_1', chars: 3 }), ev('run.cancelled', {}), lost(['ui_2'])];
+    expect(deriveUndeliveredInputs(events)).toEqual([{ inputId: 'ui_2', chars: '第二条'.length, content: '第二条' }]);
+  });
+
+  it('开关关掉（收下的事件没有正文）→ 照样列出，content 为 undefined；找不到对应"收下"事件的编号也列（字数取事件里给的）', () => {
+    expect(deriveUndeliveredInputs([received('ui_3'), lost(['ui_3'])])).toEqual([{ inputId: 'ui_3', chars: 9, content: undefined }]);
+    expect(deriveUndeliveredInputs([ev('run.started'), lost(['ui_9'])])).toEqual([{ inputId: 'ui_9', chars: 3, content: undefined }]);
+  });
+
+  it('没有"没送达"的事件 → 空（哪怕有收下的补充：那说明都送达了）', () => {
+    expect(deriveUndeliveredInputs([received('ui_1', 'x'), ev('run.user_input_injected', { inputId: 'ui_1', chars: 1 }), ev('run.completed', {})])).toEqual([]);
+    expect(deriveUndeliveredInputs([])).toEqual([]);
+  });
+});
+
+// ─── 复盘留痕（2026-12-25）：任务跑完后模型看过、决定不改——要让用户分得清"没什么可学的"和"有证据但不支持改" ─────
+
+describe('复盘留痕 · deriveEvolutionNotes', () => {
+  const noChange = (stage: string, outcome: string, note: string, skillName?: string) =>
+    ev('evolution.no_change', { stage, outcome, note, ...(skillName ? { skillName } : {}) });
+
+  it('有"看过不改"的事件 → 按顺序列出（阶段 / 结论 / 模型的话 / 技能名）', () => {
+    const events = [ev('run.started'), noChange('skill_revision', 'skip', '失败来自网络，不是技能写法', 'my-skill'), ev('run.completed', {})];
+    expect(deriveEvolutionNotes(events)).toEqual([
+      { stage: 'skill_revision', outcome: 'skip', note: '失败来自网络，不是技能写法', skillName: 'my-skill' },
+    ]);
+  });
+
+  it('一次复盘问了两个阶段、都说不改 → 两条都在', () => {
+    const events = [noChange('skill_new', 'skip', ''), noChange('profile_update', 'skip', '')];
+    expect(deriveEvolutionNotes(events).map(n => n.stage)).toEqual(['skill_new', 'profile_update']);
+  });
+
+  it('没有这种事件 → 空；载荷不成形的（阶段或结论对不上）跳过，不让界面崩', () => {
+    expect(deriveEvolutionNotes([ev('run.started'), ev('run.completed', {})])).toEqual([]);
+    // 别的事件即使带着一模一样的字段也不算——只认 evolution.no_change 这一种事件
+    expect(deriveEvolutionNotes([ev('tool.call_completed', { stage: 'skill_new', outcome: 'skip', note: '' })])).toEqual([]);
+    expect(deriveEvolutionNotes([ev('evolution.no_change', { stage: 'whatever', outcome: 'skip' }), ev('evolution.no_change', { stage: 'skill_new', outcome: 'maybe' }), ev('evolution.no_change', {}), noChange('profile_update', 'invalid', 'x')]).map(n => n.outcome)).toEqual(['invalid']);
+  });
+});
+
+// ─── 证据库全文入口（2026-12-25）：结果太长的工具调用在卡上带着证据编号，界面上可以按编号取全文 ─────
+
+describe('deriveRunView · 太长的工具结果带证据编号', () => {
+  it('tool.evidence_saved 落到对应调用的卡上（编号 + 字数）；别的调用不受影响', () => {
+    const events = [
+      ev('tool.call_started', { callId: 'c1', tool: 'http_fetch' }),
+      ev('tool.call_started', { callId: 'c2', tool: 'fs_read' }),
+      ev('tool.call_completed', { callId: 'c1', tool: 'http_fetch' }),
+      ev('tool.evidence_saved', { callId: 'c1', tool: 'http_fetch', evidenceId: 'ev-abc', chars: 709867 }),
+    ];
+    const cards = deriveRunView(events).toolCards;
+    expect(cards.find(c => c.callId === 'c1')!.evidence).toEqual({ id: 'ev-abc', chars: 709867 });
+    expect(cards.find(c => c.callId === 'c2')!.evidence).toBeUndefined();
+  });
+
+  it('载荷不成形（没有编号 / 编号不是字符串）→ 不挂；字数不是数字 → 记 0', () => {
+    // 一种情形一次调用、各自看结果（几种情形连着发的话，后一条会把前一条的痕迹盖掉，看不出中间挂错过）
+    const started = ev('tool.call_started', { callId: 'c1', tool: 'http_fetch' });
+    const evidenceOf = (event: ReturnType<typeof ev>) => deriveRunView([started, event]).toolCards[0].evidence;
+    expect(evidenceOf(ev('tool.evidence_saved', { callId: 'c1' }))).toBeUndefined(); // 没有编号
+    expect(evidenceOf(ev('tool.evidence_saved', { callId: 'c1', evidenceId: 42, chars: 5 }))).toBeUndefined(); // 编号不是字符串
+    expect(evidenceOf(ev('tool.evidence_saved', { callId: 'c9', evidenceId: 'ev-orphan', chars: 5 }))).toBeUndefined(); // 找不到对应的调用
+    expect(evidenceOf(ev('tool.evidence_saved', { callId: 'c1', evidenceId: 'ev-1', chars: '很多' }))).toEqual({ id: 'ev-1', chars: 0 }); // 字数不是数字 → 记 0
   });
 });

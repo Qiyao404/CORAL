@@ -5,6 +5,7 @@ import {
 } from 'lucide-react';
 import { api } from '../api/client';
 import { useI18n } from '../i18n';
+import { newOwnLineId, sessionOptions, type SessionOption } from './trigger-sessions';
 import { Tag } from '../components/ui';
 
 /**
@@ -331,8 +332,26 @@ function AddTriggerForm({ onAdd }: { onAdd: (payload: any) => void }) {
   const [kind, setKind] = useState<'interval' | 'cron' | 'webhook'>('interval');
   const [spec, setSpec] = useState('');
   const [goal, setGoal] = useState('');
-  const [sessionId, setSessionId] = useState('');
+  // 任务落在哪里（2026-12-25）：每次开新对话 / 接着某条已有会话继续 / 自己起一条对话线。
+  // 以前是手填会话 ID 的输入框——界面上根本看不到会话 ID，等于没法用
+  const [sessionMode, setSessionMode] = useState<'new' | 'existing' | 'own'>('new');
+  const [sessionPick, setSessionPick] = useState('');
+  const [ownLineId] = useState(() => newOwnLineId());
+  /** 可以续写的会话；null = 还没取 */
+  const [sessions, setSessions] = useState<SessionOption[] | null>(null);
+  const [sessionsFailed, setSessionsFailed] = useState(false);
   const [maxDuration, setMaxDuration] = useState('');
+
+  useEffect(() => {
+    if (sessionMode !== 'existing' || sessions !== null || sessionsFailed) return;
+    let stale = false;
+    api.listRuns({ limit: 100, hasSession: true, mode: 'free', summary: true })
+      .then(res => { if (!stale) setSessions(sessionOptions(res.items ?? [])); })
+      .catch(() => { if (!stale) setSessionsFailed(true); });
+    return () => { stale = true; };
+  }, [sessionMode, sessions, sessionsFailed]);
+
+  const targetSessionId = sessionMode === 'existing' ? sessionPick.trim() : sessionMode === 'own' ? ownLineId : '';
 
   return (
     <div className="glass rounded-xl border border-glass-border p-3 space-y-2 text-xs">
@@ -353,14 +372,36 @@ function AddTriggerForm({ onAdd }: { onAdd: (payload: any) => void }) {
       <textarea value={goal} onChange={e => setGoal(e.target.value)}
         placeholder={kind === 'webhook' ? t('connectors.goalWebhookPlaceholder') : t('connectors.goalPlaceholder')}
         className="w-full h-16 glass border border-glass-border rounded-lg px-2 py-1.5 outline-none focus:border-brand/40 resize-none" />
-      <input value={sessionId} onChange={e => setSessionId(e.target.value)}
-        placeholder={t('connectors.sessionIdPlaceholder')}
-        title={t('connectors.sessionIdHint')}
-        className="w-full glass border border-glass-border rounded-lg px-2 py-1.5 font-mono outline-none focus:border-brand/40" />
+      <div className="space-y-1" data-testid="trigger-session-target">
+        <div className="text-fg-muted">{t('connectors.sessionTargetLabel')}</div>
+        <select data-testid="trigger-session-mode" value={sessionMode} onChange={e => setSessionMode(e.target.value as any)}
+          className="w-full glass border border-glass-border rounded-lg px-2 py-1.5 cursor-pointer">
+          <option value="new">{t('connectors.sessionMode.new')}</option>
+          <option value="existing">{t('connectors.sessionMode.existing')}</option>
+          <option value="own">{t('connectors.sessionMode.own')}</option>
+        </select>
+        {sessionMode === 'existing' && (sessionsFailed ? (
+          <p className="text-status-warn">{t('connectors.sessionPickFailed')}</p>
+        ) : (
+          <>
+            <select data-testid="trigger-session-pick" value={sessionPick} onChange={e => setSessionPick(e.target.value)}
+              className="w-full glass border border-glass-border rounded-lg px-2 py-1.5 cursor-pointer">
+              <option value="">{t('connectors.sessionPickPlaceholder')}</option>
+              {(sessions ?? []).map(s => (
+                <option key={s.sessionId} value={s.sessionId}>
+                  {s.title || s.sessionId} · {new Date(s.lastAt).toLocaleDateString()}
+                </option>
+              ))}
+            </select>
+            {sessions !== null && sessions.length === 0 && <p className="text-fg-muted">{t('connectors.sessionPickEmpty')}</p>}
+          </>
+        ))}
+        {sessionMode === 'own' && <p className="text-fg-muted">{t('connectors.sessionMode.ownHint')}</p>}
+      </div>
       <input type="number" min={1} max={1440} value={maxDuration} onChange={e => setMaxDuration(e.target.value)}
         placeholder={t('connectors.maxDurationPlaceholder')} title={t('connectors.maxDurationHint')}
         className="w-full glass border border-glass-border rounded-lg px-2 py-1.5 outline-none focus:border-brand/40" />
-      <button onClick={() => onAdd({ name, kind, spec: spec || '', action: { mode: 'free', goal, ...(sessionId.trim() ? { sessionId: sessionId.trim() } : {}) }, maxDurationMin: maxDuration.trim() ? Number(maxDuration) : null })}
+      <button onClick={() => onAdd({ name, kind, spec: spec || '', action: { mode: 'free', goal, ...(targetSessionId ? { sessionId: targetSessionId } : {}) }, maxDurationMin: maxDuration.trim() ? Number(maxDuration) : null })}
         className="px-3 py-1.5 rounded-lg bg-brand text-white cursor-pointer hover:bg-brand-hover">{t('connectors.create')}</button>
     </div>
   );

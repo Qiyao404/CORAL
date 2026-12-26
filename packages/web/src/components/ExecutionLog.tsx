@@ -21,6 +21,8 @@ export interface ToolCardItem {
   inputPreview?: string;
   resultPreview?: string;
   error?: string;
+  /** 结果太长时全文存进了证据库：按编号可以取回来看 */
+  evidence?: { id: string; chars: number };
 }
 
 export interface TodoItem {
@@ -91,7 +93,7 @@ function describeAction(card: ToolCardItem, t: TFn): { icon: typeof FileText; te
 }
 
 /** 单条操作行 */
-function ActionRow({ card }: { card: ToolCardItem }) {
+function ActionRow({ card, onOpenEvidence }: { card: ToolCardItem; onOpenEvidence?: (e: { callId: string; evidenceId: string; chars: number }) => void }) {
   const { t } = useI18n();
   const [open, setOpen] = useState(false);
   const { icon: Icon, text } = describeAction(card, t);
@@ -124,7 +126,7 @@ function ActionRow({ card }: { card: ToolCardItem }) {
         </span>
 
         {/* 展开箭头 */}
-        {(card.inputPreview || card.resultPreview || card.error) && (
+        {(card.inputPreview || card.resultPreview || card.error || (card.evidence && onOpenEvidence)) && (
           <span className="shrink-0 mt-[2px]">
             {open ? <ChevronDown className="w-3 h-3 text-fg-muted" /> : <ChevronRight className="w-3 h-3 text-fg-disabled group-hover:text-fg-muted" />}
           </span>
@@ -146,6 +148,16 @@ function ActionRow({ card }: { card: ToolCardItem }) {
               <pre className="bg-bg-elev/60 border border-glass-border/50 rounded px-2 py-1 text-[10px] font-mono text-fg-secondary overflow-auto max-h-36 whitespace-pre-wrap break-all">{card.resultPreview}</pre>
             </div>
           )}
+          {card.evidence && onOpenEvidence && (
+            <button
+              type="button"
+              data-testid={`evidence-open-${card.callId}`}
+              onClick={() => onOpenEvidence({ callId: card.callId, evidenceId: card.evidence!.id, chars: card.evidence!.chars })}
+              className="text-[10px] text-brand hover:text-brand-hover hover:underline cursor-pointer"
+            >
+              {t('execlog.viewEvidence', { n: card.evidence.chars })}
+            </button>
+          )}
           {card.error && <p className="text-[10px] text-status-danger bg-status-danger/5 border border-status-danger/20 rounded px-2 py-1">{card.error}</p>}
         </div>
       </Fold>
@@ -154,10 +166,12 @@ function ActionRow({ card }: { card: ToolCardItem }) {
 }
 
 /** 主组件：任务清单 + 操作时间线 */
-export function ExecutionLogView({ todos, toolCards, running }: {
+export function ExecutionLogView({ todos, toolCards, running, onOpenEvidence }: {
   todos: TodoItem[];
   toolCards: ToolCardItem[];
   running?: boolean;
+  /** 点"查看全文"：把证据编号交给页面去取全文（不给就不显示这个入口） */
+  onOpenEvidence?: (e: { callId: string; evidenceId: string; chars: number }) => void;
 }) {
   const { t } = useI18n();
   const scrollRef = useRef<HTMLDivElement | null>(null);
@@ -210,7 +224,7 @@ export function ExecutionLogView({ todos, toolCards, running }: {
           </div>
           <div ref={scrollRef} className="space-y-0 max-h-none">
             {toolCards.map(card => (
-              <ActionRow key={card.callId} card={card} />
+              <ActionRow key={card.callId} card={card} onOpenEvidence={onOpenEvidence} />
             ))}
           </div>
         </div>

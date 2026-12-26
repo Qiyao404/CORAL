@@ -4,6 +4,7 @@ import type { FilesystemSkillRegistry } from '../skill-runtime/filesystem-regist
 import type { SkillExecutor } from '../skill-runtime/skill-executor.js';
 import { resolveArtifactPath } from '../skill-runtime/artifact-path.js';
 import { platformConfig } from '../services/config.js';
+import type { SkillAdoptionRecord } from '../services/skill-adoption-store.js';
 import {
   writeSkillAtomic,
   moveToTrash,
@@ -24,7 +25,9 @@ import {
 export function registerSkillRoutes(
   app: FastifyInstance,
   registry: FilesystemSkillRegistry,
-  executor: SkillExecutor
+  executor: SkillExecutor,
+  /** 可选的旁路数据：技能的采纳记录（版本历史接口一并返回）；不给就没有 */
+  opts: { listAdoptions?: (skillName: string) => SkillAdoptionRecord[] } = {},
 ) {
   // 列表
   app.get('/api/skills', async (request) => {
@@ -232,7 +235,7 @@ export function registerSkillRoutes(
     }
   });
 
-  // 版本历史（演化提议的安全网）：.history/ 各版本 + 与当前内容的 unified diff
+  // 版本历史（演化提议的安全网）：.history/ 各版本 + 与当前内容的 unified diff；采纳记录（为什么采纳某一版）另列
   app.get('/api/skills/:name/history', async (request, reply) => {
     const { name } = request.params as any;
     try {
@@ -242,7 +245,7 @@ export function registerSkillRoutes(
     }
     const { listHistory } = await import('../services/skill-history-service.js');
     const r = listHistory(platformConfig.skillsDir, name);
-    return { skill: name, versions: r.versions, currentChars: r.current.length };
+    return { skill: name, versions: r.versions, currentChars: r.current.length, adoptions: opts.listAdoptions?.(name) ?? [] };
   });
 
   // 回滚到指定历史版本（当前版本自动备份进 .history/ — 回滚本身可回滚）

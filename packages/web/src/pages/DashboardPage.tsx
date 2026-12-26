@@ -4,6 +4,7 @@ import { taskPath } from '../hooks/session-select';
 import { Activity, AlertTriangle, Plus, ArrowRight, Cpu, Sparkles, Workflow } from 'lucide-react';
 import { api } from '../api/client';
 import { Card, Tag, EmptyState, Skeleton } from '../components/ui';
+import { PendingDecisions } from '../components/PendingDecisions';
 import { useI18n } from '../i18n';
 
 interface Stats {
@@ -108,6 +109,8 @@ export default function DashboardPage() {
         </div>
       )}
 
+      {/* 等你拍板（2026-12-25）：等你审批 / 等你回答 / 等你裁决 / 触发器失败，列在一处；没事的时候不显示 */}
+      <PendingDecisions />
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4 mb-8">
         <StatCard title={t('dashboard.totalTasks')} value={stats?.tasks.total || 0} subtitle={t('dashboard.allTasks')} icon={<Workflow className="w-6 h-6" />} />
         <StatCard

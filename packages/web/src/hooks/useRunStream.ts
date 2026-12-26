@@ -188,6 +188,8 @@ export function deriveRunView(events: RunEventItem[]) {
     inputPreview?: string;
     resultPreview?: string;
     error?: string;
+    /** 结果太长时全文存进了证据库（tool.evidence_saved）：{ 编号, 字数 }——模型只拿到摘要，界面可以按编号取全文 */
+    evidence?: { id: string; chars: number };
   }> = [];
   /** alwaysConfirm = 必须人工确认的审批（每次都要用户本人批准，不吃"总是允许"） */
   const pendingApprovals: Array<{ approvalId: string; tool: string; diff: string | null; input: any; alwaysConfirm?: boolean }> = [];
@@ -231,6 +233,11 @@ export function deriveRunView(events: RunEventItem[]) {
       case 'tool.result_preview': {
         const card = [...toolCards].reverse().find(c => c.callId === p.callId);
         if (card) card.resultPreview = p.preview;
+        break;
+      }
+      case 'tool.evidence_saved': {
+        const card = [...toolCards].reverse().find(c => c.callId === p.callId);
+        if (card && typeof p.evidenceId === 'string' && p.evidenceId) card.evidence = { id: p.evidenceId, chars: Number(p.chars) || 0 };
         break;
       }
       case 'tool.approval_required':
@@ -288,6 +295,82 @@ export function deriveThinking(events: RunEventItem[], runStatus: string | null)
     return { since: eventTime(ev), step: Number(ev.payload?.step ?? 0) };
   }
   return null;
+}
+
+export interface UndeliveredInput {
+  inputId: string;
+  chars: number;
+  /** 用户当时写的话（收下的事件里带了正文才有）；没带 → undefined */
+  content?: string;
+}
+
+/**
+ * 没送达的用户补充（2026-12-25）：任务中断或结束时，收下了却没交给模型的话。
+ * 服务端发 run.user_input_undelivered（只列编号 / 字数）；正文去"收下"的事件（run.user_input_received）里按编号取回。
+ * 没有这条事件 → 空。
+ */
+export function deriveUndeliveredInputs(events: RunEventItem[]): UndeliveredInput[] {
+  /** 收下的事件：编号 → 字数与正文（正文在开关关掉时没有） */
+  const received = new Map<string, { chars: number; content?: string }>();
+
+  const out: UndeliveredInput[] = [];
+  const seen = new Set<string>();
+  for (const ev of events) {
+    const p = ev.payload ?? {};
+    if (ev.type === 'run.user_input_received' && typeof p.inputId === 'string') {
+      received.set(p.inputId, { chars: Number(p.chars) || 0, ...(typeof p.content === 'string' ? { content: p.content } : {}) });
+    } else if (ev.type === 'run.user_input_undelivered' && Array.isArray(p.inputs)) {
+
+      for (const item of p.inputs as Array<{ inputId?: unknown; chars?: unknown }>) {
+        const inputId = typeof item?.inputId === 'string' ? item.inputId : '';
+        if (!inputId || seen.has(inputId)) continue;
+        seen.add(inputId);
+        // 字数以"收下"的那条为准（原始记录）；找不到它（更早的事件被淘汰）才用这条事件里给的
+        const original = received.get(inputId);
+        out.push({
+          inputId,
+          chars: original?.chars ?? (Number(item.chars) || 0),
+          ...(original?.content !== undefined ? { content: original.content } : {}),
+        });
+      }
+    }
+  }
+  return out;
+}
+
+/** 复盘"看过但决定不改"的一条留痕（服务端事件 evolution.no_change 的载荷） */
+export interface EvolutionNoChangeNote {
+  /** 哪个阶段说的：技能修订 / 新技能 / 画像 */
+  stage: 'skill_revision' | 'skill_new' | 'profile_update';
+  /** skip = 模型看过轨迹，认为证据不支持改动；invalid = 给了稿但没过校验 */
+  outcome: 'skip' | 'invalid';
+  /** skip：模型的话（可空）；invalid：没过校验的原因 */
+  note: string;
+  skillName?: string;
+}
+
+const NO_CHANGE_STAGES = new Set(['skill_revision', 'skill_new', 'profile_update']);
+
+/**
+ * 复盘留痕（2026-12-25）：任务跑完后，模型看过这次的过程、决定不改。服务端发 evolution.no_change。
+ * 按事件顺序列出；阶段或结论对不上的载荷跳过（不让界面因为一条坏事件崩掉）。没有这种事件 → 空。
+ */
+export function deriveEvolutionNotes(events: RunEventItem[]): EvolutionNoChangeNote[] {
+  const out: EvolutionNoChangeNote[] = [];
+  for (const ev of events) {
+    if (ev.type !== 'evolution.no_change') continue;
+    const p = ev.payload ?? {};
+    const stage = String(p.stage ?? '');
+    const outcome = String(p.outcome ?? '');
+    if (!NO_CHANGE_STAGES.has(stage) || (outcome !== 'skip' && outcome !== 'invalid')) continue;
+    out.push({
+      stage: stage as EvolutionNoChangeNote['stage'],
+      outcome,
+      note: typeof p.note === 'string' ? p.note : '',
+      ...(typeof p.skillName === 'string' && p.skillName ? { skillName: p.skillName } : {}),
+    });
+  }
+  return out;
 }
 
 /** 估算费用的写法：金额小的时候多留一两位小数，免得四舍五入之后显示成 $0.0000 */

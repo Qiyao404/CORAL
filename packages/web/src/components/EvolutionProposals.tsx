@@ -13,6 +13,7 @@ import { SkillChangeDialog } from './SkillChangeDialog';
  * 技能类提议（2026-12-21）：「看改动说明」打开六点说明（改什么 / 为什么 / 有什么影响 / 风险 / 怎么恢复 / 要不要确认），
  * 看完点「确认采纳」才落盘——不让用户在不知道改了什么的情况下点"接受"。卡片上先用一句话给出结论
  * （模型看得到的部分变不变）和要注意的项数。「拒绝」照旧一键：拒绝不改任何东西。
+ * 「确认采纳」旁可以填一句"为什么采纳"（可留空，2026-12-25）：随采纳后的那一版技能一起保存。
  */
 
 type Kind = 'skill_revision' | 'skill_new' | 'profile_update' | 'memory_rewrite';
@@ -36,6 +37,8 @@ interface Proposal {
   content: unknown;
   /** 经验条目（cue/lesson/evidence/confidence）—— 存量提议可能没有 */
   experience?: Experience;
+  /** 过期：经验是对着旧版技能写的，技能起草后改过（服务端现算；老提议没有这个字段 = 无从判断） */
+  experienceStale?: boolean;
   status: string;
   createdAt: string;
 }
@@ -81,12 +84,13 @@ export function EvolutionProposals({ kinds }: { kinds: Kind[] }) {
   };
   useEffect(() => { load(); }, []);
 
-  const decide = async (id: string, accept: boolean) => {
+  const decide = async (id: string, accept: boolean, reason = '') => {
     setBusy(id);
     setMessage('');
     setDecideError(null);
     try {
-      const r = await api.decideEvolutionProposal(id, accept);
+      // 没填理由就不带 reason：请求的形状与从前一致
+      const r = reason ? await api.decideEvolutionProposal(id, accept, { reason }) : await api.decideEvolutionProposal(id, accept);
       setMessage(r.message ?? '');
       setReviewing(null);
       await load();
@@ -157,6 +161,9 @@ export function EvolutionProposals({ kinds }: { kinds: Kind[] }) {
                         <span>{t('evo.experienceTitle')}</span>
                         <span className="ml-auto">{t('evo.confidence')}: {Math.round(p.experience.confidence * 100)}%</span>
                       </div>
+                      {p.experienceStale === true && (
+                        <p className="mb-1 text-status-warn" data-testid={`evo-stale-${p.id}`}>{t('evo.stale')}</p>
+                      )}
                       <div className="grid grid-cols-[auto_1fr] gap-x-2 gap-y-0.5">
                         <span className="text-fg-disabled">{t('evo.cue')}</span><span className="text-fg-secondary">{p.experience.cue}</span>
                         <span className="text-fg-disabled">{t('evo.lesson')}</span><span className="text-fg-secondary">{p.experience.lesson}</span>
@@ -206,11 +213,12 @@ export function EvolutionProposals({ kinds }: { kinds: Kind[] }) {
             rationale={reviewing.rationale}
             experience={reviewing.experience}
             explanation={state && 'explanation' in state ? state.explanation : null}
+            stale={reviewing.experienceStale === true}
             error={state && 'error' in state ? state.error : null}
             decideError={decideError}
             busy={busy === reviewing.id}
             onClose={() => { setReviewing(null); setDecideError(null); }}
-            onConfirm={() => decide(reviewing.id, true)}
+            onConfirm={reason => decide(reviewing.id, true, reason)}
             onRetry={() => {
               setExplains(prev => { const next = { ...prev }; delete next[reviewing.id]; return next; });
               void loadExplain([reviewing]);

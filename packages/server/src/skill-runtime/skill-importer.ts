@@ -8,6 +8,7 @@ import { join, resolve, basename, relative } from 'path';
 import matter from 'gray-matter';
 import { validateSkillName } from './skill-writer.js';
 import { droppedEffectDeclarations, readSkillFrontmatter, effectsDroppedMessage } from './skill-effects.js';
+import { findSecretShape, secretLikeFileName, TEST_FILE } from '../security/secret-shapes.js';
 import type { SkillSource } from '../types/index.js';
 
 const execFileAsync = promisify(execFile);
@@ -21,6 +22,7 @@ const execFileAsync = promisify(execFile);
  *  · 附属文件（scripts/ / 参考文档 / 任何资源）完整迁移，目录原子换入（.history 备份）
  *  · 兼容性报告：映射结果 + 警告（scripts/ 未接线等）+ 冲突跳过/覆盖
  *  · 源：本地技能目录 / 含多个技能的父目录 / git URL（支持 GitHub tree 子路径）
+ *  · 导入前查密钥（2026-12-25）：文件名一看就像密钥的、正文里有密钥形态的 → 这个技能拒收，什么都没写入
  */
 
 export interface ImportOptions {
@@ -30,6 +32,8 @@ export interface ImportOptions {
   overwrite?: boolean;
   /** 明确允许覆盖时丢掉效果声明（accepts_code / sandboxed / brings_external_content）；缺省不允许，该技能导入失败 */
   allowEffectDrop?: boolean;
+  /** 确认是误报、确实要导入带密钥形态文件的技能；缺省不允许，该技能导入失败 */
+  allowSecrets?: boolean;
 }
 
 export interface ImportReport {
@@ -51,6 +55,79 @@ const MAX_SKILLS_PER_IMPORT = 50;
 const MAX_AUX_FILES = 200;
 const MAX_TOTAL_BYTES = 10 * 1024 * 1024;
 const SKIP_ENTRIES = new Set(['.git', 'node_modules', '__pycache__', '.history']);
+/** 查密钥时单个文本文件的上限：超过的不查正文，但要留一条提醒（不悄悄放过） */
+const MAX_SECRET_SCAN_BYTES = 1024 * 1024;
+/** 一个技能里最多报几处（报错别刷屏；有一处就已经拒收了） */
+const MAX_SECRET_HITS = 20;
+
+// ─── 导入前查密钥（2026-12-25）──────────────────────────────────────────
+
+export interface SecretHitInSkill {
+  /** 相对技能目录的路径（正斜杠） */
+  file: string;
+  category: string;
+  /** 正文里的行号；按文件名判定的没有 */
+  line?: number;
+}
+
+/**
+ * 技能目录里疑似密钥的文件。判法与仓库公开内容体检同源（security/secret-shapes.ts）：
+ *  · 文件名一看就像密钥的（.env、*.pem、*.key、id_rsa 这类）→ 不看内容直接算——模板与样例（.env.example）不算，但内容照样查；
+ *  · 文本文件的正文里有密钥形态 → 算，记行号；二进制文件不查正文；
+ *  · 测试文件不查正文（测试里要有长得像密钥的假值），但文件名那一条照样管。
+ * 只返回"哪个文件、哪一行、哪一类"，绝不带命中的内容。超过上限没查的大文件，往 warnings 里记一条。
+ */
+export function findSecretsInSkillDir(skillDir: string, warnings: string[] = []): SecretHitInSkill[] {
+  const found: SecretHitInSkill[] = [];
+  let full = false;
+  const walk = (dir: string): void => {
+    if (full) return;
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      if (SKIP_ENTRIES.has(entry.name) || entry.name.startsWith('.tmp.import.')) continue;
+      const abs = join(dir, entry.name);
+      if (entry.isDirectory()) {
+        walk(abs);
+        if (full) return;
+        continue;
+      }
+      if (!entry.isFile()) continue;
+      const rel = relative(skillDir, abs).replace(/\\/g, '/');
+      const byName = secretLikeFileName(entry.name);
+      if (byName) {
+        found.push({ file: rel, category: byName });
+      } else if (!TEST_FILE.test(rel)) {
+        const size = statSync(abs).size;
+        if (size > MAX_SECRET_SCAN_BYTES) {
+          warnings.push(`${rel} 超过 ${MAX_SECRET_SCAN_BYTES / 1024 / 1024}MB，未查密钥`);
+        } else {
+          const text = readTextIfText(abs);
+          const hit = text === null ? null : findSecretShape(text);
+          if (hit) found.push({ file: rel, category: hit.category, line: hit.line });
+        }
+      }
+      if (found.length >= MAX_SECRET_HITS) { full = true; return; }
+    }
+  };
+  walk(skillDir);
+  return found;
+}
+
+/** 文本才读（开头 8000 字节里有 NUL 的当二进制，返回 null） */
+function readTextIfText(abs: string): string | null {
+  const buf = readFileSync(abs);
+  for (let i = 0; i < Math.min(buf.length, 8000); i++) if (buf[i] === 0) return null;
+  return buf.toString('utf-8');
+}
+
+/** 拒收时的话：说清哪个文件、哪一行、哪一类、怎么办——不带命中的内容 */
+export function secretsFoundMessage(skillName: string, hits: readonly SecretHitInSkill[]): string {
+  const lines = hits.slice(0, MAX_SECRET_HITS).map(h => `  - ${h.file}${h.line ? ` 第 ${h.line} 行` : ''}（${h.category}）`);
+  return [
+    `技能 "${skillName}" 里有疑似密钥的文件，已拒收（什么都没有写入）：`,
+    ...lines,
+    '确认是误报、确实要导入：加 --allow-secrets（接口里 allowSecrets: true）。',
+  ].join('\n');
+}
 
 // ─── git 源解析（离线可测） ───────────────────────────────────────────
 
@@ -334,6 +411,18 @@ function importOne(skillDir: string, options: ImportOptions, originalSource: str
     if (dropped.length > 0) {
       report.status = 'failed';
       report.error = effectsDroppedMessage(name, dropped);
+      return report;
+    }
+  }
+
+  // 导入前查密钥（2026-12-25）：技能库是模型与脚本都够得着的地方，带密钥的文件不往里放
+  if (options.allowSecrets) {
+    report.warnings.push('allowSecrets：未查密钥——确认这个技能包里没有密钥文件、脚本里没有写死的密钥');
+  } else {
+    const secrets = findSecretsInSkillDir(skillDir, report.warnings);
+    if (secrets.length > 0) {
+      report.status = 'failed';
+      report.error = secretsFoundMessage(name, secrets);
       return report;
     }
   }

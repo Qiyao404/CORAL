@@ -29,4 +29,6 @@ export const zh: Record<string, string> = {
   'execlog.stepsTitle': '操作步骤',
   'execlog.stepCount': '{n} 步',
   'execlog.waitingAgent': '等待 agent 开始执行…',
+  // 结果太长时全文在证据库里（2026-12-25）
+  'execlog.viewEvidence': '查看全文（{n} 字，模型只拿到了摘要）',
 };

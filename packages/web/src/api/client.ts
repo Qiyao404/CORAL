@@ -6,6 +6,20 @@ export type ExplainNoticeCode =
   | 'PARAM_ADDED' | 'PARAM_REMOVED' | 'PARAM_NOT_READ_BY_SCRIPT' | 'EFFECT_ADDED' | 'EFFECT_REMOVED'
   | 'DESCRIPTION_TOO_LONG' | 'SCRIPT_ENTRY_CHANGED' | 'SCRIPT_MISSING' | 'VERSION_UNCHANGED';
 export interface ExplainNotice { code: ExplainNoticeCode; level: 'info' | 'warn'; params?: Record<string, string> }
+/** 技能采纳记录：采纳一份技能提议时填的理由，和采纳后是哪一版（版本号 + 清单哈希）绑在一起 */
+export interface SkillAdoption {
+  skillName: string;
+  kind: 'skill_revision' | 'skill_new';
+  proposalId: string;
+  runId: string;
+  decidedAt: string;
+  /** 用户填的采纳理由（可空） */
+  reason: string;
+  version: string;
+  contentHash: string;
+  previousVersion: string | null;
+  backupFile: string | null;
+}
 /** 采纳之前平台算出来的事实：模型看得到的部分变了没有、清单各部分的变化、风险、怎么回滚 */
 export interface SkillChangeExplanation {
   kind: 'skill_revision' | 'skill_new';
@@ -120,12 +134,14 @@ export const api = {
 
   // 演化提议（技能修订/新技能/画像 — 自进化闭环的人审面）
   getEvolutionProposals: (status?: 'pending' | 'accepted' | 'rejected') =>
-    request<{ items: Array<{ id: string; kind: 'skill_revision' | 'skill_new' | 'profile_update'; runId: string; skillName?: string; rationale: string; content: unknown; status: string; createdAt: string }>; pending: number }>(
+    // experienceStale：经验条目带的技能指纹和现在的技能对不上（起草后技能改过）；老提议没有这个字段
+    request<{ items: Array<{ id: string; kind: 'skill_revision' | 'skill_new' | 'profile_update'; runId: string; skillName?: string; rationale: string; content: unknown; status: string; createdAt: string; experienceStale?: boolean }>; pending: number }>(
       `/evolution/proposals${status ? `?status=${status}` : ''}`),
-  decideEvolutionProposal: (id: string, accept: boolean) =>
+  /** reason：裁决时填的一句理由（可留空）。没填就不带这个键——服务端收到的形状与从前一致 */
+  decideEvolutionProposal: (id: string, accept: boolean, opts?: { reason?: string }) =>
     request<{ ok: boolean; message: string }>(`/evolution/proposals/${id}/decide`, {
       method: 'POST',
-      body: JSON.stringify({ accept }),
+      body: JSON.stringify(opts?.reason ? { accept, reason: opts.reason } : { accept }),
     }),
   /** 技能提议的改动说明：采纳之前给用户看的事实（平台算出来的，只读） */
   getEvolutionProposalExplanation: (id: string) =>
@@ -133,7 +149,8 @@ export const api = {
 
   // 技能版本历史与回滚（演化提议的安全网）
   getSkillHistory: (name: string) =>
-    request<{ skill: string; currentChars: number; versions: Array<{ file: string; mtime: string; content: string; diff: string }> }>(`/skills/${name}/history`),
+    // adoptions：这个技能的采纳记录（老服务端不返回这个字段 → 当作没有）
+  request<{ skill: string; currentChars: number; versions: Array<{ file: string; mtime: string; content: string; diff: string; origin?: string }>; adoptions?: SkillAdoption[] }>(`/skills/${name}/history`),
   rollbackSkill: (name: string, file: string) =>
     request<{ ok: boolean; restoredFrom: string; backedUpAs: string; note?: string }>(`/skills/${name}/rollback`, {
       method: 'POST',
@@ -355,6 +372,8 @@ export const api = {
   listResumable: () => request<any>('/runs/graph/resumable'),
   resumeRun: (runId: string) => request<any>(`/runs/${runId}/resume`, { method: 'POST' }),
   listPendingApprovals: () => request<any>('/approvals/pending'),
+  /** 跨任务的待回答问题（控制台"等你拍板"）：只列"等你处理"的任务里还没答的 */
+  listPendingQuestions: () => request<{ items: Array<{ runId: string; goal: string; sessionId: string | null; questionId: string; question: string; options: unknown[]; allowMultiple: boolean }> }>('/questions/pending'),
   // ─── 上下文用量 ────────────────────────────────────────────
   getSessionContextUsage: (sessionId: string) => request<any>(`/sessions/${sessionId}/context-usage`),
   // ─── 个人画像 ───────────────────────────────────────────
@@ -378,6 +397,10 @@ export const api = {
   listTriggers: () => request<any>('/triggers'),
   // ─── M4-1：Time-Travel ───────────────────────────────────
   getRunCheckpoints: (runId: string) => request<any>(`/runs/${runId}/checkpoints`),
+  /** 证据库里的一条记录（工具结果太长时存的全文），按页取 */
+  getRunEvidence: (runId: string, evidenceId: string, offset = 0, limit = 60000) =>
+    request<{ record: { id: string; tool: string; chars: number }; page: string; offset: number; limit: number; hasMore: boolean }>(
+      `/runs/${runId}/evidence/${encodeURIComponent(evidenceId)}?offset=${offset}&limit=${limit}`),
   forkRun: (runId: string, fromSeq: number, instruction?: string) =>
     request<any>(`/runs/${runId}/fork`, {
       method: 'POST',
@@ -388,6 +411,14 @@ export const api = {
     request<any>('/triggers', { method: 'POST', body: JSON.stringify(payload) }),
   setTriggerLimit: (id: string, maxDurationMin: number | null) =>
     request<any>(`/triggers/${id}`, { method: 'PATCH', body: JSON.stringify({ maxDurationMin }) }),
+  /** 所有触发器的执行记录合在一起（新的在前）；status 可筛 */
+  listAllTriggerExecutions: (opts: { limit?: number; status?: 'started' | 'skipped' | 'failed' | 'timed_out' } = {}) => {
+    const qs = new URLSearchParams();
+    if (opts.limit) qs.set('limit', String(opts.limit));
+    if (opts.status) qs.set('status', opts.status);
+    return request<{ items: Array<{ id: string; scheduleId: string; triggerName: string; triggerEnabled: boolean; firedAt: string; runId: string | null; status: string; detail: string | null; durationMs: number | null }> }>(
+      `/triggers/executions${qs.toString() ? `?${qs}` : ''}`);
+  },
   listTriggerExecutions: (id: string, limit = 20) =>
     request<{ items: Array<{ firedAt: string; runId: string | null; status: string; detail: string | null }> }>(`/triggers/${id}/executions?limit=${limit}`),
   toggleTrigger: (id: string, enabled: boolean) =>

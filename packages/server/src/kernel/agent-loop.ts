@@ -74,6 +74,11 @@ export function approvalDeniedMessage(toolName: string, decision: ApprovalDecisi
   return decision.reason ? `${head}。用户拒绝了这次调用，说明：${decision.reason}` : head;
 }
 
+/**
+ * 步边界注入邮箱里的一条消息。inputId：用户补充的编号（2026-12-25）——送达回执原样带回去，
+ * 运行引擎用它对台账（收下了 / 送达了）；队友消息与平台提示没有。
+ */
+export interface InboxMessage { from: string; content: string; kind?: 'user' | 'system'; inputId?: string }
 export interface AgentLoopOptions {
   runId: string;
   agentId: string;
@@ -94,7 +99,7 @@ export interface AgentLoopOptions {
    * 提示（前缀 [system note] — 它不是用户说的话，不借用用户补充的外壳）；
    * 缺省为 teammate 消息（原格式）。
    */
-  pollInbox?: () => Array<{ from: string; content: string; kind?: 'user' | 'system' }> | Promise<Array<{ from: string; content: string; kind?: 'user' | 'system' }>>;
+  pollInbox?: () => Array<InboxMessage> | Promise<Array<InboxMessage>>;
   takeReportRequest?: () => boolean;
   /** 记忆 nudge 周期（步）：长任务进行中提醒持久化可复用知识；默认 12，0 = 关闭，最多提醒 2 次 */
   memoryNudgeEvery?: number;
@@ -1210,7 +1215,7 @@ export class AgentLoop {
   }
 
   /** 邮箱消息（pollInbox 的元素形态） */
-  private async peekInbox(): Promise<Array<{ from: string; content: string; kind?: 'user' | 'system' }>> {
+  private async peekInbox(): Promise<Array<InboxMessage>> {
     if (!this.options.pollInbox) return [];
     try {
       return await this.options.pollInbox();
@@ -1220,7 +1225,7 @@ export class AgentLoop {
   }
 
   /** 把取出的消息注入历史并留事件（三类前缀：用户补充 / 平台提示 / 队友消息） */
-  private injectInbox(messages: ChatMessage[], incoming: Array<{ from: string; content: string; kind?: 'user' | 'system' }>): void {
+  private injectInbox(messages: ChatMessage[], incoming: Array<InboxMessage>): void {
     for (const msg of incoming) {
       messages.push({ role: 'user', content: inboxText(msg) });
       this.emit(
@@ -1229,6 +1234,7 @@ export class AgentLoop {
           to: this.options.agentId,
           ...(msg.kind ? {} : { from: msg.from }),
           chars: msg.content.length,
+          ...(msg.inputId ? { inputId: msg.inputId } : {}),
         },
       );
     }
@@ -1246,7 +1252,7 @@ export class AgentLoop {
    * 直接删邮箱，消息凭空消失）。调用方必须保证：取出来的消息要么被注入、要么走到这里，
    * 不存在"取了却两边都不去"的第三种下场。
    */
-  private appendUndelivered(finalContent: string, incoming: Array<{ from: string; content: string; kind?: 'user' | 'system' }>): string {
+  private appendUndelivered(finalContent: string, incoming: Array<InboxMessage>): string {
     if (incoming.length === 0) return finalContent;
     this.emit('loop.inbox_undelivered', {
       count: incoming.length,
@@ -1528,7 +1534,7 @@ function preview(input: unknown): string {
 }
 
 /** 邮箱消息 → 注入历史时的文本（三类前缀：用户补充 / 平台提示 / 队友消息） */
-function inboxText(msg: { from: string; content: string; kind?: 'user' | 'system' }): string {
+function inboxText(msg: InboxMessage): string {
   if (msg.kind === 'user') return `[user follow-up]\n${msg.content}`;
   if (msg.kind === 'system') return `[system note]\n${msg.content}`;
   return `[teammate message from ${msg.from}]\n${msg.content}`;

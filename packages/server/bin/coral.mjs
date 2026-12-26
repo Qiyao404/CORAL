@@ -4,9 +4,9 @@
  * 自检：端口占用 / 数据库可写 / 模型配置（缺 key 提示 demo 模式）→ 拉起 server。
  */
 import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync, openSync, closeSync, unlinkSync } from 'node:fs';
+import { existsSync, mkdirSync, openSync, closeSync, unlinkSync, readFileSync } from 'node:fs';
 import { join, dirname, isAbsolute } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createServer } from 'node:net';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -15,6 +15,25 @@ const distIndex = join(serverRoot, 'dist', 'index.js');
 
 const log = (icon, msg) => console.log(`${icon} ${msg}`);
 const fail = (msg) => { console.error(`✗ ${msg}`); process.exit(1); };
+
+/**
+ * 与服务同一份配置（2026-12-25）：工作目录换成 packages/server（服务就是这么启动的），加载同一份编译后的配置模块，
+ * 读同一份 .env。以前启动器的自检看 packages/server/data、急停命令看仓库根 data/，各看各的；
+ * .env 里用 DATABASE_PATH 指到别处时，看的就是另一份。构建产物不在 → null（调用方退回"仓库根 data/"的老取法）。
+ */
+async function loadServerConfig() {
+  const configPath = join(serverRoot, 'dist', 'services', 'config.js');
+  if (!existsSync(configPath)) return null;
+  const cwd = process.cwd();
+  try {
+    process.chdir(serverRoot);
+    return await import(pathToFileURL(configPath).href);
+  } catch {
+    return null;
+  } finally {
+    process.chdir(cwd);
+  }
+}
 
 // ── 子命令：coral doctor（健康自检，不启动服务）──
 if (process.argv[2] === 'doctor') {
@@ -39,11 +58,13 @@ if (process.argv[2] === 'install') {
   const source = process.argv[3];
   const repoRoot = join(serverRoot, '..', '..');
   if (!source) {
-    fail('用法: coral install <npm:包名 | git URL | 本地目录> [--overwrite] [--allow-effect-drop]');
+    fail('用法: coral install <npm:包名 | git URL | 本地目录> [--overwrite] [--allow-effect-drop] [--allow-secrets]');
   }
   const overwrite = process.argv.includes('--overwrite');
   // 覆盖已有的技能时，新版清单不许丢掉效果声明（接收模型代码 / 沙箱 / 带回外部内容）；确实要去掉才加这个参数
   const allowEffectDrop = process.argv.includes('--allow-effect-drop');
+  // 技能包里有疑似密钥的文件 → 拒收（什么都没写入）；确认是误报才加这个参数
+  const allowSecrets = process.argv.includes('--allow-secrets');
   const distImporter = join(serverRoot, 'dist', 'skill-runtime', 'skill-importer.js');
   if (!existsSync(distImporter)) {
     fail(`构建产物缺失: ${distImporter}\n  请先运行: npm run build -w packages/server`);
@@ -53,7 +74,7 @@ if (process.argv[2] === 'install') {
     const skillsDir = process.env.SKILLS_DIR && isAbsolute(process.env.SKILLS_DIR)
       ? process.env.SKILLS_DIR
       : join(repoRoot, 'skills');
-    const reports = await importSkills(source, { skillsDir, overwrite, allowEffectDrop });
+    const reports = await importSkills(source, { skillsDir, overwrite, allowEffectDrop, allowSecrets });
     for (const r of reports) {
       const icon = r.status === 'imported' ? '✓' : r.status === 'skipped' ? '·' : '✗';
       console.log(`${icon} ${r.skillName ?? '—'} → ${r.status}${r.error ? ` — ${r.error}` : ''}`);
@@ -72,9 +93,9 @@ if (process.argv[2] === 'install') {
 }
 
 // ── 子命令：coral pause / resume（ESTOP 急停哨兵）──
-// 注意：数据目录 = 仓库根 data/（与 server 的 PROJECT_ROOT 解析一致 —
-// 此前写到 packages/server/data 曾导致拉闸不生效）
-const dataRoot = join(serverRoot, '..', '..', 'data');
+// 哨兵在"数据库所在目录"下（服务按 DATABASE_PATH 解析出来的那个目录）。默认就是仓库根 data/
+//（此前写到 packages/server/data 曾导致拉闸不生效）；.env 把数据库指到别处时跟着走。
+const dataRoot = (await loadServerConfig())?.DATA_DIR?.dataDir ?? join(serverRoot, '..', '..', 'data');
 if (process.argv[2] === 'pause') {
   const reason = process.argv.slice(3).join(' ').trim();
   const file = join(dataRoot, 'ESTOP');
@@ -111,11 +132,16 @@ if (process.argv[2] === 'compact') {
   }
 }
 
-// ── 自检 1：构建产物 ──
+// ── 自检 1：构建产物（顺带打印构建身份：哪一版提交、什么时候构建的——和启动后健康接口报的是同一份）──
 if (!existsSync(distIndex)) {
   fail(`server 构建产物缺失: ${distIndex}\n  请先运行: npm run build -w packages/server`);
 }
-log('✓', 'server 构建产物就绪');
+let build = null;
+try { build = JSON.parse(readFileSync(join(serverRoot, 'dist', 'build-info.json'), 'utf8')); } catch { build = null; }
+const buildText = build && typeof build.commit === 'string' && /^[0-9a-f]{7,40}$/.test(build.commit.trim())
+  ? `构建 ${build.commit.trim().slice(0, 7)}${build.dirty === true ? '（含未提交的改动）' : ''}${build.builtAt ? ` · ${build.builtAt}` : ''}`
+  : '构建身份缺失（构建时没跑 scripts/write-build-info.mjs）';
+log('✓', `server 构建产物就绪（${buildText}）`);
 
 // ── 自检 2：端口 ──
 const PORT = Number(process.env.PORT || 3001);
@@ -130,14 +156,20 @@ if (!portFree) {
 }
 log('✓', `端口 ${PORT} 可用`);
 
-// ── 自检 3：数据目录可写 ──
-const dataDir = join(serverRoot, 'data');
+// ── 自检 3：数据目录（与服务同一套解析；服务会拒绝启动的那种情况，在这里就说明白，不再往下起）──
+const serverConfig = await loadServerConfig();
+const dataResolution = serverConfig?.DATA_DIR ?? null;
+const dataDir = dataResolution?.dataDir ?? join(serverRoot, '..', '..', 'data');
+if (dataResolution && typeof serverConfig.dataDirVerdict === 'function'
+  && serverConfig.dataDirVerdict(dataResolution, process.env.CORAL_ALLOW_NEW_CWD_DATA === '1') === 'refuse') {
+  fail(`按现在的解析，服务会拒绝启动：\n${serverConfig.refusalMessage(dataResolution)}`);
+}
 try {
   mkdirSync(dataDir, { recursive: true });
   const probe = join(dataDir, '.write-probe');
   closeSync(openSync(probe, 'w'));
   unlinkSync(probe);
-  log('✓', `数据目录可写: ${dataDir}`);
+  log('✓', `数据目录可写: ${dataDir}${dataResolution ? `（数据库 ${dataResolution.databasePath}）` : ''}`);
 } catch (err) {
   fail(`数据目录不可写: ${dataDir}（${err.message}）`);
 }

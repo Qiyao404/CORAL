@@ -72,6 +72,12 @@ export interface FireContext {
   /** 上一轮的 run 还在跑吗（防重叠）。不提供 = 不做重叠检查 */
   isRunActive?: (runId: string) => boolean;
   /**
+   * 某个会话里是否已经有任务在跑。续写同一个会话的触发器（带 sessionId）不能并发——
+   * 两个任务同时从同一段上下文往外写，对话线会搅在一起。原有的防重叠只看"这个触发器自己上一轮"，
+   * 这里补上"别的触发器 / 用户在这个会话里发起的任务"。不提供 = 不做这项检查
+   */
+  isSessionActive?: (sessionId: string) => boolean;
+  /**
    * 超过单轮时限：按取消收尾并标明原因。返回 true = 这次确实取消了（run 当时还活着）；
    * 已经结束的 run 返回 false。不提供 = 时限不起作用。
    */
@@ -284,8 +290,9 @@ export class TriggerService {
   }
 
   /**
-   * 发射一次。三条护栏：
+   * 发射一次。四条护栏：
    *  ① 上一轮的 run 还活着 → 跳过这一次（记一条"因重叠跳过"，下次时间照常推进）；
+   *  ①′ 要续写的会话里已经有任务在跑（别的触发器 / 用户发起的）→ 同样跳过；
    *  ② 每次发射（成功 / 跳过 / 失败）都记一条执行记录；
    *  ③ 设了单轮时限 → 到点还在跑就取消，记录标为超时。
    */
@@ -294,17 +301,14 @@ export class TriggerService {
 
     const previous = row.last_run_id ?? null;
     if (previous && this.ctx.isRunActive?.(previous)) {
-      const message = `上一轮（${previous}）还在运行，本次跳过`;
-      this.recordExecution(row.id, { runId: previous, status: 'skipped', detail: message });
-      // 跳过的这一次：推进下次时间（不然每一拍都会再来试），不计入触发次数，不动 last_run_id
-      const nextAfterSkip = this.computeNext(row.kind, row.spec);
-      stmt(`UPDATE schedules SET next_fire_at = ?, updated_at = ? WHERE id = ?`)
-        .run(nextAfterSkip ? nextAfterSkip.toISOString() : null, nowIso(), row.id);
-      return { runId: null, skipped: true, message };
+      return this.skip(row, { runId: previous, message: `上一轮（${previous}）还在运行，本次跳过` });
     }
 
     try {
       const action = JSON.parse(row.action_json) as TriggerAction;
+      if (action.sessionId && this.ctx.isSessionActive?.(action.sessionId)) {
+        return this.skip(row, { message: `会话 ${action.sessionId} 里已有任务在运行，本次跳过` });
+      }
       // webhook body 变量：goal 里的 {{key}} 替换（浅层字符串替换即可）
       let goal = action.goal;
       for (const [k, v] of Object.entries(vars.body ?? {})) {
@@ -326,6 +330,18 @@ export class TriggerService {
       this.recordExecution(row.id, { status: 'failed', detail });
       return { runId: null, skipped: false, message: detail };
     }
+  }
+
+  /**
+   * 跳过这一次：记一条"因…跳过"，推进下次时间（不然每一拍都会再来试），
+   * 不计入触发次数，不动 last_run_id。
+   */
+  private skip(row: ScheduleRow, e: { runId?: string | null; message: string }): { runId: null; skipped: true; message: string } {
+    this.recordExecution(row.id, { runId: e.runId ?? null, status: 'skipped', detail: e.message });
+    const next = this.computeNext(row.kind, row.spec);
+    stmt(`UPDATE schedules SET next_fire_at = ?, updated_at = ? WHERE id = ?`)
+      .run(next ? next.toISOString() : null, nowIso(), row.id);
+    return { runId: null, skipped: true, message: e.message };
   }
 
   /** 记一条执行记录，并把这个触发器的记录裁到保留条数 */

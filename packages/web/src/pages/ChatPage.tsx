@@ -3,9 +3,13 @@ import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
   Bot, ArrowUp, FolderOpen, CheckCircle2, XCircle, Loader2, ChevronDown, ChevronRight,
   Pause, Wrench, ShieldAlert, ListTodo, Paperclip, Type, Trash2,
-  Search, PanelLeft, SquarePen, AtSign, Slash,
+  Search, PanelLeft, SquarePen, AtSign, Slash, Pin, PinOff, ChevronsDownUp,
   FolderPlus, Activity, ChevronDown as ChevronDownIcon, GitBranch, Database, Coins, FileText, Download, Wand2, Zap, Inbox, HelpCircle, PenLine, ShieldCheck,
 } from 'lucide-react';
+import { DiffWithComments } from '../components/DiffWithComments';
+import { EvidencePreview } from '../components/EvidencePreview';
+import { mergeReason, reasonRoom, type LineComment } from '../components/diff-comments';
+import { collectionActivity, groupCollections, readStoredSessionPrefs, writeSessionPrefs, togglePinned, setCollapsed as setSessionCollapsed, AUTO_COLLAPSE_CHOICES, type SessionPrefs } from './session-groups';
 import { api } from '../api/client';
 import { Button, Card, Select, EmptyState, Modal, Input, Fold } from '../components/ui';
 import { ExecutionLogView } from '../components/ExecutionLog';
@@ -14,7 +18,7 @@ import { ModelPicker } from '../components/ModelPicker';
 import { PaneHandle, ReplyActions } from '../components/ChatControls';
 import { ConversationScroll, ProgressNote, PromptBubble } from '../components/ChatTurns';
 import {
-  useRunStream, deriveRunView, deriveThinking, deriveRateLimitNotice, deriveCostUsage, formatCostUsd, appendReasoning, classifyRunError,
+  useRunStream, deriveRunView, deriveThinking, deriveRateLimitNotice, deriveCostUsage, deriveUndeliveredInputs, deriveEvolutionNotes, formatCostUsd, appendReasoning, classifyRunError,
   FETCH_FAILURE_WARN_AT, type RateLimitNotice, type ReasoningLive, type RunEventItem,
 } from '../hooks/useRunStream';
 import { pickAutoSession, sessionForNewMessage } from '../hooks/session-select';
@@ -333,6 +337,13 @@ export default function ChatPage({ visible = true, onRetain }: { visible?: boole
   // 会话集：fork 出的新会话经 parent_run_id 血缘归入源会话的集合（主题相同 = 一个合集）
   const [collections, setCollections] = useState<Array<{ root: string; sessions: SessionItem[]; topic: string }>>([]);
   const [expandedSets, setExpandedSets] = useState<Set<string>>(new Set()); // 对话集折叠状态
+  // 会话分组与固定（2026-12-25）：偏好存在浏览器本地；本地存储不可用时这次打开期间照样生效
+  const [sessionPrefs, setSessionPrefs] = useState<SessionPrefs>(() => readStoredSessionPrefs());
+  const [showCollapsed, setShowCollapsed] = useState(false);
+  const updateSessionPrefs = (next: SessionPrefs) => {
+    setSessionPrefs(next);
+    try { writeSessionPrefs(next); } catch { /* 本地存储不可用（隐私模式等） */ }
+  };
   const listSeq = useRef(0);
   const threadSeq = useRef(0);
   const [threadFailed, setThreadFailed] = useState(false);
@@ -807,6 +818,11 @@ export default function ChatPage({ visible = true, onRetain }: { visible?: boole
   const visibleCollections = useMemo(() => !query ? collections : collections.map(c => ({
     ...c, sessions: c.sessions.filter(s => s.runs.some(r => r.goal.toLowerCase().includes(query))),
   })).filter(c => c.sessions.length), [collections, query]);
+  // 不搜索时按"已固定 / 进行中 / 等你处理 / 今天 / 更早 / 已收起"分组；搜索时照旧平铺
+  const groupedCollections = useMemo(() => (query ? [] : groupCollections(
+    collections.map(col => ({ col, ...collectionActivity(col) })),
+    sessionPrefs,
+  )), [collections, query, sessionPrefs]);
   const newDrafts = unsent.filter(([id, d]) => !sessions.some(s => s.sessionId === id)
     && (!query || d.text.toLowerCase().includes(query)));
   const workspaceLocked = uploading || uploadedFiles.length > 0 || Boolean(queuedFollowUp);
@@ -823,8 +839,35 @@ export default function ChatPage({ visible = true, onRetain }: { visible?: boole
     return () => window.removeEventListener('keydown', esc);
   }, [visible, preview]);
 
-  /** 侧栏单条会话条目（集合内嵌入时缩进） */
-  const renderSessionItem = (s: SessionItem, nested = false) => {
+  /** 一条对话集的图钉（固定 / 取消固定，作用于集里所有会话）与"收起" */
+  const collectionActions = (col: { root: string; sessions: SessionItem[] }) => {
+    const ids = collectionActivity(col).sessionIds;
+    const pinned = ids.some(id => sessionPrefs.pinned.includes(id));
+    return (
+      <>
+        <button
+          data-testid="session-pin"
+          title={pinned ? t('chat.session.unpin') : t('chat.session.pin')}
+          aria-pressed={pinned}
+          onClick={() => updateSessionPrefs(togglePinned(sessionPrefs, ids))}
+          className={`chat-icon transition-opacity ${pinned ? 'text-brand' : 'opacity-0 group-hover:opacity-100 focus-visible:opacity-100'}`}
+        >
+          {pinned ? <PinOff className="w-3.5 h-3.5" /> : <Pin className="w-3.5 h-3.5" />}
+        </button>
+        <button
+          data-testid="session-collapse"
+          title={t('chat.session.collapse')}
+          onClick={() => updateSessionPrefs(setSessionCollapsed(sessionPrefs, col.root, true))}
+          className="chat-icon opacity-0 group-hover:opacity-100 focus-visible:opacity-100 transition-opacity"
+        >
+          <ChevronsDownUp className="w-3.5 h-3.5" />
+        </button>
+      </>
+    );
+  };
+
+  /** 侧栏单条会话条目（集合内嵌入时缩进）；col = 它所在的对话集（有它才给图钉 / 收起） */
+  const renderSessionItem = (s: SessionItem, nested = false, col?: { root: string; sessions: SessionItem[] }) => {
     const isSession = Boolean(s.sessionId);
     const active = isSession ? currentSessionId === s.sessionId : activeRunId === s.runs[0]?.id;
     const status = (s.runs[0]?.id === activeRunId && view.runStatus) || s.runs[0]?.status || '';
@@ -832,6 +875,8 @@ export default function ChatPage({ visible = true, onRetain }: { visible?: boole
     return (
       <div
         key={s.sessionId ?? `ungrouped-${s.runs[0]?.id}`}
+        data-testid="session-item"
+        data-session={s.sessionId ?? ''}
         className={`group flex items-center w-full rounded-xl pr-1 ${nested ? 'pl-2' : ''} ${active ? 'bg-bg-elev' : 'hover:bg-bg-raise'}`}
       >
         <button className="flex-1 min-w-0 text-left py-2.5 pl-3 cursor-pointer rounded-xl" title={title}
@@ -855,6 +900,41 @@ export default function ChatPage({ visible = true, onRetain }: { visible?: boole
         >
           <Trash2 className="w-3.5 h-3.5" />
         </button>
+        {col && !nested && collectionActions(col)}
+      </div>
+    );
+  };
+
+  /** 一个对话集：单会话 = 单条目；多会话 = 可折叠对话集（点开看全部对话线：原对话 + 分支） */
+  const renderCollection = (col: { root: string; sessions: SessionItem[]; topic: string }) => {
+    if (col.sessions.length <= 1) return renderSessionItem(col.sessions[0], false, col);
+    const expanded = Boolean(query) || expandedSets.has(col.root);
+    const totalRuns = col.sessions.reduce((n, s) => n + s.runs.length, 0);
+    return (
+      <div key={col.root} className="rounded-lg border border-glass-border/60 overflow-hidden">
+        <div className="group flex items-center bg-bg-elev/40 hover:bg-bg-elev/60">
+          <button
+            aria-expanded={expanded}
+            onClick={() => setExpandedSets(prev => {
+              const next = new Set(prev);
+              next.has(col.root) ? next.delete(col.root) : next.add(col.root);
+              return next;
+            })}
+            className="flex-1 min-w-0 px-2.5 py-1.5 text-[11px] text-fg-secondary flex items-center gap-1.5 cursor-pointer text-left"
+          >
+            {expanded ? <ChevronDown className="w-3 h-3 shrink-0" /> : <ChevronRight className="w-3 h-3 shrink-0" />}
+            <GitBranch className="w-3 h-3 text-brand shrink-0" />
+            <span className="truncate flex-1 font-medium">{col.topic.slice(0, 22)}…</span>
+            <span className="text-fg-muted shrink-0">{t('chat.threadsRuns', { threads: col.sessions.length, runs: totalRuns })}</span>
+          </button>
+          <span className="pr-1 flex items-center">{collectionActions(col)}</span>
+        </div>
+        <Fold open={expanded}>
+          <div className="pb-1">
+            <p className="px-3 pt-1 text-[10px] text-fg-muted">{t('chat.threadListHint')}</p>
+            {col.sessions.map(s => renderSessionItem(s, true, col))}
+          </div>
+        </Fold>
       </div>
     );
   };
@@ -882,6 +962,20 @@ export default function ChatPage({ visible = true, onRetain }: { visible?: boole
             <Search className="pointer-events-none absolute left-3 w-3.5 h-3.5 text-fg-muted" />
             <input type="search" placeholder={t('chat.searchHistory')} aria-label={t('chat.searchHistory')} className="min-w-0 w-full text-xs py-2.5 pl-9 pr-3 rounded-xl" value={search} onChange={e => setSearch(e.target.value)} />
           </label>
+          <label className="flex items-center gap-2 text-[11px] text-fg-muted" title={t('chat.autoCollapseHint')}>
+            <span className="shrink-0 truncate">{t('chat.autoCollapseLabel')}</span>
+            <select
+              data-testid="session-autocollapse"
+              aria-label={t('chat.autoCollapseLabel')}
+              value={String(sessionPrefs.autoCollapseDays)}
+              onChange={e => updateSessionPrefs({ ...sessionPrefs, autoCollapseDays: Number(e.target.value) })}
+              className="shrink-0 w-[5.5rem] text-xs py-1 px-1.5 rounded-lg cursor-pointer text-right"
+            >
+              {AUTO_COLLAPSE_CHOICES.map(days => (
+                <option key={days} value={String(days)}>{days === 0 ? t('chat.autoCollapse.off') : t('chat.autoCollapse.days', { n: days })}</option>
+              ))}
+            </select>
+          </label>
         </div>
         <div className="flex-1 overflow-y-auto px-2 pb-3 space-y-1">
           {newDrafts.map(([id, d]) => (
@@ -893,39 +987,40 @@ export default function ChatPage({ visible = true, onRetain }: { visible?: boole
             </button>
           ))}
           {!newDrafts.length && visibleCollections.length === 0 && <p className="text-xs text-fg-muted p-2">{t(query ? 'chat.noMatch' : 'chat.noHistory')}</p>}
-          {visibleCollections.map(col => {
-            // 单会话 = 单条目；多会话 = 可折叠对话集（点开看全部对话线：原对话 + 分支）
-            if (col.sessions.length <= 1) {
-              const s = col.sessions[0];
-              return renderSessionItem(s);
-            }
-            const expanded = Boolean(query) || expandedSets.has(col.root);
-            const totalRuns = col.sessions.reduce((n, s) => n + s.runs.length, 0);
-            return (
-              <div key={col.root} className="rounded-lg border border-glass-border/60 overflow-hidden">
-                <button
-                  aria-expanded={expanded}
-                  onClick={() => setExpandedSets(prev => {
-                    const next = new Set(prev);
-                    next.has(col.root) ? next.delete(col.root) : next.add(col.root);
-                    return next;
-                  })}
-                  className="w-full px-2.5 py-1.5 bg-bg-elev/40 text-[11px] text-fg-secondary flex items-center gap-1.5 cursor-pointer hover:bg-bg-elev/60 text-left">
-                  {expanded ? <ChevronDown className="w-3 h-3 shrink-0" /> : <ChevronRight className="w-3 h-3 shrink-0" />}
-                  <GitBranch className="w-3 h-3 text-brand shrink-0" />
-                  <span className="truncate flex-1 font-medium">{col.topic.slice(0, 22)}…</span>
-                  <span className="text-fg-muted shrink-0">{t('chat.threadsRuns', { threads: col.sessions.length, runs: totalRuns })}</span>
-                </button>
-                <Fold open={expanded}>
-                  <div className="pb-1">
-                    <p className="px-3 pt-1 text-[10px] text-fg-muted">{t('chat.threadListHint')}</p>
-                    {col.sessions.map(s => renderSessionItem(s, true))}
-                  </div>
-                </Fold>
+          {query
+            ? visibleCollections.map(col => renderCollection(col))
+            : groupedCollections.map(g => (
+              <div key={g.name} data-testid="session-group" data-group={g.name} className="space-y-1">
+                {g.name === 'collapsed' ? (
+                  <>
+                    <button
+                      data-testid="session-collapsed-toggle"
+                      aria-expanded={showCollapsed}
+                      onClick={() => setShowCollapsed(v => !v)}
+                      className="w-full px-3 py-1.5 text-[11px] text-fg-muted flex items-center gap-1.5 cursor-pointer hover:text-fg-secondary text-left"
+                    >
+                      {showCollapsed ? <ChevronDown className="w-3 h-3 shrink-0" /> : <ChevronRight className="w-3 h-3 shrink-0" />}
+                      {t('chat.group.collapsed')}
+                      <span>({g.items.length})</span>
+                    </button>
+                    {showCollapsed && (
+                      <>
+                        <p className="px-3 pb-1 text-[10px] text-fg-disabled">{t('chat.autoCollapseHint')}</p>
+                        {g.items.map(({ col }) => renderCollection(col))}
+                      </>
+                    )}
+                  </>
+                ) : (
+                  <>
+                    <div className="px-3 pt-2 pb-0.5 text-[11px] text-fg-muted flex items-center justify-between">
+                      <span>{t(`chat.group.${g.name}`)}</span>
+                      <span>({g.items.length})</span>
+                    </div>
+                    {g.items.map(({ col }) => renderCollection(col))}
+                  </>
+                )}
               </div>
-            );
-          })}
-          {/* 旧渲染已由 collections 取代 */}
+            ))}
         </div>
       </aside>
 
@@ -1101,7 +1196,12 @@ export default function ChatPage({ visible = true, onRetain }: { visible?: boole
             preview={name => openPreview(name, sourceWorkspace)}
             view={view} events={events} streamingText={streamingText} replay={!deltas.at(-1)?.receivedAt} fullFinal={fullFinal} thinking={thinking} rateLimit={rateLimit}
             reasoning={thinking && reasoning && reasoning.step === thinking.step ? reasoning : null}
-            onDecide={decide} onContinue={automation ? undefined : () => continueRun()} />}
+            onDecide={decide} onContinue={automation ? undefined : () => continueRun()}
+            onRestoreInput={automation ? undefined : text => {
+              // 没送达的补充放回输入框：已有草稿就接在后面另起一行，不覆盖
+              updateDraft(d => ({ ...d, text: d.text.trim() ? `${d.text}\n${text}` : text }));
+              composer.current?.focus();
+            }} />}
           {/* 活跃 run 的产物 chips（实时 — 事件流派生，不等终态刷新） */}
           {(() => {
             const arts = activeRunId ? allArtifacts[activeRunId] : null;
@@ -1528,6 +1628,8 @@ function ProcessSection({
 }) {
   const [open, setOpen] = useState(defaultOpen);
   const [loaded, setLoaded] = useState<RunEventItem[] | null>(null);
+  /** 正在看全文的那条证据（结果太长、全文存在证据库里的那次工具调用） */
+  const [evidence, setEvidence] = useState<{ id: string; chars: number } | null>(null);
   const { t } = useI18n();
 
   useEffect(() => {
@@ -1574,10 +1676,11 @@ function ProcessSection({
       <Fold open={open}>
         <div className="px-3 pb-3 space-y-2 max-h-[min(45dvh,480px)] overflow-y-auto">
           {!v && <p className="text-xs text-fg-muted py-2">{t('chat.loadingEvents')}</p>}
-          {v && <ExecutionLogView todos={v.todos} toolCards={v.toolCards} running={running} />}
+          {v && <ExecutionLogView todos={v.todos} toolCards={v.toolCards} running={running} onOpenEvidence={runId ? e => setEvidence({ id: e.evidenceId, chars: e.chars }) : undefined} />}
           {loaded?.filter(e => e.type === 'loop.progress_report' && e.payload.text).map(e =>
             <ProgressNote key={e.eventId} label={t('chat.interim')} text={e.payload.text} />)}
         </div>
+      {evidence && runId && <EvidencePreview runId={runId} evidence={evidence} onClose={() => setEvidence(null)} />}
       </Fold>
     </div>
   );
@@ -1675,6 +1778,8 @@ function PendingApprovalCard({ a, onDecide }: {
 }) {
   const { t } = useI18n();
   const [reason, setReason] = useState('');
+  // 逐行意见（2026-12-25）：拒绝时和说明合成一条带行号的反馈；批准时不发
+  const [lineComments, setLineComments] = useState<LineComment[]>([]);
   return (
     <Card className="!p-4 border-status-warn/40">
       <h3 className="text-sm font-semibold text-status-warn mb-2 flex items-center gap-1.5">
@@ -1683,14 +1788,7 @@ function PendingApprovalCard({ a, onDecide }: {
       {/* 必须人工确认的审批（如把记忆标成"你已确认"）：写明它每次都要本人批准，不会自动放行 */}
       {a.alwaysConfirm && <p className="text-[11px] text-fg-muted mb-2">{t('chat.approvalHumanOnly')}</p>}
       {a.diff ? (
-        <pre className="bg-bg-panel/60 rounded-lg p-3 text-[11px] font-mono overflow-auto max-h-64 whitespace-pre-wrap break-all border border-glass-border">
-          {a.diff.split('\n').map((line, i) => (
-            <div key={i} className={
-              line.startsWith('+') ? 'text-status-success bg-status-success/5' :
-              line.startsWith('-') ? 'text-status-danger bg-status-danger/5' : 'text-fg-secondary'
-            }>{line || ' '}</div>
-          ))}
-        </pre>
+        <DiffWithComments diff={a.diff} comments={lineComments} onChange={setLineComments} />
       ) : (
         <pre className="bg-bg-panel/60 rounded-lg p-3 text-[11px] font-mono text-fg-secondary overflow-auto max-h-40 whitespace-pre-wrap break-all">
           {JSON.stringify(a.input, null, 2)}
@@ -1698,15 +1796,75 @@ function PendingApprovalCard({ a, onDecide }: {
       )}
       <input
         value={reason}
+        maxLength={reasonRoom(lineComments)}
         onChange={e => setReason(e.target.value)}
         placeholder={t('chat.rejectReasonPlaceholder')}
         className="w-full glass border border-glass-border rounded-lg px-2 py-1.5 text-xs text-fg-primary outline-none focus:border-brand/40"
       />
       <div className="flex gap-2 mt-3 justify-end">
-        <Button size="sm" variant="ghost" onClick={() => onDecide(a.approvalId, false, reason)}>{t('chat.reject')}</Button>
+        <Button size="sm" variant="ghost" onClick={() => onDecide(a.approvalId, false, mergeReason(reason, lineComments))}>{t('chat.reject')}</Button>
         <Button size="sm" onClick={() => onDecide(a.approvalId, true)}>{t('chat.approveExecution')}</Button>
       </div>
     </Card>
+  );
+}
+
+/**
+ * 没送达的用户补充（2026-12-25）。服务端在任务收尾 / 重启收尸时发 run.user_input_undelivered（只列编号）；
+ * 正文去"收下"的事件里取。开关关掉或更早的事件被淘汰时没有正文——那就只提示、不给"放回"按钮。
+ */
+function UndeliveredInputs({ events, onRestore }: { events: RunEventItem[]; onRestore?: (text: string) => void }) {
+  const { t } = useI18n();
+  const lost = useMemo(() => deriveUndeliveredInputs(events), [events]);
+  if (lost.length === 0) return null;
+  return (
+    <div data-testid="input-undelivered" className="chat-bubble-ai text-xs leading-relaxed">
+      <p className="font-medium text-status-warn">{t('chat.inputUndeliveredTitle', { n: lost.length })}</p>
+      <p className="mt-1 text-fg-muted">{t('chat.inputUndeliveredHint')}</p>
+      <ul className="mt-2 space-y-1.5">
+        {lost.map(item => (
+          <li key={item.inputId} className="flex items-start gap-2">
+            <span className="flex-1 min-w-0 whitespace-pre-wrap break-words text-fg-primary">{item.content ?? t('chat.inputUndeliveredNoContent')}</span>
+            {item.content !== undefined && onRestore && (
+              <button
+                type="button"
+                className="shrink-0 underline decoration-dotted text-brand hover:text-brand-strong cursor-pointer"
+                onClick={() => onRestore(item.content!)}
+              >
+                {t('chat.inputUndeliveredRestore')}
+              </button>
+            )}
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+/**
+ * 复盘留痕（2026-12-25）：任务跑完后，模型看过这次的过程、决定不改（服务端事件 evolution.no_change）。
+ * 写明是哪个阶段、为什么不改——以前这种情况什么都不显示，用户分不清"这次没什么可学的"和"有问题、但证据不支持改"。
+ */
+function EvolutionNotes({ events }: { events: RunEventItem[] }) {
+  const { t } = useI18n();
+  const notes = useMemo(() => deriveEvolutionNotes(events), [events]);
+  if (notes.length === 0) return null;
+  return (
+    <div data-testid="evo-no-change" className="chat-bubble-ai text-xs leading-relaxed">
+      <p className="font-medium text-fg-secondary">{t('chat.evoNoChange.title')}</p>
+      <ul className="mt-2 space-y-1.5">
+        {notes.map((n, i) => (
+          <li key={i}>
+            {n.outcome === 'invalid'
+              ? t('chat.evoNoChange.invalid', { note: n.note })
+              : t(`chat.evoNoChange.${n.stage}`, n.stage === 'skill_revision' ? { skill: n.skillName ?? '—' } : {})}
+            {n.outcome === 'skip' && n.note && (
+              <span className="block mt-0.5 text-fg-muted">{t('chat.evoNoChange.byModel', { note: n.note })}</span>
+            )}
+          </li>
+        ))}
+      </ul>
+    </div>
   );
 }
 
@@ -1727,6 +1885,7 @@ function RunLiveView({
   reasoning,
   onDecide,
   onContinue,
+  onRestoreInput,
 }: {
   runId: string;
   onEdit?: (text: string) => Promise<void>;
@@ -1747,6 +1906,8 @@ function RunLiveView({
   reasoning?: ReasoningLive | null;
   onDecide: (approvalId: string, approved: boolean, reason?: string) => void;
   onContinue?: () => void;
+  /** 把一条没送达的补充放回输入框；不给（自动化会话）就没有这个按钮 */
+  onRestoreInput?: (text: string) => void;
 }) {
   const [openCards, setOpenCards] = useState<Set<string>>(new Set());
   const { t } = useI18n();
@@ -1782,6 +1943,10 @@ function RunLiveView({
           )}
         </div>
       )}
+      {/* 没送达的用户补充（2026-12-25）：任务中断或结束时，收下了却没交给模型的话——列出来，能放回输入框 */}
+      <UndeliveredInputs events={events} onRestore={onRestoreInput} />
+      {/* 复盘留痕：任务跑完后模型看过、决定不改 */}
+      <EvolutionNotes events={events} />
       {/* 继承的提问气泡（分支线） */}
       {inherited?.map((b, i) => (
         <div key={`inh-${i}`} className="opacity-60 flex justify-end">
@@ -1792,8 +1957,8 @@ function RunLiveView({
       <SentAttachments names={attachments} preview={preview} />
       {follow && <p className="text-xs text-fg-muted">{t(follow === 'revise' ? 'chat.revision' : 'chat.resuming')}</p>}
 
-      {/* 执行过程（深度思考式：运行中实时展开，完成后折叠可回看） */}
-      <ProcessSection liveView={view} defaultOpen={!view.runStatus} />
+      {/* 执行过程（深度思考式：运行中实时展开，完成后折叠可回看）；runId 给"查看全文"按编号去证据库取 */}
+      <ProcessSection runId={runId} liveView={view} defaultOpen={!view.runStatus} />
       {reports.map(e => <ProgressNote key={e.eventId + (view.runStatus ?? 'live')} text={e.payload.text}
         label={t('chat.interim')} expanded={!view.runStatus} />)}
 

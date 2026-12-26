@@ -4,7 +4,7 @@ import websocket from '@fastify/websocket';
 import { resolve } from 'path';
 import { existsSync, mkdirSync } from 'fs';
 
-import { platformConfig, PROJECT_ROOT } from './services/config.js';
+import { platformConfig, PROJECT_ROOT, DATA_DIR, assertDataDirIsIntended, dataDirSummary } from './services/config.js';
 import { eventBus, wsMessage } from './event/event-bus.js';
 import { FilesystemSkillRegistry } from './skill-runtime/filesystem-registry.js';
 import { SkillWatcher } from './skill-runtime/skill-watcher.js';
@@ -29,12 +29,28 @@ import { seedSlashCommands } from './services/slash-commands.js';
 import { closeDb } from './store/db.js';
 import { abortAll } from './services/task-abort-registry.js';
 import { llmClient } from './services/llm-client.js';
+import { describeBuild, getBuildInfo } from './services/build-info.js';
 
 async function main() {
   console.log('╔═══════════════════════════════════════════╗');
   console.log('║        CORAL — 通用智能体运行时平台        ║');
   console.log('║        版本: 2.8.7                         ║');
   console.log('╚═══════════════════════════════════════════╝');
+  // 进程身份（2026-12-25）：日志头一行就能对上"这个窗口里跑的是哪一版构建、是哪个进程"
+  {
+    const build = getBuildInfo();
+    console.log(`[服务启动] 构建：${describeBuild(build)}${build.builtAt ? ` · ${build.builtAt}` : ''}；进程 ${process.pid}`);
+  }
+
+  // 数据目录启动校验（2026-12-25）：先说清"数据在哪、这个位置是怎么来的"，再决定要不要拒绝——
+  // 拒绝的只有一种情况：当前目录不在任何项目里、没显式给 DATABASE_PATH、库文件还不存在（= 要悄悄新建一个空库）
+  try {
+    assertDataDirIsIntended();
+  } catch (err) {
+    console.error(`[启动失败] ${(err as Error).message}`);
+    process.exit(1);
+  }
+  console.log(`[服务启动] ${dataDirSummary(DATA_DIR)}`);
 
   // 确保必要目录存在
   const skillsDir = platformConfig.skillsDir;
@@ -214,6 +230,8 @@ async function main() {
     },
     // 防重叠：上一轮的 run 还活着（含等审批、等回答）就跳过这一次
     isRunActive: runId => runEngine.isRunActive(runId) || graphRunService.isRunActive(runId),
+    // 续写同一会话的触发器不并发：会话里已有任务在跑（别的触发器 / 用户发起的）就跳过这一次
+    isSessionActive: sessionId => runEngine.hasActiveRunInSession(sessionId),
     // 单轮时限到期：按取消收尾，结束原因与取消事件里都标明是时限（图运行与普通运行各走各的取消入口）
     cancelRun: (runId, reason) => {
       const opts = { endReason: 'time_limit', eventReason: reason, note: '超过触发器设定的单轮时限' };

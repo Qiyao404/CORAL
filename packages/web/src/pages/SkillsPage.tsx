@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Pencil, Trash2, Play, Plus, ShieldAlert, AlertTriangle, History as HistoryIcon, RotateCcw } from 'lucide-react';
-import { api } from '../api/client';
+import { api, type SkillAdoption } from '../api/client';
 import { useI18n } from '../i18n';
 import { EvolutionProposals } from '../components/EvolutionProposals';
 import { Card, Tag, Button, Modal, Drawer, Textarea, Input, EmptyState, Skeleton } from '../components/ui';
@@ -43,7 +43,7 @@ export default function SkillsPage() {
 
   const [deleting, setDeleting] = useState<any>(null);
   // 版本历史（演化提议的安全网）：列表 + diff + 回滚
-  const [history, setHistory] = useState<{ name: string; versions: Array<{ file: string; mtime: string; content: string; diff: string }>; currentChars: number } | null>(null);
+  const [history, setHistory] = useState<{ name: string; versions: Array<{ file: string; mtime: string; content: string; diff: string }>; currentChars: number; adoptions: SkillAdoption[] } | null>(null);
   const [historyBusy, setHistoryBusy] = useState<string | null>(null);
   const [historyMsg, setHistoryMsg] = useState('');
 
@@ -51,7 +51,7 @@ export default function SkillsPage() {
     if (!keepMsg) setHistoryMsg('');
     try {
       const r = await api.getSkillHistory(name);
-      setHistory({ name, versions: r.versions ?? [], currentChars: r.currentChars ?? 0 });
+      setHistory({ name, versions: r.versions ?? [], currentChars: r.currentChars ?? 0, adoptions: r.adoptions ?? [] });
     } catch (err: any) {
       setHistoryMsg(err.message);
     }
@@ -347,7 +347,8 @@ export default function SkillsPage() {
         )}
       </Drawer>
 
-      {/* 版本历史 Modal（演化提议的安全网：diff 可见 + 一键回滚，回滚前自动备份当前版） */}
+      {/* 版本历史 Modal（演化提议的安全网：diff 可见 + 一键回滚，回滚前自动备份当前版）；
+          顶部是"采纳记录"——每次采纳提议时填的理由，和采纳后是哪一版（2026-12-25） */}
       <Modal
         open={!!history}
         onClose={() => setHistory(null)}
@@ -358,6 +359,24 @@ export default function SkillsPage() {
         {historyMsg && <p className="text-xs text-status-success mb-2">{historyMsg}</p>}
         {history && history.versions.length === 0 && (
           <p className="text-xs text-fg-muted">{t('skills.historyEmpty')}</p>
+        )}
+        {(history?.adoptions.length ?? 0) > 0 && (
+          <div data-testid="skills-adoptions" className="mb-3 rounded-lg border border-brand/30 bg-bg-panel/40 p-3">
+            <div className="text-xs font-medium text-fg-primary mb-1.5">{t('skills.historyAdoptions')}</div>
+            <ul className="space-y-1 text-[11px]">
+              {history!.adoptions.map(a => (
+                <li key={`${a.proposalId}-${a.decidedAt}`} className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+                  <span className="text-fg-disabled">{new Date(a.decidedAt).toLocaleString()}</span>
+                  <span className="text-fg-primary">
+                    {a.kind === 'skill_new'
+                      ? t('skills.historyAdoption.new', { version: a.version })
+                      : t('skills.historyAdoption.revision', { from: a.previousVersion ?? '—', to: a.version })}
+                  </span>
+                  <span className="text-fg-secondary">{a.reason || t('skills.historyAdoption.noReason')}</span>
+                </li>
+              ))}
+            </ul>
+          </div>
         )}
         <div className="space-y-3">
           {history?.versions.map(v => (

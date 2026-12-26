@@ -142,6 +142,14 @@ export const zh: Record<string, string> = {
   'settings.platform.maxTasks': '最大并发任务',
   'settings.platform.maxAgents': '单任务 Agent 并发上限',
   'settings.platform.version': '平台版本',
+  // 进程身份（数据来自健康接口）
+  'settings.platform.build': '构建',
+  'settings.platform.buildDirty': '含未提交的改动',
+  'settings.platform.buildUnknown': '未知（源码直接运行，或不在 git 仓库里）',
+  'settings.platform.process': '进程',
+  'settings.platform.pid': '进程号 {pid}',
+  'settings.platform.startedAt': '启动于 {time}',
+  'settings.platform.processUnknown': '未知',
 
   'settings.theme.title': '外观主题',
   'settings.theme.light': '浅色',

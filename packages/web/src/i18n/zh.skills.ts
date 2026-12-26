@@ -57,4 +57,9 @@ export const zh: Record<string, string> = {
   'skills.historyFull': '查看该版本全文',
   'skills.rollback': '回滚到此版本',
   'skills.rollbackDone': '已回滚到 {file}（当前版已自动备份，可再次回滚）',
+  // 采纳记录（2026-12-25）：采纳提议时填的理由 + 采纳后是哪一版
+  'skills.historyAdoptions': '采纳记录',
+  'skills.historyAdoption.revision': '修订：{from} → {to}',
+  'skills.historyAdoption.new': '新建：{version}',
+  'skills.historyAdoption.noReason': '当时没填采纳理由',
 };

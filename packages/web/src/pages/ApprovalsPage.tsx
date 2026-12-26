@@ -2,6 +2,8 @@ import { useCallback, useEffect, useState } from 'react';
 import { ShieldAlert, CheckCircle2, XCircle, Loader2, RefreshCw } from 'lucide-react';
 import { api } from '../api/client';
 import { Tag } from '../components/ui';
+import { DiffWithComments } from '../components/DiffWithComments';
+import { mergeReason, reasonRoom, type LineComment } from '../components/diff-comments';
 import { useI18n } from '../i18n';
 
 /**
@@ -17,6 +19,8 @@ interface PendingItem {
   skill?: string;
   goal?: string;
   input?: Record<string, any>;
+  /** 写文件类审批带的改动（统一 diff 文本）；没有就不显示 */
+  diff?: string | null;
 }
 
 export default function ApprovalsPage() {
@@ -26,6 +30,8 @@ export default function ApprovalsPage() {
   const [edits, setEdits] = useState<Record<string, string>>({});
   // 拒绝时留的说明（按审批各记一份）
   const [reasons, setReasons] = useState<Record<string, string>>({});
+  // 逐行意见（按审批各记一份，2026-12-25）：拒绝时和说明合成一条带行号的反馈
+  const [lineComments, setLineComments] = useState<Record<string, LineComment[]>>({});
 
   const refresh = useCallback(async () => {
     setLoading(true);
@@ -94,6 +100,14 @@ export default function ApprovalsPage() {
           {item.goal && (
             <p className="text-xs text-fg-muted">{t('approvals.belongTask', { goal: item.goal })}</p>
           )}
+          {item.kind === 'tool' && item.diff && (
+            <DiffWithComments
+              diff={item.diff}
+              comments={lineComments[item.approvalId] ?? []}
+              onChange={next => setLineComments(prev => ({ ...prev, [item.approvalId]: next }))}
+              maxHeight="max-h-56"
+            />
+          )}
           {item.kind === 'node' && (
             <>
               <pre className="text-xs text-fg-muted glass border border-glass-border rounded-lg p-2 max-h-24 overflow-y-auto whitespace-pre-wrap break-words">{t('approvals.currentParams')}{JSON.stringify(item.input ?? {}, null, 2)}</pre>
@@ -108,6 +122,7 @@ export default function ApprovalsPage() {
           )}
           <input
             value={reasons[item.approvalId] ?? ''}
+            maxLength={reasonRoom(lineComments[item.approvalId] ?? [])}
             onChange={e => setReasons(prev => ({ ...prev, [item.approvalId]: e.target.value }))}
             placeholder={t('approvals.rejectReasonPlaceholder')}
             className="w-full glass border border-glass-border rounded-lg px-2 py-1.5 text-xs text-fg-primary outline-none focus:border-brand/40"
@@ -117,7 +132,7 @@ export default function ApprovalsPage() {
               className="px-3 py-1.5 rounded-lg bg-status-success/90 text-white text-xs cursor-pointer hover:bg-status-success flex items-center gap-1">
               <CheckCircle2 className="w-3.5 h-3.5" /> {t('approvals.approve')}{item.kind === 'node' ? t('approvals.andContinue') : ''}
             </button>
-            <button onClick={() => decide(item.runId, item.approvalId, false, reasons[item.approvalId])}
+            <button onClick={() => decide(item.runId, item.approvalId, false, mergeReason(reasons[item.approvalId] ?? '', lineComments[item.approvalId] ?? []) || undefined)}
               className="px-3 py-1.5 rounded-lg bg-status-danger/90 text-white text-xs cursor-pointer hover:bg-status-danger flex items-center gap-1">
               <XCircle className="w-3.5 h-3.5" /> {t('approvals.deny')}
             </button>

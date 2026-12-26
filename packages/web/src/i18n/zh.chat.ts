@@ -22,6 +22,30 @@ export const zh: Record<string, string> = {
   'chat.deleteThread': '删除此条对话线',
   'chat.deleteConversation': '删除此对话',
 
+  // 按编号取回证据库里的全文（2026-12-25）
+  'chat.evidenceNote': '这个工具结果太长，模型只拿到了摘要；下面是存下来的全文。',
+  'chat.evidenceTruncated': '这个工具结果太长，模型只拿到了摘要。这里只显示前 {shown} 字（全文 {total} 字）。',
+  'chat.evidenceLoadFailed': '全文没取到：{error}',
+  // 审批卡的行级意见（2026-12-25）：对话页与审批中心共用
+  'lineComment.add': '对这一行留意见',
+  'lineComment.placeholder': '对这一行的意见（最多 {n} 字；拒绝时连同说明一起发给模型）',
+  'lineComment.remove': '删掉这条意见',
+  'lineComment.summary': '已对 {n} 行留了意见——拒绝时一并发给模型，批准时不会发送',
+  'lineComment.limit': '最多对 {n} 行留意见',
+  // 会话分组与固定（2026-12-25）
+  'chat.group.pinned': '已固定',
+  'chat.group.running': '进行中',
+  'chat.group.waiting': '等你处理',
+  'chat.group.today': '今天',
+  'chat.group.earlier': '更早',
+  'chat.group.collapsed': '已收起',
+  'chat.session.pin': '固定到列表顶部',
+  'chat.session.unpin': '取消固定',
+  'chat.session.collapse': '收起这条会话',
+  'chat.autoCollapseLabel': '不动多久自动收起',
+  'chat.autoCollapse.off': '关',
+  'chat.autoCollapse.days': '{n} 天',
+  'chat.autoCollapseHint': '固定的会话不会被收起；收起之后有新消息的会话会自动回到列表里。',
   // 状态徽章
   'chat.statusCreated': '已创建',
   'chat.statusRunning': '运行中',
@@ -192,6 +216,18 @@ export const zh: Record<string, string> = {
   'chat.costEstimate': '≈ {cost}（估算）',
   'chat.costNone': '费用：未设单价',
   'chat.costTooltip': '按设置页里填的单价估算（输入 / 缓存命中 / 输出各按各的价，美元 / 百万 token），和实际账单可能有出入',
+  // 没送达的用户补充（任务中断或结束时，收下了却没交给模型的话）
+  'chat.inputUndeliveredTitle': '有 {n} 条补充没来得及送达',
+  'chat.inputUndeliveredHint': '任务中断或结束时，下面这些你补充的话还没有交给模型。',
+  'chat.inputUndeliveredRestore': '放回输入框',
+  'chat.inputUndeliveredNoContent': '（正文未保存）',
+  // 复盘留痕（任务跑完后，模型看过这次的过程、决定不改）
+  'chat.evoNoChange.title': '任务结束后复盘过：看过这次的过程，决定不改',
+  'chat.evoNoChange.skill_revision': '技能修订（{skill}）：它这次出了问题，但证据不支持改它',
+  'chat.evoNoChange.skill_new': '新技能：这次的做法不值得存成技能',
+  'chat.evoNoChange.profile_update': '画像：这次任务里没有值得记下的新偏好',
+  'chat.evoNoChange.invalid': '模型起草了一份改动，但没通过检查（{note}），没有形成提议',
+  'chat.evoNoChange.byModel': '模型的说法（未经核实）：{note}',
   // 先汇报
   'chat.reportNow': '先汇报阶段性结论',
   'chat.reportNowSent': '已请求阶段汇报，将在下一步处理，汇报后自动继续。',

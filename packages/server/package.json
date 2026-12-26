@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "tsx watch src/index.ts",
-    "build": "tsc -p tsconfig.build.json",
+    "build": "tsc -p tsconfig.build.json && node ../../scripts/write-build-info.mjs",
     "start": "node dist/index.js",
     "import-skill": "tsx src/cli/import-skill.ts",
     "test": "vitest run",

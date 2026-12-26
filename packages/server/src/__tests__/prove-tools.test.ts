@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { parseVitestJson, matchNames, applyMutation, runVitest, REPO_ROOT } from '../../../../scripts/prove.mts';
-import { validateManifest, judge, parseCli } from '../../../../scripts/mutate.mts';
+import { validateManifest, judge, parseCli, parseSavePath, renderReport, repoRelPath } from '../../../../scripts/mutate.mts';
 
 /**
  * "证明修复"与"变异验证"两个命令里拿主意的那部分逻辑（2026-12-23）。
@@ -132,4 +132,42 @@ describe('真的跑一次测试运行器', () => {
     expect(green.passed).toHaveLength(1);
     expect(green.failed).toEqual([]);
   }, 60_000);
+});
+
+describe('--save：把这次运行的报告另存一份（证据入库，2026-12-25）', () => {
+  it('没写 --save → null；写了 → 按仓库根解析成绝对路径；--save 后面没跟文件 → null', () => {
+    expect(parseSavePath([])).toBeNull();
+    expect(parseSavePath(['--only', 'a,b'])).toBeNull();
+    expect(parseSavePath(['--save', 'docs/evidence/x/mutations.txt'], REPO_ROOT)).toBe(join(REPO_ROOT, 'docs', 'evidence', 'x', 'mutations.txt'));
+    expect(parseSavePath(['--save', '--only', 'a'], REPO_ROOT)).toBeNull();
+    expect(parseSavePath(['--save'], REPO_ROOT)).toBeNull();
+  });
+
+  it('另存的内容 = 抬头（时间、基于的提交、清单）+ 逐条结论 + 最后一行汇总（纯函数，有单元测试）', () => {
+    const text = renderReport({
+      generatedAt: '2026-12-25T12:00:00.000Z', commit: '2c3d186', manifest: 'scripts/mutations.json', lines: ['变异验证：2 条', '  ✓ a：红了 3 条，必须红的都在内', '结果：杀死 2 / 存活 0 / 无效 0 / 共 2；还原后核对 2 个文件，哈希全部一致。'],
+    });
+    expect(text).toBe([
+      '# 变异验证报告',
+      '',
+      '- 生成时间：2026-12-25T12:00:00.000Z',
+      '- 基于的提交：2c3d186（工作区里可以带有未提交的改动）',
+      '- 清单：scripts/mutations.json',
+      '',
+      '```',
+      '变异验证：2 条',
+      '  ✓ a：红了 3 条，必须红的都在内',
+      '结果：杀死 2 / 存活 0 / 无效 0 / 共 2；还原后核对 2 个文件，哈希全部一致。',
+      '```',
+      '',
+    ].join('\n'));
+  });
+});
+
+describe('屏幕输出与另存报告里的路径', () => {
+  it('都是仓库相对路径、正斜杠——另存的报告会进公开目录，不能带本机绝对路径', () => {
+    expect(repoRelPath(join(REPO_ROOT, 'scripts', 'mutations.json'))).toBe('scripts/mutations.json');
+    expect(repoRelPath(join(REPO_ROOT, 'docs', 'evidence', 'x', 'mutations.txt'))).toBe('docs/evidence/x/mutations.txt');
+    expect(repoRelPath(join(REPO_ROOT, '..', 'elsewhere.txt'))).toBe('../elsewhere.txt'); // 在仓库外面也不露出盘符
+  });
 });

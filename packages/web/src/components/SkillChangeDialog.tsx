@@ -1,7 +1,7 @@
-import type { ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 import { AlertTriangle, Check, Info } from 'lucide-react';
 import type { ExplainNotice, SkillChangeExplanation } from '../api/client';
-import { Button, Modal, Tag } from './ui';
+import { Button, Modal, Tag, Textarea } from './ui';
 import { useI18n } from '../i18n';
 
 /**
@@ -9,6 +9,8 @@ import { useI18n } from '../i18n';
  * ⑤ 怎么恢复 ⑥ 要不要你确认。
  * ①③④⑤⑥ 的事实由平台算出来（services/skill-change-explainer.ts，只读）；② 是模型写给用户的理由，标明"未经核实"。
  * "接受"必须经过这里的「确认采纳」——不让用户在不知道改了什么的情况下点下去。
+ * 「确认采纳」旁边有一个可留空的"为什么采纳"（2026-12-25）：填了的话跟采纳后的这一版技能一起保存，
+ * 以后在版本历史里看得到当时为什么改。
  */
 
 const IMPACT_CODES = ['NEW_SKILL', 'MODEL_VISIBLE_CHANGED', 'MODEL_VISIBLE_UNCHANGED', 'BODY_IS_THE_INSTRUCTION'];
@@ -23,7 +25,7 @@ function Section({ heading, children }: { heading: string; children: ReactNode }
 }
 
 export function SkillChangeDialog({
-  kindLabel, skillName, rationale, experience, explanation, error, decideError, busy, onClose, onConfirm, onRetry,
+  kindLabel, skillName, rationale, experience, explanation, stale, error, decideError, busy, onClose, onConfirm, onRetry,
 }: {
   kindLabel: string;
   skillName: string;
@@ -31,16 +33,20 @@ export function SkillChangeDialog({
   rationale: string;
   experience?: { cue: string; lesson: string; evidence: string; confidence: number };
   explanation: SkillChangeExplanation | null;
+  /** 过期：提议起草之后技能又改过——草案是对着旧版写的（只提示，不拦） */
+  stale?: boolean;
   /** 改动说明没取到时的原因 */
   error: string | null;
   /** 点了「确认采纳」但被拒时的原因（比如去掉了安全声明）——说明留在眼前，用户知道为什么 */
   decideError?: string | null;
   busy: boolean;
   onClose: () => void;
-  onConfirm: () => void;
+  /** reason：用户填的采纳理由，两头空白去掉（没填就是空串） */
+  onConfirm: (reason: string) => void;
   onRetry: () => void;
 }) {
   const { t } = useI18n();
+  const [reason, setReason] = useState('');
   const noticeText = (n: ExplainNotice) => {
     const params = { ...(n.params ?? {}) };
     // 没写脚本入口时别让句子中间空一块
@@ -79,7 +85,7 @@ export function SkillChangeDialog({
       footer={(
         <>
           <Button variant="ghost" onClick={onClose} disabled={busy}>{t('evo.explain.close')}</Button>
-          <Button onClick={onConfirm} disabled={!explanation || busy} loading={busy} icon={<Check className="w-3.5 h-3.5" />}>
+          <Button onClick={() => onConfirm(reason.trim())} disabled={!explanation || busy} loading={busy} icon={<Check className="w-3.5 h-3.5" />}>
             {t('evo.explain.confirm')}
           </Button>
         </>
@@ -87,6 +93,12 @@ export function SkillChangeDialog({
     >
       <div className="max-h-[min(65dvh,640px)] overflow-y-auto pr-1">
         {decideError && <p className="text-xs text-status-danger mb-3">{decideError}</p>}
+        {stale && (
+          <p className="text-xs text-status-warn mb-3 flex gap-1.5">
+            <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+            <span>{t('evo.staleDetail', { skill: skillName })}</span>
+          </p>
+        )}
         {error && (
           <p className="text-xs text-status-danger mb-3">
             {t('evo.explain.failed', { error })}
@@ -164,6 +176,18 @@ export function SkillChangeDialog({
 
             <Section heading={t('evo.explain.s6')}>
               <p>{t('evo.explain.s6.text')}</p>
+            </Section>
+
+            <Section heading={t('evo.reasonLabel')}>
+              <Textarea
+                data-testid="evo-reason"
+                value={reason}
+                maxLength={500}
+                rows={2}
+                placeholder={t('evo.reasonPlaceholder')}
+                onChange={e => setReason(e.target.value)}
+                className="text-xs leading-relaxed border border-glass-border"
+              />
             </Section>
           </>
         )}

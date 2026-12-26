@@ -7,6 +7,7 @@ import {
   parseBuiltinToolTable, parseSkillList, countClaims, docShape, shapeDifference,
   checkPublicContent, digestOfWord, versionClaims, listSkillDirs, runReconcile,
   declaredTestCounts, testCountClaims, testCountProblems, platformDefaultBudget, budgetClaims, budgetProblems,
+  parseRegressions, regressionProblems, REGRESSION_FIELDS_FROM,
   BLOCKED_WORD_DIGESTS, REPO_ROOT, type DocShape,
 } from '../../../../scripts/reconcile.mts';
 
@@ -123,6 +124,70 @@ describe('解析：测试数（定义在验证记录顶部，其余文档照着�
   it('定义本身缺行 → 报"定义缺失"并点名缺哪几行（而不是拿 null 去比、把所有文档都判成不一致）', () => {
     const got = testCountProblems({ 'README.md': 'Vitest（1448 用例 + 前端 137）' }, '# 验证记录\n\n## 2.8.6\n\n| 前端 | 137 条全绿 |\n');
     expect(got).toEqual([{ check: '测试数（定义）', detail: 'docs/VERIFICATION.md 顶部一节的"跑了什么"表里没找到：server、progress（要写成"| 前端 | 137 条全绿 |"这样）' }]);
+  });
+});
+
+describe('错题集：索引 ↔ 正文 ↔ 锚点，新条目的两个字段', () => {
+  const LEDGER = [
+    '# 错题集', '', '## 索引', '', '| 编号 | 一句话 | 层 | 根因类别 |', '|---|---|---|---|',
+    '| [REG-72](#reg-72) | 旧条目 | x | y |',
+    '| [REG-73](#reg-73) | 新条目 | x | y |',
+    '| [REG-74](#reg-74) | 缺字段 | x | y |',
+    '| [REG-99](#reg-99) | 索引里有、正文里没有 | x | y |',
+    '', '<a name="reg-72"></a>', '## REG-72 · 旧条目不带字段也行', '**现象**：x', '',
+    '<a name="reg-73"></a>', '## REG-73 · 新条目',
+    '**现象**：x',
+    '**对应测试**：`packages/server/src/__tests__/docs-reconcile.test.ts`（解析）、`packages/server/src/__tests__/nope.test.ts`、`packages/server/src/services/config.ts`、`packages/web/src/hooks/__tests__/run-ux.test.ts`',
+    '**覆盖缺口**：无', '',
+    '## REG-74 · 缺锚点、缺两个字段', '**现象**：x', '**防回归检查**：', '- [x] 有一行防回归检查，但那不是这两个字段', '',
+    '## 模块 → 高频雷区地图', '', '| 改这里时 | 必查 |', '|---|---|', '| 雷区地图里提到 REG-74 | 不算正文 |',
+  ].join('\n');
+
+  it('解析：正文各节、索引行、锚点各是哪些编号；「对应测试」行里的路径（后面的说明不算）', () => {
+    const parsed = parseRegressions(LEDGER);
+    expect(parsed.sections.map(s => s.number)).toEqual([72, 73, 74]);
+    expect(parsed.indexed).toEqual([72, 73, 74, 99]);
+    expect(parsed.anchors).toEqual([72, 73]);
+    expect(parsed.sections.map(s => [s.number, s.anchored, s.hasGaps])).toEqual([[72, true, false], [73, true, true], [74, false, false]]);
+    expect(parsed.sections[1].testPaths).toEqual([
+      'packages/server/src/__tests__/docs-reconcile.test.ts', 'packages/server/src/__tests__/nope.test.ts',
+      'packages/server/src/services/config.ts', 'packages/web/src/hooks/__tests__/run-ux.test.ts',
+    ]);
+    // 雷区地图里的 REG-74 不是一节正文
+    expect(parsed.sections).toHaveLength(3);
+  });
+
+  it('旧条目不追；新条目缺字段、引用了不存在 / 不是测试的文件、缺锚点、索引孤儿 → 逐条点名', () => {
+    const from = REGRESSION_FIELDS_FROM;
+    expect(from).toBe(73);
+    expect(regressionProblems(LEDGER, REPO_ROOT, from)).toEqual([
+      { check: '错题集（对应测试）', detail: 'REG-73 引用的 packages/server/src/__tests__/nope.test.ts 不存在' },
+      { check: '错题集（对应测试）', detail: 'REG-73 引用的 packages/server/src/services/config.ts 不是测试文件' },
+      { check: '错题集（缺锚点）', detail: 'REG-74 正文前没有 <a name="reg-74"></a>，索引里指向它的链接是坏的' },
+      { check: '错题集（对应测试）', detail: 'REG-74 缺「**对应测试**：」行，或行里没有引用测试文件' },
+      { check: '错题集（覆盖缺口）', detail: 'REG-74 缺「**覆盖缺口**：」行（没有缺口就写「无」）' },
+      { check: '错题集（索引孤儿）', detail: 'REG-99 在索引表里，正文里没有这一节' },
+    ]);
+  });
+
+  it('正文重复、索引重复、有正文没索引、锚点孤儿 → 也报；从更早的编号起算时旧条目也要字段', () => {
+    const messy = [
+      '## 索引', '| [REG-1](#reg-1) | a |', '| [REG-1](#reg-1) | a |', '| [REG-3](#reg-3) | a |',
+      '<a name="reg-1"></a>', '## REG-1 · 甲', '<a name="reg-1"></a>', '## REG-1 · 甲（第二次）', '<a name="reg-5"></a>',
+      '## REG-2 · 没有索引行',
+    ].join('\n');
+    expect(regressionProblems(messy, REPO_ROOT, 999)).toEqual([
+      { check: '错题集（正文重复）', detail: 'REG-1 在正文里出现了两次' },
+      { check: '错题集（索引重复）', detail: 'REG-1 在索引表里出现了两次' },
+      { check: '错题集（缺索引）', detail: 'REG-2 有正文，索引表里没有这一行' },
+      { check: '错题集（缺锚点）', detail: 'REG-2 正文前没有 <a name="reg-2"></a>，索引里指向它的链接是坏的' },
+      { check: '错题集（索引孤儿）', detail: 'REG-3 在索引表里，正文里没有这一节' },
+      { check: '错题集（锚点孤儿）', detail: '锚点 reg-5 后面没有对应的正文' },
+    ]);
+    // 从 2 起算：REG-2 也要两个字段
+    expect(regressionProblems(messy, REPO_ROOT, 2).map(p => p.check)).toEqual([
+      '错题集（正文重复）', '错题集（索引重复）', '错题集（缺索引）', '错题集（缺锚点）', '错题集（对应测试）', '错题集（覆盖缺口）', '错题集（索引孤儿）', '错题集（锚点孤儿）',
+    ]);
   });
 });
 
@@ -440,6 +505,15 @@ describe('当前仓库：文档 ↔ 源码', () => {
     }
     expect(platformDefaultBudget(read('packages/server/src/services/config.ts'))).not.toBeNull();
     expect(budgetProblems(sources, read('packages/server/src/services/config.ts'))).toEqual([]);
+  });
+
+  it('错题集：索引、正文、锚点三处对得上；REG-73 起每条带「对应测试」（真实存在的测试文件）与「覆盖缺口」', () => {
+    const ledger = readFileSync(join(REPO_ROOT, 'docs/REGRESSIONS.md'), 'utf-8');
+    const parsed = parseRegressions(ledger);
+    // 前提：确实读到了错题集（而不是空文件）
+    expect(parsed.sections.length).toBeGreaterThanOrEqual(REGRESSION_FIELDS_FROM);
+    expect(parsed.sections.filter(s => s.number >= REGRESSION_FIELDS_FROM).length).toBeGreaterThanOrEqual(4);
+    expect(regressionProblems(ledger, REPO_ROOT)).toEqual([]);
   });
 
   it('一条命令的全量对账：没有问题', () => {

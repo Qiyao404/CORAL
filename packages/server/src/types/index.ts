@@ -225,6 +225,10 @@ export interface PlatformConfig {
   /** M0-6：CORS 白名单（默认 Vite dev 源；可用 CORS_ALLOWED_ORIGINS 扩展） */
   corsAllowedOrigins: string[];
   databasePath: string;
+  /** DATABASE_PATH 是不是显式给的（环境变量或 .env 里写了）；否 = 按项目根（或当前目录）下的默认位置 */
+  databasePathExplicit: boolean;
+  /** 运行中用户补充的正文要不要落进事件（默认要）；关掉后只记字数——没送达的补充丢了就找不回来 */
+  persistUserInput: boolean;
   llmBaseUrl: string;
   llmApiKey: string;
   llmModel: string;
