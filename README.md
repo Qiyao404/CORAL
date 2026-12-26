@@ -320,13 +320,13 @@ npm run dev            # 后端 3001 + 前端 5173
 | 持久化 | SQLite（better-sqlite3，WAL 模式，schema 版本化迁移） |
 | Skill | YAML frontmatter（gray-matter）+ chokidar 热重载 |
 | 进度协议 | 自研 `[CORAL_PROGRESS]` stderr 单行 JSON 协议（Python + Node 双 SDK，见 [docs/AUTHORING_PROGRESS.md](./docs/AUTHORING_PROGRESS.md)） |
-| 质量 | Vitest（1642 用例 + 前端 250）+ GitHub Actions（ubuntu / windows / macos × Node 22，另含 ubuntu × Node 20；另有一个作业起真实服务做冒烟）+ 文档对账与公开内容体检 |
+| 质量 | Vitest（1645 用例 + 前端 250）+ GitHub Actions（ubuntu / windows / macos × Node 22，另含 ubuntu × Node 20；另有一个作业起真实服务做冒烟）+ 文档对账与公开内容体检 |
 
 ---
 
 ## 测试与基准
 
-- **测试**：1642 个用例（Vitest，服务端）+ 250 个（前端），覆盖内核循环 / 门禁 / 上下文管理 / 持久化 / MCP / 技能运行时 / 外部守卫 / 团队协作等模块；CI 在三个系统（ubuntu / windows / macos × Node 22，另含 ubuntu × Node 20）全部通过。
+- **测试**：1645 个用例（Vitest，服务端）+ 250 个（前端），覆盖内核循环 / 门禁 / 上下文管理 / 持久化 / MCP / 技能运行时 / 外部守卫 / 团队协作等模块；CI 在三个系统（ubuntu / windows / macos × Node 22，另含 ubuntu × Node 20）全部通过。
 - **对账与体检**：CI 里单独一步 `npx tsx scripts/reconcile.mts`——版本号、内置工具清单、技能数、测试数、模块依赖方向、中英文档结构与源码逐项对账；同时扫描将进入提交的文件（密钥形态、本机私人路径、不该出现的词、不该提交的路径）。界面文案的中英字典由测试守着键对齐与占位符一致。工作规矩见 [AGENTS.md](./AGENTS.md)，贡献流程与提交前自检见 [CONTRIBUTING.md](./CONTRIBUTING.md)。
 - **真实入口冒烟**：CI 里另有一个作业把真实构建出来的服务以演示模式起起来（临时数据目录、不连真模型、不花额度），照首装路径走一遍——首页与静态资源、建工作区、跑一个任务、事件序列、写接口守卫。单测全绿、服务却起不来的问题只有这一步抓得到。脚本：`node scripts/smoke.mjs`。
 - **GAIA 基准**：[docs/GAIA.md](./docs/GAIA.md) —— 官方 GAIA benchmark validation split，**87.1%**（85 题全部计入分母，超时计为未答对；确定性 exact match）。L1 90.2% / L2 96.2% / L3 66.7%。逐题对错（题号 / 层级 / 完成状态 / 是否答对）随报告发布；题面、模型预测与标准答案不随仓库发布。

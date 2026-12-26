@@ -2852,5 +2852,18 @@
     "mustRed": [
       "新增文字不重播已有文字"
     ]
+  },
+  {
+    "id": "imported-script-shebang-back",
+    "what": "被测试 import 的脚本又带上 shebang（CRLF 检出时转译后残留，CI 的 Windows 作业整份加载失败）",
+    "file": "scripts/write-build-info.mjs",
+    "find": "// 不带 shebang：这个脚本被测试 import，而 CRLF 检出时 shebang 剥不掉，会让整份测试文件加载失败（REG-84）。一律经 node 调用",
+    "replace": "#!/usr/bin/env node\n// 不带 shebang：这个脚本被测试 import，而 CRLF 检出时 shebang 剥不掉，会让整份测试文件加载失败（REG-84）。一律经 node 调用",
+    "tests": [
+      "src/__tests__/scripts-imported-by-tests.test.ts"
+    ],
+    "mustRed": [
+      "个脚本的文件头都不是 #!"
+    ]
   }
 ]

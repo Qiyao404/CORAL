@@ -103,6 +103,7 @@
 | [REG-81](#reg-81) | 一次往变异清单加 152 条，跑之前预检查出 2 条"必须红"对不上用例，另有跨行 / 等价 / 会死循环的条目 | 工作流 | 清单条目手写、合并前没有预检 |
 | [REG-82](#reg-82) | 每条测试都绿、运行器退出码却是 1：新加的界面块在接口替身缺方法时同步抛错，成了未处理的异常——第一遍全量跑时被别的失败盖住，没看见 | 前端 / 工作流 | 取数没有包住同步抛错；只看了"Tests"那一行，没看退出码和"Errors"行 |
 | [REG-83](#reg-83) | 回答的逐字渐显固定每秒放 33 个字，模型实际每秒写 200～400 个字：长回答版面早就排好、文字迟迟不出；验收打回一换稿，看上去就是"回答被截断" | 前端 | 出场延迟按"每个字 30 毫秒"累加、没有上限；只按慢速到字的情形试过 |
+| [REG-84](#reg-84) | 本机全绿、CI 的 Windows 作业整份红：被测试 import 的脚本带着 shebang，CRLF 检出时剥不掉，残留的 `#!` 成了语法错误（Ubuntu 是 LF，照常绿） | 工作流 / 测试基建 | 本机工作区是新写的 LF 文件、CI 是 CRLF 检出；这种差异本机跑测试看不出来 |
 
 ---
 
@@ -1040,6 +1041,20 @@
 - [x] 真实页面量过：正文全部到达时屏幕上已出来的字 12% → 98%，到全出来 482 毫秒（此前到任务结束都没放完）
 - [ ] 换稿路径、减少动效分支没有页面用例
 
+<a name="reg-84"></a>
+## REG-84 · 本机全绿，CI 的 Windows 作业红：被测试 import 的脚本带 shebang
+
+**现象**：推送后 CI 3 / 5——Windows 作业在测试那一步红，报的只有一句 `SyntaxError: Invalid or unexpected token`，没有位置；macOS 作业被连带取消；Ubuntu 两格和冒烟作业是绿的。红的是新加的用例文件 `build-info-script.test.ts`，整份加载不起来。本机（也是 Windows）全量是绿的。
+**根因**：被这条用例 import 的 `scripts/write-build-info.mjs` 第一行是 `#!/usr/bin/env node`。本机工作区里这个文件是新写的，换行是 LF；CI 的 Windows 机器检出时换行转成 CRLF。转译时剥 shebang 的逻辑遇着 `\r\n` 剥不掉，残留的 `#!` 在转译后的代码里成了语法错误。用例文件自己的换行无关（对照实验：脚本转回 LF 就绿、用例转回 LF 照样红）。Ubuntu 是 LF 检出，所以绿。
+**教训**：本机的工作区和 CI 的检出不一定一样（换行就是一处）。「本机绿、CI 红」先别猜，照 CI 的方式复现——把提交重新克隆一份（检出即 CRLF），依赖用目录联接指回来，只跑红的那条，再做对照实验定位到文件。被测试 import 的脚本不带 shebang。
+**对应测试**：`packages/server/src/__tests__/scripts-imported-by-tests.test.ts`（扫全部测试源码里 import 的仓库根 scripts 目录下的脚本，文件头不许是 `#!`）
+**覆盖缺口**：守卫只盯仓库根 `scripts/` 下被测试 import 的脚本；技能自己的脚本目录、其它"CRLF 才红"的情形（多行字符串匹配、按字节读文件）没有通用的检查；CI 的 Windows 作业在服务端那一步就停了，前端那一格当时没跑到
+**防回归检查**：
+- [x] 去掉 `scripts/write-build-info.mjs` 的 shebang（它本来就经 `node` 调用）
+- [x] 守卫用例：被测试 import 的 `scripts/` 脚本一律不带 shebang
+- [x] 把提交重新克隆（CRLF）在本机跑整套 `npm test`：服务端 1645、进度包 4、前端 250，退出码 0
+- [ ] 仓库没有 `.gitattributes`，换行策略没有定；别的"CRLF 才红"的情形靠遇到再补
+
 ## 模块 → 高频雷区地图
 
 | 改这里时 | 必查 |
@@ -1049,6 +1064,7 @@
 | 侧栏这类固定宽度的区域加控件 | REG-80 中英都截图 |
 | 页面上加会自己取数的新块 | REG-82 取数包住同步抛错、定时那一拍留兜底；全量结果先看退出码 |
 | 流式回答的呈现（`components/Markdown.tsx`） | REG-83 出场延迟有上限、跟着到字的速度走 |
+| `scripts/` 下被测试 import 的脚本 | REG-84 不带 shebang；本机绿、CI 红时先照 CI 的方式重新克隆复现 |
 | `providers/openai-compat.ts` / `anthropic.ts` | REG-01 参数对称、REG-02 重试重置、DSML 扣留边界 |
 | `kernel/context-window.ts`、任何消息裁剪 | REG-03 工具组完整性 |
 | `kernel/run-engine.ts` / `agent-loop.ts` 取消路径 | REG-04 checkpoint 合法性 |

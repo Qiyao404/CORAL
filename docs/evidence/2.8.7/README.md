@@ -37,7 +37,7 @@
 | 替换文本本身是语法错误（杀死不算数） | 2 | `mem-superseded-flag-dropped`、`web-evidence-no-truncate-note` | 改对替换文本 |
 | 真正的测试缺口 | 3 | `triggers-exec-not-newest-first`（不排序顺序也碰巧对）、`web-evidence-any-payload`（只看最终状态）、`web-evo-note-needs-event`（类型守卫被后面的载荷校验掩护） | 补强用例 |
 
-之后新增 2 条（`mutate-relpath-absolute`、`web-pending-sync-throw`），各对应这一版后来修的一处问题。目标文件、条目或测试动过的 31 条全部重跑并变红：`mutation-report-rerun.md` 17 条、`mutation-report-rerun-2.md` 10 条，另外 4 条只在屏幕上跑过、没有另存。之后又新增 5 条（逐字渐显不积压，`mutation-report-typewriter.md`），清单现在是 206 条。
+之后新增 2 条（`mutate-relpath-absolute`、`web-pending-sync-throw`），各对应这一版后来修的一处问题。目标文件、条目或测试动过的 31 条全部重跑并变红：`mutation-report-rerun.md` 17 条、`mutation-report-rerun-2.md` 10 条，另外 4 条只在屏幕上跑过、没有另存。之后又新增 5 条（逐字渐显不积压，`mutation-report-typewriter.md`），清单现在是 207 条（另 1 条是 CI 上暴露的 shebang 问题，只在屏幕上跑过）。
 
 **没有在分诊之后从头到尾再跑一遍。** 上表里的判断（尤其是"等价"两条）是人做的，没有第二种办法复核。
 

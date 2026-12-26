@@ -1,4 +1,4 @@
-#!/usr/bin/env node
+// 不带 shebang：这个脚本被测试 import，而 CRLF 检出时 shebang 剥不掉，会让整份测试文件加载失败（REG-84）。一律经 node 调用
 /**
  * 写构建身份（2026-12-25）
  *
