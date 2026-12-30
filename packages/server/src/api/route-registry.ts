@@ -1,9 +1,10 @@
 /**
  * 路由分级登记表。
  *
- * 每一条 /api 路由都必须在这里登记，二选一：
- *  · read  —— 只读（GET / HEAD），不改任何东西；
- *  · write —— 会改东西（或会花钱、会执行命令）。运行时自己发出的请求（带自我标记）一律不许调到它们。
+ * 每一条 /api 路由都必须在这里登记，三选一：
+ *  · read    —— 只读（GET / HEAD），不改任何东西；
+ *  · write   —— 会改东西（或会花钱、会执行命令）。运行时自己发出的请求（带自我标记）一律不许调到它们；
+ *  · retired —— 已退役：路径照旧占着，请求打回来是 410 + 由什么取代 + 下一步怎么做（见下面的 RETIRED_ROUTES）。
  *
  * 由 api/__tests__/route-registry.test.ts 守着：没登记 → 红；登记了但路由已经删了 → 红；
  * 分级和方法对不上（把写接口登记成读）→ 红；每一条 write 路由都必须真的拒绝带标记的请求。
@@ -11,7 +12,62 @@
  *
  * 条数由测试清点（加接口、删接口之后不用回来改这里的数字）。
  */
-export type RouteClass = 'read' | 'write';
+export type RouteClass = 'read' | 'write' | 'retired';
+
+/** 退役接口的说明（B10）：由什么取代、下一步怎么做——不硬报错，把人送到新去处 */
+export interface RetiredRouteInfo {
+  replacedBy: string;
+  nextStep: string;
+}
+
+export const ROUTE_RETIRED_CODE = 'ROUTE_RETIRED';
+
+/**
+ * 退役的接口（B10）：删接口时不要直接删——老脚本 / 老客户端还会来调。在这里登记（登记表里同一路径写 'retired'），
+ * 它继续占着路径，打过来一律 410 并带上由什么取代、下一步怎么做。
+ * 目前为空：仓库历史上还没有删过接口。
+ */
+export const RETIRED_ROUTES: Readonly<Record<string, RetiredRouteInfo>> = {};
+
+/**
+ * 退役清单与登记表必须一致：清单里的每一条在登记表里都得是 'retired'，反过来也一样——
+ * 对不上直接抛错：启动失败好过悄悄 404。
+ */
+export function assertRetiredRoutesConsistent(
+  retired: Readonly<Record<string, RetiredRouteInfo>> = RETIRED_ROUTES,
+  registry: Readonly<Record<string, RouteClass>> = ROUTE_REGISTRY,
+): void {
+  for (const key of Object.keys(retired)) {
+    if (registry[key] !== 'retired') throw new Error(`退役清单里的 ${key} 在登记表里不是 'retired'——两边要一起改`);
+  }
+  for (const key of Object.keys(registry)) {
+    if (registry[key] === 'retired' && !(key in retired)) throw new Error(`登记表里的 ${key} 写的是 'retired'，但退役清单里没有它`);
+  }
+}
+
+/**
+ * 把退役接口挂上去（api/index.ts 在全部路由注册完之后调用）。
+ */
+export function registerRetiredRoutes(
+  app: { route(opts: { method: string; url: string; handler: (req: unknown, reply: { status(code: number): { send(body: unknown): unknown } }) => void }): unknown },
+  retired: Readonly<Record<string, RetiredRouteInfo>> = RETIRED_ROUTES,
+): void {
+  for (const [key, info] of Object.entries(retired)) {
+    const method = key.slice(0, key.indexOf(' '));
+    const url = key.slice(key.indexOf(' ') + 1);
+    app.route({
+      method,
+      url,
+      handler: (_req, reply) => reply.status(410).send({
+        error: `这个接口已经退役（${key}）。由什么取代：${info.replacedBy}。下一步：${info.nextStep}`,
+        code: ROUTE_RETIRED_CODE,
+        route: key,
+        replacedBy: info.replacedBy,
+        nextStep: info.nextStep,
+      }),
+    });
+  }
+}
 
 export const ROUTE_REGISTRY: Readonly<Record<string, RouteClass>> = {
   'DELETE /api/approvals/session-rules': 'write',
@@ -111,6 +167,7 @@ export const ROUTE_REGISTRY: Readonly<Record<string, RouteClass>> = {
   'POST /api/memory/audit': 'write',
   'POST /api/memory/entities/backfill': 'write',
   'POST /api/memory/merge': 'write',
+  'POST /api/memory/merge/preview': 'write',
   'POST /api/memory/merge/undo': 'write',
   // 人工盖章：把一条记忆标为"用户已确认"——只有人点的这一条路能升到"已审"
   'POST /api/memory/review': 'write',
@@ -126,6 +183,7 @@ export const ROUTE_REGISTRY: Readonly<Record<string, RouteClass>> = {
   'POST /api/runs/:runId/questions/:questionId/answer': 'write',
   'POST /api/runs/:runId/resume': 'write',
   'POST /api/runs/:runId/self-eval': 'write',
+  'POST /api/runs/:runId/switch-model': 'write',
   'POST /api/skill-builder/sessions': 'write',
   'POST /api/skill-builder/sessions/:sessionId/commit': 'write',
   'POST /api/skill-builder/sessions/:sessionId/messages': 'write',

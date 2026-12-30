@@ -4,8 +4,16 @@ import { getDb } from './db.js';
 
 /**
  * M1-5：run 事件仓储（events 表，§4.4 事件溯源）。
- * 每 run 内 seq 单调递增（由 run-engine 维护计数器）；支持 afterSeq 增量分页（M1-9）。
+ * 每 run 内 seq 严格递增，由这里的 nextSeq 统一分配（E3）；数据库另有 UNIQUE (run_id, seq) 兜底。支持 afterSeq 增量分页（M1-9）。
  */
+
+/**
+ * 事件序号的缓存（E3）：按数据库连接共享，而不是按 store 实例——
+ * RunEngine 与 GraphRunService 各拿一个 RunEventStore，写的是同一张表；同一个任务两边都可能写事件，
+ * 发号器只能有一份（过去两处各维护一张计数表、互不知情，交替写就撞号）。
+ * 按连接挂缓存：换了连接（重开库）缓存自然作废；连接不变时，缓存里的数只会不小于库里已有的最大序号。
+ */
+const seqCounters = new WeakMap<DB, Map<string, number>>();
 
 export interface RunEventRow {
   id: string;
@@ -128,6 +136,24 @@ export class RunEventStore {
   maxSeq(runId: string): number {
     const row = this.stmt(`SELECT MAX(seq) AS m FROM events WHERE run_id = ?`).get(runId) as any;
     return row.m ?? 0;
+  }
+
+  /**
+   * 该任务的下一个事件序号：本连接首次触达该任务时从库里已有的最大序号续接（重启后接着写不从 1 再数），之后在内存里累加。
+   * 写事件的出口一律从这里取号，不要自己加一。
+   */
+  nextSeq(runId: string): number {
+    const db = this.db();
+    let counters = seqCounters.get(db);
+    if (!counters) seqCounters.set(db, counters = new Map());
+    const next = (counters.get(runId) ?? this.maxSeq(runId)) + 1;
+    counters.set(runId, next);
+    return next;
+  }
+
+  /** 任务已结束：释放它的序号缓存（之后若还有收尾事件要写，会重新从库里续接） */
+  releaseSeq(runId: string): void {
+    seqCounters.get(this.db())?.delete(runId);
   }
 
   private fromRow(r: RunEventRow): RunEvent {

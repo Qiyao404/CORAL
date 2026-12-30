@@ -4,7 +4,7 @@ import { MemoryUsageService } from '../services/memory-usage-service.js';
 import { MemoryEntityService } from '../services/memory-entity-service.js';
 import { RunBudgetSettingsService } from '../services/run-budget-settings.js';
 import { auditMemory } from '../services/dream.js';
-import { commitMerge, undoLastMerge } from '../services/memory-router.js';
+import { commitMerge, undoLastMerge, buildMergePrompt, previewMerge } from '../services/memory-router.js';
 import { platformConfig } from '../services/config.js';
 import { dirname as pathDirname } from 'path';
 import type { SearchStore } from '../store/search-store.js';
@@ -24,7 +24,12 @@ let entityLock = false;
 
 export function registerMemoryRoutes(
   app: FastifyInstance,
-  deps: { getSearch: () => SearchStore; getEvolution: () => EvolutionService } = {
+  deps: {
+    getSearch: () => SearchStore;
+    getEvolution: () => EvolutionService;
+    /** 合并用哪个模型（缺省 = 正式客户端；测试可以换成桩） */
+    mergeLlm?: () => { chat(req: { messages: Array<{ role: string; content: string }>; maxTokens?: number }): Promise<{ content: string }> };
+  } = {
     getSearch: () => null as any,
     getEvolution: () => null as any,
   },
@@ -83,52 +88,84 @@ export function registerMemoryRoutes(
   });
 
   // 多文件合并为一（LLM 全保留整理）：内容一条不丢，仅按主题重组；被并入的原文件
-  // 备份进 memory/.history/ 后移除——条目变少、信息不减
+  /** 合并用的模型：正式客户端按需加载（不在这个模块顶层拉起整套配置）；测试经 deps 换成桩 */
+  const mergeLlm = async () => deps.mergeLlm
+    ? deps.mergeLlm()
+    : (await import('../services/llm-client.js')).llmClient;
+
+  /** 校验合并入参：文件名、数量、目标名、文件存在；不合法 → 直接回响应（返回 reply），合法 → 返回读到的内容 */
+  const readMergeInputs = async (body: { names?: string[]; target?: string; maxChars?: unknown }, reply: { status(code: number): { send(payload: unknown): unknown } }) => {
+    const svc = service();
+    const names = Array.isArray(body.names) ? body.names.map(n => svc.sanitizeName(String(n))) : [];
+    if (names.some(n => !n)) return { error: reply.status(400).send({ error: '存在不合法的文件名' }) };
+    const uniq = [...new Set(names as string[])];
+    if (uniq.length < 2) return { error: reply.status(400).send({ error: '至少选择 2 个文件才能合并' }) };
+    if (uniq.length > 12) return { error: reply.status(400).send({ error: '单次最多合并 12 个文件' }) };
+    const target = body.target ? svc.sanitizeName(body.target) : uniq[0];
+    if (!target) return { error: reply.status(400).send({ error: '目标文件名不合法' }) };
+    if (body.maxChars !== undefined && body.maxChars !== null && (typeof body.maxChars !== 'number' || !Number.isInteger(body.maxChars) || body.maxChars < 0 || body.maxChars > 10_000_000)) {
+      return { error: reply.status(400).send({ error: 'maxChars 须为 0–10000000 的整数（0 = 不限）' }) };
+    }
+    const contents: Array<{ name: string; content: string }> = [];
+    for (const n of uniq) {
+      const r = svc.read(n);
+      if (!r) return { error: reply.status(404).send({ error: `记忆文件不存在: ${n}` }) };
+      contents.push({ name: n, content: r.content });
+    }
+    return { svc, uniq, target, contents, maxChars: typeof body.maxChars === 'number' ? body.maxChars : null };
+  };
+
+  // 合并预演（C7）：真的调模型出合并稿、过一遍预演报告，但不写盘、不备份——先看再决定要不要合并
+  app.post('/api/memory/merge/preview', async (request, reply) => {
+    if (mergeLock) return reply.status(409).send({ error: '合并正在进行中，请稍后再试' });
+    mergeLock = true;
+    try {
+      const inputs = await readMergeInputs((request.body || {}) as { names?: string[]; target?: string; maxChars?: unknown }, reply);
+      if ('error' in inputs) return inputs.error;
+      let merged: string;
+      try {
+        const res = await (await mergeLlm()).chat({ messages: [{ role: 'user', content: buildMergePrompt(inputs.contents) }], maxTokens: 8000 });
+        merged = String(res.content ?? '').trim();
+      } catch (err: any) {
+        return reply.status(502).send({ error: `LLM 合并失败: ${err?.message ?? err}` });
+      }
+      return { merged, preview: previewMerge(inputs.contents, merged, { maxChars: inputs.maxChars }) };
+    } finally {
+      mergeLock = false;
+    }
+  });
+
+  // 备份进 memory/.history/ 后移除——条目变少、信息不减。落盘前先过预演（C7）：长度异常 / 超预算 → 拒绝；响应带回预演摘要
   app.post('/api/memory/merge', async (request, reply) => {
     if (mergeLock) return reply.status(409).send({ error: '合并正在进行中，请稍后再试' });
     mergeLock = true;
     try {
-    const body = (request.body || {}) as { names?: string[]; target?: string };
-    const svc = service();
-    const names = Array.isArray(body.names) ? body.names.map(n => svc.sanitizeName(String(n))) : [];
-    if (names.some(n => !n)) return reply.status(400).send({ error: '存在不合法的文件名' });
-    const uniq = [...new Set(names as string[])];
-    if (uniq.length < 2) return reply.status(400).send({ error: '至少选择 2 个文件才能合并' });
-    if (uniq.length > 12) return reply.status(400).send({ error: '单次最多合并 12 个文件' });
-    const target = body.target ? svc.sanitizeName(body.target) : uniq[0];
-    if (!target) return reply.status(400).send({ error: '目标文件名不合法' });
+    const inputs = await readMergeInputs((request.body || {}) as { names?: string[]; target?: string; maxChars?: unknown }, reply);
+    if ('error' in inputs) return inputs.error;
+    const { svc, uniq, target, contents, maxChars } = inputs;
 
-    const contents: Array<{ name: string; content: string }> = [];
-    for (const n of uniq) {
-      const r = svc.read(n);
-      if (!r) return reply.status(404).send({ error: `记忆文件不存在: ${n}` });
-      contents.push({ name: n, content: r.content });
-    }
-
-    // LLM 全保留合并（仅整理结构，不丢事实）+ 长度兜底校验（疑似丢内容即拒绝落盘）
-    const { llmClient } = await import('../services/llm-client.js');
-    const prompt =
-      `Merge the following memory note files into ONE well-organized Markdown document.\n` +
-      `STRICT RULES: preserve EVERY fact, preference, date, name, and lesson — nothing may be dropped or summarized away; ` +
-      `merge exact duplicates only; organize with clear topic headings (## level); keep each item's original language ` +
-      `(Chinese stays Chinese, English stays English); keep source annotations like dates if present. ` +
-      `Output ONLY the merged Markdown, no commentary.\n\n` +
-      contents.map(c => `===== FILE: ${c.name} =====\n${c.content}`).join('\n\n');
+    // LLM 全保留合并（仅整理结构，不丢事实）+ 预演报告（长度兜底 / 预算 / 覆盖检查）。
+    // 带 merged = 落盘"预演看过的那一稿"：不再调模型，免得落盘的和预演的不是同一份（模型每次给的稿子未必一样）
     let merged: string;
-    try {
-      const res = await llmClient.chat({ messages: [{ role: 'user', content: prompt }], maxTokens: 8000 });
-      merged = String(res.content ?? '').trim();
-    } catch (err: any) {
-      return reply.status(502).send({ error: `LLM 合并失败: ${err?.message ?? err}` });
+    const drafted = (request.body as { merged?: unknown } | null)?.merged;
+    if (typeof drafted === 'string' && drafted.trim()) {
+      merged = drafted.trim();
+    } else {
+      try {
+        const res = await (await mergeLlm()).chat({ messages: [{ role: 'user', content: buildMergePrompt(contents) }], maxTokens: 8000 });
+        merged = String(res.content ?? '').trim();
+      } catch (err: any) {
+        return reply.status(502).send({ error: `LLM 合并失败: ${err?.message ?? err}` });
+      }
     }
-    if (merged.length < contents.reduce((n, c) => n + c.content.length, 0) * 0.3) {
-      return reply.status(502).send({ error: '合并结果疑似丢内容（长度异常），已拒绝写盘——请重试或手动合并' });
+    const preview = previewMerge(contents, merged, { maxChars });
+    if (preview.verdict === 'reject') {
+      return reply.status(502).send({ error: `${preview.problems.join('；')}，已拒绝写盘——请重试或手动合并`, preview });
     }
 
-    // 落盘：目标写入合并体；其余原文件备份进 .history/ 后删除
     // 落盘：所有参与文件先备份进 .history/，目标写入合并体，其余删除，并留一份可撤销的合并清单
     const { removed } = commitMerge(svc, uniq, target, merged);
-    return { merged: target, mergedChars: merged.length, removed, backupDir: '.history/' };
+    return { merged: target, mergedChars: merged.length, removed, backupDir: '.history/', preview };
     } finally {
       mergeLock = false;
     }

@@ -304,7 +304,16 @@ export default function SettingsPage() {
     setMerging(true);
     setMergeMsg('');
     try {
-      const r = await api.mergeMemory(names, mergeTarget.trim() || undefined);
+      // 先预演、再落盘（C7）：真的调模型出一份合并稿并给报告——没过预演就不落盘；有要提醒的让用户看过再决定。
+      // 落盘时带上的就是预演看过的这一稿（不带的话模型会再写一份，未必一样）
+      const pre = await api.previewMemoryMerge(names, mergeTarget.trim() || undefined);
+      if (pre.preview.verdict === 'reject') {
+        setMergeMsg('✗ ' + t('settings.memory.mergePreviewReject', { problems: pre.preview.problems.join('；') }));
+        return;
+      }
+      if (pre.preview.verdict === 'warn'
+        && !confirm(t('settings.memory.mergePreviewWarn', { warnings: pre.preview.warnings.join('\n') }))) return;
+      const r = await api.mergeMemory(names, mergeTarget.trim() || undefined, { merged: pre.merged });
       setMergeMsg(t('settings.memory.mergeDone', { target: r.merged, n: r.removed.length }));
       setMergeSel(new Set());
       // 不再每次勾选都清空 target（用户可能已输入自定义名）

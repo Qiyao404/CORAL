@@ -168,6 +168,8 @@ export const en: Record<string, string> = {
   'settings.memory.mergeButton': 'Merge selected',
 'settings.memory.mergeConfirm': 'Merge {n} memory files into "{target}"? No fact is dropped (LLM only reorganizes by topic); merged originals are backed up to .history/ then removed.',
   'settings.memory.mergeDone': '✓ Merged into {target} ({n} originals removed, backed up in .history/)',
+  'settings.memory.mergePreviewReject': 'The merged draft failed the dry run, nothing was written: {problems}',
+  'settings.memory.mergePreviewWarn': 'Dry run found:\n{warnings}\n\nMerge anyway?',
   'settings.memory.undoButton': 'Undo last merge',
   'settings.memory.undoConfirm': 'Undo the most recent merge? Merged files are restored from their backups and the target file returns to its pre-merge state (its current content is backed up first).',
   'settings.memory.undoDone': '✓ Merge undone: {n} files restored, {target} returned to its pre-merge state ({skipped} later files with the same name skipped)',

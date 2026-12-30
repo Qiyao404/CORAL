@@ -31,4 +31,9 @@ export const en: Record<string, string> = {
   'execlog.waitingAgent': 'Waiting for the agent to start…',
   // Full text is kept in the evidence store when a result is too large (2026-12-25)
   'execlog.viewEvidence': 'View full text ({n} chars; the model only got a summary)',
+  // Calls that were sent but never came back (2026-12-30): neither failed nor done
+  'execlog.toolUnknown': 'outcome unknown',
+  'execlog.toolUnknownSafe': 'safe to redo',
+  'execlog.toolUnknownVerify': 'verify before redoing',
+  'execlog.toolUnknownTip': 'The task was interrupted / cancelled while this call was in flight: it may or may not have taken effect. The hint follows the tool\'s own declaration.',
 };

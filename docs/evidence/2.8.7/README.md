@@ -24,6 +24,7 @@
 | `measure-typewriter.md` | 测量：逐字渐显的积压（真实页面，改前改后各一遍；用户报告的"回答被截断"与"字太慢"） |
 | `mutation-report-rerun.md`、`mutation-report-rerun-2.md` | 分诊之后重跑的 27 条（动过的条目里另存下来的两部分） |
 | `screenshots/` | 真实页面截图（`node scripts/screenshots.mjs` 截，演示模式的临时实例，不含任何私人数据；另有两张逐字渐显改前改后的对照） |
+| `batch3/` | 第三批（第三段，2026-12-30）的证据：真实页面截图（标准 5 页 + 场景截图，中英各一）、压缩评测台的结果、回答模式在真实模型上的对照、变异验证的全量报告与一次补强后的重跑；见 `batch3/README.md` |
 
 ## 变异验证：初跑之后的分诊
 
@@ -40,6 +41,8 @@
 之后新增 2 条（`mutate-relpath-absolute`、`web-pending-sync-throw`），各对应这一版后来修的一处问题。目标文件、条目或测试动过的 31 条全部重跑并变红：`mutation-report-rerun.md` 17 条、`mutation-report-rerun-2.md` 10 条，另外 4 条只在屏幕上跑过、没有另存。之后又新增 5 条（逐字渐显不积压，`mutation-report-typewriter.md`），清单现在是 207 条（另 1 条是 CI 上暴露的 shebang 问题，只在屏幕上跑过）。
 
 **没有在分诊之后从头到尾再跑一遍。** 上表里的判断（尤其是"等价"两条）是人做的，没有第二种办法复核。
+
+第三段定稿后从头到尾跑过一遍（清单 298 条，报告在 `batch3/mutation-report.md`）：前两段的 207 条里只有 `triggers-exec-not-newest-first` 存活——用例自己的时序漏洞（REG-90），补强后重跑变红（`batch3/mutation-report-rerun.md`）。
 
 初跑报告抬头与第一行里的路径原本是本机绝对路径（脚本当时就这么打印），进公开目录之前改成了仓库相对路径，其余内容一字未动；脚本已改成一律输出仓库相对路径。
 ## 不收什么

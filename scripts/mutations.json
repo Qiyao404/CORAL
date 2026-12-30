@@ -2865,5 +2865,1214 @@
     "mustRed": [
       "个脚本的文件头都不是 #!"
     ]
+  },
+  {
+    "id": "ledger-total-drops-teammates",
+    "what": "总账漏加队友那一档（真实库里 10～11 月有 30 个任务就是这样：子账之和大于总账）",
+    "file": "packages/server/src/kernel/run-engine.ts",
+    "find": "const tokensIn = split.main.in + split.children.in + split.teammates.in;",
+    "replace": "const tokensIn = split.main.in + split.children.in;",
+    "tests": [
+      "src/kernel/__tests__/accounting-invariants.test.ts"
+    ],
+    "mustRed": [
+      "三者之和等于总账"
+    ]
+  },
+  {
+    "id": "ledger-split-children-zeroed",
+    "what": "分账明细里子代理那一档写死成 0（明细与实际发生的用量对不上）",
+    "file": "packages/server/src/kernel/run-engine.ts",
+    "find": "children: { in: result.childTokensIn ?? 0, out: result.childTokensOut ?? 0 },",
+    "replace": "children: { in: 0, out: 0 },",
+    "tests": [
+      "src/kernel/__tests__/accounting-invariants.test.ts"
+    ],
+    "mustRed": [
+      "三者之和等于总账",
+      "同样发 run.usage、同样带分账明细"
+    ]
+  },
+  {
+    "id": "ledger-cancelled-silent",
+    "what": "被取消的任务又不发用量事件了（界面因此不显示取消任务的估算费用）",
+    "file": "packages/server/src/kernel/run-engine.ts",
+    "find": "        this.emitRunEvent(runId, 'run.usage', ledger.payload);",
+    "replace": "",
+    "tests": [
+      "src/kernel/__tests__/accounting-invariants.test.ts"
+    ],
+    "mustRed": [
+      "同样发 run.usage、同样带分账明细"
+    ]
+  },
+  {
+    "id": "seq-cache-per-store-instance",
+    "what": "序号缓存退回按 store 实例各存一份（主循环与 graph 两处交替写就撞号）",
+    "file": "packages/server/src/store/run-event-store.ts",
+    "find": "const db = this.db();",
+    "replace": "const db = this as any;",
+    "tests": [
+      "src/kernel/__tests__/accounting-invariants.test.ts"
+    ],
+    "mustRed": [
+      "两处交替给同一个任务写事件"
+    ]
+  },
+  {
+    "id": "seq-seed-from-zero",
+    "what": "缓存里没有这个任务时从 0 起数，不接库里已有的最大序号（重启后接着写会撞号）",
+    "file": "packages/server/src/store/run-event-store.ts",
+    "find": "const next = (counters.get(runId) ?? this.maxSeq(runId)) + 1;",
+    "replace": "const next = (counters.get(runId) ?? 0) + 1;",
+    "tests": [
+      "src/kernel/__tests__/accounting-invariants.test.ts"
+    ],
+    "mustRed": [
+      "重启后新实例给老任务接着写"
+    ]
+  },
+  {
+    "id": "event-seq-unique-no-renumber",
+    "what": "迁移时不再给历史上撞号的任务重排（重建带唯一约束的表会失败）",
+    "file": "packages/server/src/store/migrations/010-event-seq-unique.ts",
+    "find": "WHERE run_id IN (SELECT run_id FROM events GROUP BY run_id, seq HAVING COUNT(*) > 1)`,",
+    "replace": "WHERE 0)`,",
+    "tests": [
+      "src/store/__tests__/migrate.test.ts"
+    ],
+    "mustRed": [
+      "历史上撞号的任务按写入顺序重排"
+    ]
+  },
+  {
+    "id": "event-seq-unique-dropped",
+    "what": "重建后的 events 表不带 (run_id, seq) 唯一约束（撞号又没人拦）",
+    "file": "packages/server/src/store/migrations/010-event-seq-unique.ts",
+    "find": "      UNIQUE (run_id, seq)",
+    "replace": "      -- (no unique)",
+    "tests": [
+      "src/store/__tests__/migrate.test.ts"
+    ],
+    "mustRed": [
+      "全新库：同一个任务里两条事件不许用同一个序号",
+      "历史上撞号的任务按写入顺序重排"
+    ]
+  },
+  {
+    "id": "unknown-reaper-silent",
+    "what": "启动收尸时不再给悬空的调用报结果未知",
+    "file": "packages/server/src/kernel/run-engine.ts",
+    "find": "const unknownCalls = this.reportUnknownOutcomes(run.id, 'interrupted');",
+    "replace": "const unknownCalls = 0;",
+    "tests": [
+      "src/kernel/__tests__/outcome-unknown.test.ts"
+    ],
+    "mustRed": [
+      "进程在工具调用中途消失"
+    ]
+  },
+  {
+    "id": "unknown-resume-not-collected",
+    "what": "续跑时不去查来源任务里结果未知的调用（模型不知道有过这么一回）",
+    "file": "packages/server/src/kernel/run-engine.ts",
+    "find": "const unknownCalls = continuedFrom ? this.unknownOutcomesOf(continuedFrom) : [];",
+    "replace": "const unknownCalls: never[] = [];",
+    "tests": [
+      "src/kernel/__tests__/outcome-unknown.test.ts"
+    ],
+    "mustRed": [
+      "进程在工具调用中途消失"
+    ]
+  },
+  {
+    "id": "unknown-pairing-counts-failed-as-open",
+    "what": "配对时忘了失败也算有结果（失败的调用被误报成结果未知）",
+    "file": "packages/server/src/kernel/unresolved-calls.ts",
+    "find": "    } else if (e.type === 'tool.call_completed' || e.type === 'tool.call_failed') {",
+    "replace": "    } else if (e.type === 'tool.call_completed') {",
+    "tests": [
+      "src/kernel/__tests__/outcome-unknown.test.ts"
+    ],
+    "mustRed": [
+      "按调用编号配对"
+    ]
+  },
+  {
+    "id": "unknown-pairing-ignores-agent",
+    "what": "配对时不区分代理（子代理的完成结果把主循环的同名调用销掉了）",
+    "file": "packages/server/src/kernel/unresolved-calls.ts",
+    "find": "const key = `${e.agentId ?? p.agentId ?? 'main'}|${callId}`;",
+    "replace": "const key = `${callId}`;",
+    "tests": [
+      "src/kernel/__tests__/outcome-unknown.test.ts"
+    ],
+    "mustRed": [
+      "按调用编号配对"
+    ]
+  },
+  {
+    "id": "unknown-undeclared-treated-safe",
+    "what": "有副作用却没声明幂等性的工具被当成可以重做",
+    "file": "packages/server/src/kernel/unresolved-calls.ts",
+    "find": "  return { redo: 'unknown', idempotent: null, sideEffects };",
+    "replace": "  return { redo: 'safe', idempotent: null, sideEffects };",
+    "tests": [
+      "src/kernel/__tests__/outcome-unknown.test.ts"
+    ],
+    "mustRed": [
+      "重做安全档"
+    ]
+  },
+  {
+    "id": "unknown-process-flag-dropped",
+    "what": "起进程的工具不再带\"进程是否已退出\"一栏",
+    "file": "packages/server/src/kernel/unresolved-calls.ts",
+    "find": "    ...(effects?.launchesProcess ? { process: reason === 'interrupted' ? 'not_proven_exited' : 'kill_requested' } : {}),",
+    "replace": "    ...({}),",
+    "tests": [
+      "src/kernel/__tests__/outcome-unknown.test.ts"
+    ],
+    "mustRed": [
+      "进程在工具调用中途消失",
+      "取消落在工具执行中途"
+    ]
+  },
+  {
+    "id": "unknown-loop-cancel-silent",
+    "what": "取消落在工具执行中途时不再报结果未知",
+    "file": "packages/server/src/kernel/agent-loop.ts",
+    "find": "        for (const c of openCalls) {",
+    "replace": "        for (const c of [] as typeof openCalls) {",
+    "tests": [
+      "src/kernel/__tests__/outcome-unknown.test.ts"
+    ],
+    "mustRed": [
+      "取消落在工具执行中途"
+    ]
+  },
+  {
+    "id": "unknown-loop-keeps-finished-calls",
+    "what": "工具已经有结果了却没从\"发出去还没有结果\"的名单里划掉（正常完成的调用被误报）",
+    "file": "packages/server/src/kernel/agent-loop.ts",
+    "find": "          openCalls.splice(openCalls.findIndex(c => c.callId === call.id), 1);",
+    "replace": "",
+    "tests": [
+      "src/kernel/__tests__/outcome-unknown.test.ts"
+    ],
+    "mustRed": [
+      "悬空的是只读工具"
+    ]
+  },
+  {
+    "id": "unknown-resume-note-omitted",
+    "what": "恢复指令里不再点名结果未知的调用",
+    "file": "packages/server/src/kernel/agent-loop.ts",
+    "find": "      if (unknownCalls.length > 0) messages.push({ role: 'user', content: unknownOutcomesNote(unknownCalls) });",
+    "replace": "",
+    "tests": [
+      "src/kernel/__tests__/outcome-unknown.test.ts"
+    ],
+    "mustRed": [
+      "进程在工具调用中途消失"
+    ]
+  },
+  {
+    "id": "shell-idempotent-undeclared",
+    "what": "shell_run 又不声明幂等性了",
+    "file": "packages/server/src/tools/builtin/shell.ts",
+    "find": "idempotent: false }, // 命令可能有外部副作用",
+    "replace": "}, // 命令可能有外部副作用",
+    "tests": [
+      "src/kernel/__tests__/outcome-unknown.test.ts"
+    ],
+    "mustRed": [
+      "idempotent 都不能缺"
+    ]
+  },
+  {
+    "id": "fs-edit-idempotent-undeclared",
+    "what": "fs_edit 又不声明幂等性了",
+    "file": "packages/server/src/tools/builtin/fs.ts",
+    "find": "idempotent: false }, // 替换过一次",
+    "replace": "}, // 替换过一次",
+    "tests": [
+      "src/kernel/__tests__/outcome-unknown.test.ts"
+    ],
+    "mustRed": [
+      "idempotent 都不能缺"
+    ]
+  },
+  {
+    "id": "dispatch-settle-twice",
+    "what": "落定不再看队友是否还在跑（同一个队友可以落定两次，事件与 token 都记两遍）",
+    "file": "packages/server/src/kernel/team-service.ts",
+    "find": "    if (!t || t.status !== 'running') return false;",
+    "replace": "    if (!t) return false;",
+    "tests": [
+      "src/kernel/__tests__/dispatch-circuit.test.ts"
+    ],
+    "mustRed": [
+      "一次派工只落定一次"
+    ]
+  },
+  {
+    "id": "dispatch-stale-accepted",
+    "what": "落定时不再核对派工编号（陈旧的落定照单全收）",
+    "file": "packages/server/src/kernel/team-service.ts",
+    "find": "    if (dispatchId !== undefined && dispatchId !== t.dispatchId) return false;",
+    "replace": "",
+    "tests": [
+      "src/kernel/__tests__/dispatch-circuit.test.ts"
+    ],
+    "mustRed": [
+      "一次派工只落定一次"
+    ]
+  },
+  {
+    "id": "dispatch-id-missing-in-event",
+    "what": "落定事件里不带派工编号",
+    "file": "packages/server/src/kernel/team-service.ts",
+    "find": "        name, agentId: t.agentId, dispatchId: t.dispatchId,",
+    "replace": "        name, agentId: t.agentId,",
+    "tests": [
+      "src/kernel/__tests__/dispatch-circuit.test.ts"
+    ],
+    "mustRed": [
+      "一次派工只落定一次",
+      "只记一条 team.teammate_failed"
+    ]
+  },
+  {
+    "id": "circuit-goal-not-registered",
+    "what": "派工时不记目标（队友失败进不了熔断账本）",
+    "file": "packages/server/src/kernel/team-service.ts",
+    "find": "    if (goal) this.goalByDispatch.set(dispatchId, goalKey(goal));",
+    "replace": "",
+    "tests": [
+      "src/kernel/__tests__/dispatch-circuit.test.ts"
+    ],
+    "mustRed": [
+      "第 4 次原样重派被拒"
+    ]
+  },
+  {
+    "id": "circuit-threshold-off-by-one",
+    "what": "熔断门槛差一（要失败 4 次才断）",
+    "file": "packages/server/src/kernel/team-service.ts",
+    "find": "    if (failures < TEAM_CIRCUIT_BREAK_FAILURES) return { ok: true };",
+    "replace": "    if (failures <= TEAM_CIRCUIT_BREAK_FAILURES) return { ok: true };",
+    "tests": [
+      "src/kernel/__tests__/dispatch-circuit.test.ts"
+    ],
+    "mustRed": [
+      "达到上限后再派同一目标被拒",
+      "第 4 次原样重派被拒"
+    ]
+  },
+  {
+    "id": "circuit-cancel-counts-as-failure",
+    "what": "被取消也算目标失败",
+    "file": "packages/server/src/kernel/team-service.ts",
+    "find": "    if (outcome === 'cancelled') return;",
+    "replace": "",
+    "tests": [
+      "src/kernel/__tests__/dispatch-circuit.test.ts"
+    ],
+    "mustRed": [
+      "被取消不算目标失败"
+    ]
+  },
+  {
+    "id": "circuit-event-every-failure",
+    "what": "每次失败都报 team.circuit_broken（而不是只在断的那一次）",
+    "file": "packages/server/src/kernel/team-service.ts",
+    "find": "    if (n === TEAM_CIRCUIT_BREAK_FAILURES) {",
+    "replace": "    if (n > 0) {",
+    "tests": [
+      "src/kernel/__tests__/dispatch-circuit.test.ts"
+    ],
+    "mustRed": [
+      "只报一次 team.circuit_broken"
+    ]
+  },
+  {
+    "id": "circuit-success-no-reset",
+    "what": "成功一次不再清零（断了就一直断）",
+    "file": "packages/server/src/kernel/team-service.ts",
+    "find": "      this.goalFailures.delete(key);",
+    "replace": "",
+    "tests": [
+      "src/kernel/__tests__/dispatch-circuit.test.ts"
+    ],
+    "mustRed": [
+      "被取消不算目标失败"
+    ]
+  },
+  {
+    "id": "circuit-key-exact-text",
+    "what": "目标的键不再归一化（大小写、空白不同就算不同目标，换个写法就绕过熔断）",
+    "file": "packages/server/src/kernel/team-service.ts",
+    "find": "  return String(goal ?? '').trim().toLowerCase().replace(/\\s+/g, ' ');",
+    "replace": "  return String(goal ?? '');",
+    "tests": [
+      "src/kernel/__tests__/dispatch-circuit.test.ts"
+    ],
+    "mustRed": [
+      "达到上限后再派同一目标被拒"
+    ]
+  },
+  {
+    "id": "circuit-team-spawn-unchecked",
+    "what": "team_spawn 派之前不查熔断器",
+    "file": "packages/server/src/tools/builtin/spawn.ts",
+    "find": "      const verdict = circuit.checkSpawnCircuit(goal);",
+    "replace": "      const verdict: { ok: true } = { ok: true };",
+    "tests": [
+      "src/kernel/__tests__/dispatch-circuit.test.ts"
+    ],
+    "mustRed": [
+      "第 4 次原样重派被拒"
+    ]
+  },
+  {
+    "id": "circuit-agent-spawn-unchecked",
+    "what": "agent_spawn 派之前不查熔断器（同步子代理不受管）",
+    "file": "packages/server/src/tools/builtin/spawn.ts",
+    "find": "      const circuit = deps.circuit?.checkSpawnCircuit(goal);",
+    "replace": "      const circuit: { ok: true } | undefined = deps.circuit ? { ok: true } : undefined;",
+    "tests": [
+      "src/kernel/__tests__/dispatch-circuit.test.ts"
+    ],
+    "mustRed": [
+      "第 4 次同样被拒"
+    ]
+  },
+  {
+    "id": "circuit-agent-failure-not-noted",
+    "what": "同步子代理失败不记进熔断账本",
+    "file": "packages/server/src/tools/builtin/spawn.ts",
+    "find": "        deps.circuit?.noteSpawnOutcome(goal, 'failed');",
+    "replace": "",
+    "tests": [
+      "src/kernel/__tests__/dispatch-circuit.test.ts"
+    ],
+    "mustRed": [
+      "第 4 次同样被拒"
+    ]
+  },
+  {
+    "id": "interrupt-llm-call-ignores-step-signal",
+    "what": "模型调用不听步级打断信号（打断了也不作废这一步）",
+    "file": "packages/server/src/kernel/agent-loop.ts",
+    "find": "              : this.llm.chat({ system, messages, tools: reporting ? [] : toolDefs, signal: this.stepSignal, maxTokens });",
+    "replace": "              : this.llm.chat({ system, messages, tools: reporting ? [] : toolDefs, signal, maxTokens });",
+    "tests": [
+      "src/kernel/__tests__/interrupt-switch.test.ts"
+    ],
+    "mustRed": [
+      "打断落在模型调用中途"
+    ]
+  },
+  {
+    "id": "interrupt-llm-abort-treated-as-failure",
+    "what": "模型调用被打断时不按打断处理（异常往上抛，任务被当成取消）",
+    "file": "packages/server/src/kernel/agent-loop.ts",
+    "find": "            if (this.stepSignal.aborted && !signal.aborted && isAbortError(err)) {",
+    "replace": "            if (false) {",
+    "tests": [
+      "src/kernel/__tests__/interrupt-switch.test.ts"
+    ],
+    "mustRed": [
+      "打断落在模型调用中途"
+    ]
+  },
+  {
+    "id": "interrupt-tool-ignores-step-signal",
+    "what": "工具调用不听步级打断信号（在途的工具照常跑到底）",
+    "file": "packages/server/src/kernel/agent-loop.ts",
+    "find": "        signal: this.stepSignal,",
+    "replace": "        signal: this.options.signal,",
+    "tests": [
+      "src/kernel/__tests__/interrupt-switch.test.ts"
+    ],
+    "mustRed": [
+      "打断落在工具执行中途"
+    ]
+  },
+  {
+    "id": "interrupt-queued-tools-still-run",
+    "what": "打断后同一步里排队的工具照常执行",
+    "file": "packages/server/src/kernel/agent-loop.ts",
+    "find": "          if (this.stepSignal.aborted && !signal.aborted) break;",
+    "replace": "",
+    "tests": [
+      "src/kernel/__tests__/interrupt-switch.test.ts"
+    ],
+    "mustRed": [
+      "打断落在工具执行中途"
+    ]
+  },
+  {
+    "id": "interrupt-dangling-group-kept",
+    "what": "打断后残缺的那组调用留在上下文里（下一次请求带着没有结果的工具调用）",
+    "file": "packages/server/src/kernel/agent-loop.ts",
+    "find": "    if (response && response.toolCalls.length > 0) {",
+    "replace": "    if (false) {",
+    "tests": [
+      "src/kernel/__tests__/interrupt-switch.test.ts"
+    ],
+    "mustRed": [
+      "打断落在工具执行中途"
+    ]
+  },
+  {
+    "id": "interrupt-unknown-effects-lost",
+    "what": "打断时被作废的调用丢了效果声明（起进程的工具被报成\"可重做\")",
+    "file": "packages/server/src/kernel/agent-loop.ts",
+    "find": "        c.effects ?? undefined, 'step_interrupted',",
+    "replace": "        undefined, 'step_interrupted',",
+    "tests": [
+      "src/kernel/__tests__/interrupt-switch.test.ts"
+    ],
+    "mustRed": [
+      "打断落在工具执行中途"
+    ]
+  },
+  {
+    "id": "switch-keeps-old-client",
+    "what": "换模型后循环仍用旧客户端",
+    "file": "packages/server/src/kernel/agent-loop.ts",
+    "find": "    this.llm = sw.llm;",
+    "replace": "",
+    "tests": [
+      "src/kernel/__tests__/interrupt-switch.test.ts"
+    ],
+    "mustRed": [
+      "下一步起请求发给新模型"
+    ]
+  },
+  {
+    "id": "switch-no-handoff-digest",
+    "what": "换模型后不给新模型交接说明",
+    "file": "packages/server/src/kernel/agent-loop.ts",
+    "find": "    messages.push({ role: 'user', content: digest.text });",
+    "replace": "",
+    "tests": [
+      "src/kernel/__tests__/interrupt-switch.test.ts"
+    ],
+    "mustRed": [
+      "下一步起请求发给新模型"
+    ]
+  },
+  {
+    "id": "switch-digest-priority-inverted",
+    "what": "交接说明的优先级反了（预算小时先留最后一条发言，用户要求反而丢了）",
+    "file": "packages/server/src/kernel/context-window.ts",
+    "find": "  for (const s of sections) {",
+    "replace": "  for (const s of [...sections].reverse()) {",
+    "tests": [
+      "src/kernel/__tests__/context-window.test.ts"
+    ],
+    "mustRed": [
+      "预算很小"
+    ]
+  },
+  {
+    "id": "switch-digest-ignores-budget",
+    "what": "交接说明不按剩余预算分配（总量超预算）",
+    "file": "packages/server/src/kernel/context-window.ts",
+    "find": "    const room = Math.min(s.cap, remaining - head.length - 1);",
+    "replace": "    const room = s.cap;",
+    "tests": [
+      "src/kernel/__tests__/context-window.test.ts"
+    ],
+    "mustRed": [
+      "预算很小"
+    ]
+  },
+  {
+    "id": "switch-digest-system-notes-included",
+    "what": "交接说明把平台的系统注记当成了用户要求",
+    "file": "packages/server/src/kernel/context-window.ts",
+    "find": "  const isSystemNote = (m: ChatMessage) => m.role === 'user' && /^\\s*\\[(system|system note)\\]/i.test(m.content ?? '');",
+    "replace": "  const isSystemNote = (_m: ChatMessage) => false;",
+    "tests": [
+      "src/kernel/__tests__/context-window.test.ts"
+    ],
+    "mustRed": [
+      "预算够"
+    ]
+  },
+  {
+    "id": "switch-profile-check-skipped",
+    "what": "换模型时不检查配置是否存在",
+    "file": "packages/server/src/kernel/run-engine.ts",
+    "find": "    if (!profile) return { ok: false, message: `模型配置 ${modelProfileId} 不存在` };",
+    "replace": "    if (!profile) return { ok: true as const, model: 'ghost', message: 'ok' };",
+    "tests": [
+      "src/kernel/__tests__/interrupt-switch.test.ts"
+    ],
+    "mustRed": [
+      "换到不存在的配置"
+    ]
+  },
+  {
+    "id": "retired-route-200",
+    "what": "退役接口不再返回 410（悄悄当成正常接口）",
+    "file": "packages/server/src/api/route-registry.ts",
+    "find": "      handler: (_req, reply) => reply.status(410).send({",
+    "replace": "      handler: (_req, reply) => reply.status(200).send({",
+    "tests": [
+      "src/api/__tests__/retired-routes.test.ts"
+    ],
+    "mustRed": [
+      "打退役接口"
+    ]
+  },
+  {
+    "id": "retired-consistency-skipped",
+    "what": "退役清单与登记表的一致性检查形同虚设",
+    "file": "packages/server/src/api/route-registry.ts",
+    "find": "    if (registry[key] !== 'retired') throw new Error(`退役清单里的 ${key} 在登记表里不是 'retired'——两边要一起改`);",
+    "replace": "",
+    "tests": [
+      "src/api/__tests__/retired-routes.test.ts"
+    ],
+    "mustRed": [
+      "退役清单与登记表对不上"
+    ]
+  },
+  {
+    "id": "hook-signature-skipped",
+    "what": "设了密钥的钩子也不验签",
+    "file": "packages/server/src/services/trigger-service.ts",
+    "find": "    if (row.webhook_secret) {",
+    "replace": "    if (false) {",
+    "tests": [
+      "src/api/__tests__/trigger-signature-echo.test.ts"
+    ],
+    "mustRed": [
+      "设了密钥的钩子",
+      "修改：可以补设"
+    ]
+  },
+  {
+    "id": "hook-signature-lenient",
+    "what": "签名不比对，带了就算过",
+    "file": "packages/server/src/services/trigger-service.ts",
+    "find": "  return timingSafeEqual(expected, given) ? { ok: true } : { ok: false, reason: '签名不匹配' };",
+    "replace": "  void expected; void given;\n  return { ok: true };",
+    "tests": [
+      "src/api/__tests__/trigger-signature-echo.test.ts"
+    ],
+    "mustRed": [
+      "设了密钥的钩子"
+    ]
+  },
+  {
+    "id": "hook-secret-leaked",
+    "what": "接口响应里带出了验签密钥本体",
+    "file": "packages/server/src/services/trigger-service.ts",
+    "find": "    return { ...rest, hasSecret: Boolean(webhook_secret) };",
+    "replace": "    return { ...row, hasSecret: Boolean(row.webhook_secret) };",
+    "tests": [
+      "src/api/__tests__/trigger-signature-echo.test.ts"
+    ],
+    "mustRed": [
+      "设了密钥的钩子",
+      "修改：可以补设"
+    ]
+  },
+  {
+    "id": "hook-echo-default-on",
+    "what": "回声抑制默认打开（悄悄改了老行为：上一轮结束后同样内容再来不再触发）",
+    "file": "packages/server/src/services/trigger-service.ts",
+    "find": "      input.kind === 'webhook' ? (input.echoWindowSec ?? DEFAULT_ECHO_WINDOW_SEC) : null",
+    "replace": "      input.kind === 'webhook' ? (input.echoWindowSec ?? 600) : null",
+    "tests": [
+      "src/api/__tests__/trigger-guards.test.ts",
+      "src/api/__tests__/trigger-signature-echo.test.ts"
+    ],
+    "mustRed": [
+      "不设窗口（默认）"
+    ]
+  },
+  {
+    "id": "hook-echo-window-ignored",
+    "what": "回声判定不看窗口（过了窗口仍判为回声）",
+    "file": "packages/server/src/services/trigger-service.ts",
+    "find": "    return prev.hash === goalFingerprint(goal) && this.now() - prev.at < window * 1000;",
+    "replace": "    return prev.hash === goalFingerprint(goal);",
+    "tests": [
+      "src/api/__tests__/trigger-signature-echo.test.ts"
+    ],
+    "mustRed": [
+      "过了窗口就不再是回声"
+    ]
+  },
+  {
+    "id": "hook-echo-any-content",
+    "what": "回声判定不看内容（窗口内任何内容都判为回声）",
+    "file": "packages/server/src/services/trigger-service.ts",
+    "find": "    return prev.hash === goalFingerprint(goal) && this.now() - prev.at < window * 1000;",
+    "replace": "    return this.now() - prev.at < window * 1000;",
+    "tests": [
+      "src/api/__tests__/trigger-signature-echo.test.ts"
+    ],
+    "mustRed": [
+      "内容不同照常"
+    ]
+  },
+  {
+    "id": "hook-echo-no-trace",
+    "what": "回声跳过时不留执行记录（事后查不到这次为什么没触发）",
+    "file": "packages/server/src/services/trigger-service.ts",
+    "find": "        return this.skip(row, { message: '回声：窗口内已为完全相同的内容开过一轮（多半是自己触发的动作绕了回来），本次跳过', reason: 'TRIGGER_ECHO_SUPPRESSED' });",
+    "replace": "        return { runId: null, skipped: true as const, reason: 'TRIGGER_ECHO_SUPPRESSED' as const, message: '回声' };",
+    "tests": [
+      "src/api/__tests__/trigger-signature-echo.test.ts"
+    ],
+    "mustRed": [
+      "窗口内同一钩子送来"
+    ]
+  },
+  {
+    "id": "plain-question-text-dropped",
+    "what": "反问事件里不再带纯文本",
+    "file": "packages/server/src/kernel/run-engine.ts",
+    "find": "        text: questionAsText({ question: payload.question, options: payload.options, allowMultiple: payload.allowMultiple ?? false }),",
+    "replace": "",
+    "tests": [
+      "src/kernel/__tests__/plain-text-fallback.test.ts"
+    ],
+    "mustRed": [
+      "反问卡：question.asked 的 text"
+    ]
+  },
+  {
+    "id": "plain-approval-text-dropped",
+    "what": "审批事件里不再带纯文本",
+    "file": "packages/server/src/kernel/run-engine.ts",
+    "find": "      text: approvalAsText({ tool: tool.name, input, diff, workspace: workspace?.name }),",
+    "replace": "",
+    "tests": [
+      "src/kernel/__tests__/plain-text-fallback.test.ts"
+    ],
+    "mustRed": [
+      "审批卡：tool.approval_required"
+    ]
+  },
+  {
+    "id": "plain-approval-diff-counts-headers",
+    "what": "改动规模把 diff 的文件头也算成了改动行",
+    "file": "packages/server/src/kernel/plain-text-fallback.ts",
+    "find": "    if (line.startsWith('+') && !line.startsWith('+++')) added++;",
+    "replace": "    if (line.startsWith('+')) added++;",
+    "tests": [
+      "src/kernel/__tests__/plain-text-fallback.test.ts"
+    ],
+    "mustRed": [
+      "审批：哪个工具",
+      "参数摘要与改动规模"
+    ]
+  },
+  {
+    "id": "plain-question-recommended-unmarked",
+    "what": "纯文本里不标出推荐选项",
+    "file": "packages/server/src/kernel/plain-text-fallback.ts",
+    "find": "${o.label}${o.recommended ? '（推荐）' : ''}${o.description ?",
+    "replace": "${o.label}${o.description ?",
+    "tests": [
+      "src/kernel/__tests__/plain-text-fallback.test.ts"
+    ],
+    "mustRed": [
+      "反问：问什么",
+      "反问卡：question.asked 的 text"
+    ]
+  },
+  {
+    "id": "web-midrun-delivery-ignored",
+    "what": "中途补充的气泡不理送达回执（永远显示等待送达）",
+    "file": "packages/web/src/hooks/useRunStream.ts",
+    "find": "      if (item) item.delivered = 'yes';",
+    "replace": "",
+    "cwd": "packages/web",
+    "tests": [
+      "src/pages/__tests__/chat-mid-run-input.test.tsx"
+    ],
+    "mustRed": [
+      "送达回执到了状态变成"
+    ]
+  },
+  {
+    "id": "web-midrun-bubble-dropped",
+    "what": "对话里不再留中途补充的气泡（回到只靠 5 秒提示的老样子）",
+    "file": "packages/web/src/pages/ChatPage.tsx",
+    "find": "      <MidRunInputs events={events} />",
+    "replace": "",
+    "cwd": "packages/web",
+    "tests": [
+      "src/pages/__tests__/chat-mid-run-input.test.tsx"
+    ],
+    "mustRed": [
+      "收下时出现一条常驻气泡",
+      "没送达的补充"
+    ]
+  },
+  {
+    "id": "web-interrupt-sends-plain-inject",
+    "what": "「打断并补充」按钮实际发的是普通补充（没有 mode=interrupt）",
+    "file": "packages/web/src/pages/ChatPage.tsx",
+    "find": "      await api.injectRunInput(pendingSend.runId, text + note, false, 'interrupt');",
+    "replace": "      await api.injectRunInput(pendingSend.runId, text + note);",
+    "cwd": "packages/web",
+    "tests": [
+      "src/pages/__tests__/chat-mid-run-input.test.tsx"
+    ],
+    "mustRed": [
+      "接口带 mode=interrupt"
+    ]
+  },
+  {
+    "id": "web-tool-unknown-not-marked",
+    "what": "结果未知的工具调用不标出来（卡片一直转圈）",
+    "file": "packages/web/src/hooks/useRunStream.ts",
+    "find": "        if (card) { card.status = 'unknown'; if (typeof p.redo === 'string') card.redo = p.redo; }",
+    "replace": "        if (card) { void p; }",
+    "cwd": "packages/web",
+    "tests": [
+      "src/pages/__tests__/chat-mid-run-input.test.tsx"
+    ],
+    "mustRed": [
+      "卡片标成"
+    ]
+  },
+  {
+    "id": "web-model-switch-args-swapped",
+    "what": "换模型接口的任务编号与配置编号写反了",
+    "file": "packages/web/src/components/RunModelSwitch.tsx",
+    "find": "      const r = await api.switchRunModel(runId, profileId);",
+    "replace": "      const r = await api.switchRunModel(profileId, runId);",
+    "cwd": "packages/web",
+    "tests": [
+      "src/pages/__tests__/chat-mid-run-input.test.tsx"
+    ],
+    "mustRed": [
+      "中途换模型"
+    ]
+  },
+  {
+    "id": "error-codes-enum-entry-dropped",
+    "what": "枚举里少登记了一个源码里在用的码",
+    "file": "packages/server/src/types/error-codes.ts",
+    "find": "  TEAM_CIRCUIT_BROKEN: M('limit', false, '同一目标连败到上限，熔断'),",
+    "replace": "",
+    "tests": [
+      "src/__tests__/error-codes-fence.test.ts"
+    ],
+    "mustRed": [
+      "源码里每一个结构化写出的错误码"
+    ]
+  },
+  {
+    "id": "error-codes-retryable-inconsistent",
+    "what": "可重试集合与元数据对不上",
+    "file": "packages/server/src/types/error-codes.ts",
+    "find": "  (Object.keys(ERROR_CODES) as ErrorCode[]).filter(c => ERROR_CODES[c].retryable),",
+    "replace": "  (Object.keys(ERROR_CODES) as ErrorCode[]).filter(c => !ERROR_CODES[c].retryable),",
+    "tests": [
+      "src/__tests__/error-codes-fence.test.ts"
+    ],
+    "mustRed": [
+      "枚举自身说得通"
+    ]
+  },
+  {
+    "id": "web-size-budget-disabled",
+    "what": "体积预算形同虚设（超限也算过）",
+    "file": "scripts/check-web-size.mts",
+    "find": "  report.ok = report.problems.length === 0;",
+    "replace": "  report.ok = true;",
+    "tests": [
+      "src/__tests__/web-size-budget.test.ts"
+    ],
+    "mustRed": [
+      "量得对"
+    ]
+  },
+  {
+    "id": "web-size-budget-skips-largest",
+    "what": "不核对最大分包（某个页面把大依赖整包带进来也不会红）",
+    "file": "scripts/check-web-size.mts",
+    "find": "  if (report.largest) over('最大分包 largestChunk', report.largest.gzipKb, budget.largestChunk);",
+    "replace": "",
+    "tests": [
+      "src/__tests__/web-size-budget.test.ts"
+    ],
+    "mustRed": [
+      "量得对"
+    ]
+  },
+  {
+    "id": "live-tier-guard-dropped",
+    "what": "live 配置把所有 .ts 都收进来（没带守卫的文件也会跑）",
+    "file": "packages/server/vitest.live.config.ts",
+    "find": "    include: ['src/live/**/*.live.ts'],",
+    "replace": "    include: ['src/live/**/*.ts'],",
+    "tests": [
+      "src/__tests__/live-tier-wiring.test.ts"
+    ],
+    "mustRed": [
+      "live 文件以 .live.ts 结尾"
+    ]
+  },
+  {
+    "id": "gaia-reroll-mixed-allowed",
+    "what": "配置不同的旧结果也沿用（一份结果文件里混进两种跑法）",
+    "file": "scripts/gaia-report.mts",
+    "find": "  return { reroll: true, reason: legacy ? '旧结果没有配置指纹（来历不明），重滚' : '配置不同（换了模型或改了提示词），重滚' };",
+    "replace": "  return { reroll: false, reason: 'ok' };",
+    "tests": [
+      "src/services/__tests__/gaia-report.test.ts"
+    ],
+    "mustRed": [
+      "换了模型 / 改了提示词的旧结果"
+    ]
+  },
+  {
+    "id": "gaia-reroll-same-reruns",
+    "what": "指纹一致的旧结果也重滚（断点续跑失效）",
+    "file": "scripts/gaia-report.mts",
+    "find": "  if (same) return { reroll: false, reason: '同一种跑法，沿用旧结果' };",
+    "replace": "  if (same) return { reroll: true, reason: 'x' };",
+    "tests": [
+      "src/services/__tests__/gaia-report.test.ts"
+    ],
+    "mustRed": [
+      "没有旧结果 / 旧结果没跑完"
+    ]
+  },
+  {
+    "id": "gaia-warnings-mixed-blind",
+    "what": "报告看不出混配置",
+    "file": "scripts/gaia-report.mts",
+    "find": "    if (combos.size > 1) {",
+    "replace": "    if (combos.size > 99) {",
+    "tests": [
+      "src/services/__tests__/gaia-report.test.ts"
+    ],
+    "mustRed": [
+      "给了逐题记录：混了多种配置"
+    ]
+  },
+  {
+    "id": "gaia-warnings-small-sample-blind",
+    "what": "小样本不提醒",
+    "file": "scripts/gaia-report.mts",
+    "find": "  if (s.total > 0 && s.total < GAIA_SMALL_SAMPLE) out.push(",
+    "replace": "  if (false) out.push(",
+    "tests": [
+      "src/services/__tests__/gaia-report.test.ts"
+    ],
+    "mustRed": [
+      "样本量小（< 30）"
+    ]
+  },
+  {
+    "id": "gaia-report-no-warning-section",
+    "what": "报告正文不带警告一节",
+    "file": "scripts/gaia-report.mts",
+    "find": "  const warningBlock = warnings.length > 0 ? `## 警告",
+    "replace": "  const warningBlock = warnings.length < 0 ? `## 警告",
+    "tests": [
+      "src/services/__tests__/gaia-report.test.ts"
+    ],
+    "mustRed": [
+      "报告正文带\"警告\"一节"
+    ]
+  },
+  {
+    "id": "merge-preview-budget-ignored",
+    "what": "预演不看预算（超预算也判通过）",
+    "file": "packages/server/src/services/memory-router.ts",
+    "find": "  const overChars = maxChars !== null ? Math.max(0, text.length - maxChars) : 0;",
+    "replace": "  const overChars = 0; void maxChars;",
+    "tests": [
+      "src/services/__tests__/merge-preview.test.ts"
+    ],
+    "mustRed": [
+      "合并体不到原文 30%"
+    ]
+  },
+  {
+    "id": "merge-preview-vanished-blind",
+    "what": "预演不报消失的原文行",
+    "file": "packages/server/src/services/memory-router.ts",
+    "find": "  if (vanished.length > 0) {",
+    "replace": "  if (vanished.length > 999) {",
+    "tests": [
+      "src/services/__tests__/merge-preview.test.ts"
+    ],
+    "mustRed": [
+      "丢了行 → warn",
+      "预演报告丢了行时如实标 warn"
+    ]
+  },
+  {
+    "id": "merge-preview-reject-ignored",
+    "what": "自动整理时预演判拒绝也照常落盘",
+    "file": "packages/server/src/services/memory-router.ts",
+    "find": "  if (preview.verdict === 'reject') throw new Error(",
+    "replace": "  if (preview.verdict === 'never') throw new Error(",
+    "tests": [
+      "src/services/__tests__/merge-preview.test.ts"
+    ],
+    "mustRed": [
+      "超预算 → 抛错"
+    ]
+  },
+  {
+    "id": "merge-route-preview-writes",
+    "what": "预演接口偷偷落盘",
+    "file": "packages/server/src/api/memory.routes.ts",
+    "find": "      return { merged, preview: previewMerge(inputs.contents, merged, { maxChars: inputs.maxChars }) };",
+    "replace": "      commitMerge(service(), inputs.uniq, inputs.target, merged); return { merged, preview: previewMerge(inputs.contents, merged, { maxChars: inputs.maxChars }) };",
+    "tests": [
+      "src/services/__tests__/merge-preview.test.ts"
+    ],
+    "mustRed": [
+      "POST /api/memory/merge/preview：调模型出合并稿"
+    ]
+  },
+  {
+    "id": "merge-route-ignores-reject",
+    "what": "合并接口对预演判拒绝的稿子照常落盘",
+    "file": "packages/server/src/api/memory.routes.ts",
+    "find": "    if (preview.verdict === 'reject') {",
+    "replace": "    if (preview.verdict === 'never') {",
+    "tests": [
+      "src/services/__tests__/merge-preview.test.ts"
+    ],
+    "mustRed": [
+      "预演报告丢了行时如实标 warn",
+      "合并时带上预演看过的稿子"
+    ]
+  },
+  {
+    "id": "web-merge-skips-preview",
+    "what": "设置页合并跳过预演、也不把预演的稿子带去落盘",
+    "file": "packages/web/src/pages/SettingsPage.tsx",
+    "find": "      const pre = await api.previewMemoryMerge(names, mergeTarget.trim() || undefined);",
+    "replace": "      const pre = { merged: '', preview: { verdict: 'ok', problems: [], warnings: [] } } as any;",
+    "cwd": "packages/web",
+    "tests": [
+      "src/pages/__tests__/settings-memory-merge-preview.test.tsx"
+    ],
+    "mustRed": [
+      "预演通过 → 落盘时带的就是预演看过的那一稿"
+    ]
+  },
+  {
+    "id": "web-merge-reject-ignored",
+    "what": "预演没过也继续落盘",
+    "file": "packages/web/src/pages/SettingsPage.tsx",
+    "find": "      if (pre.preview.verdict === 'reject') {",
+    "replace": "      if (false) {",
+    "cwd": "packages/web",
+    "tests": [
+      "src/pages/__tests__/settings-memory-merge-preview.test.tsx"
+    ],
+    "mustRed": [
+      "预演没过 → 不落盘"
+    ]
+  },
+  {
+    "id": "interrupt-ask-wait-blind",
+    "what": "打断落在挂起的反问上时不作废问题（打断落空，任务一直等着人回答）",
+    "file": "packages/server/src/kernel/run-engine.ts",
+    "find": "        if (this.pendingQuestions.get(questionId) !== entry) return;",
+    "replace": "        return;",
+    "tests": [
+      "src/kernel/__tests__/interrupt-switch.test.ts"
+    ],
+    "mustRed": [
+      "打断落在\"等你回答\"的反问上"
+    ]
+  },
+  {
+    "id": "interrupt-keeps-resultless-calls",
+    "what": "打断后模型那条消息里还留着没有结果的调用（下一次请求带着悬空的调用）",
+    "file": "packages/server/src/kernel/agent-loop.ts",
+    "find": "        if (kept.length > 0) messages[i] = { ...m, toolCalls: kept };",
+    "replace": "        if (kept.length > 0) messages[i] = { ...m, toolCalls: response.toolCalls };",
+    "tests": [
+      "src/kernel/__tests__/interrupt-switch.test.ts"
+    ],
+    "mustRed": [
+      "而这个工具被打断后照常返回结果"
+    ]
+  },
+  {
+    "id": "interrupt-drops-finished-results",
+    "what": "打断时把已经有结果的调用也拿掉了（模型不知道做过，会原样再做一遍）",
+    "file": "packages/server/src/kernel/agent-loop.ts",
+    "find": "        const kept = response.toolCalls.filter(c => withResult.has(c.id));",
+    "replace": "        const kept: typeof response.toolCalls = [];",
+    "tests": [
+      "src/kernel/__tests__/interrupt-switch.test.ts"
+    ],
+    "mustRed": [
+      "而这个工具被打断后照常返回结果"
+    ]
+  },
+  {
+    "id": "quick-mode-instruction-dropped",
+    "what": "快速模式不往系统提示里加指令（模型照旧深挖）",
+    "file": "packages/server/src/kernel/answer-mode.ts",
+    "find": "  if (mode !== 'quick') return extraSystem;",
+    "replace": "  return extraSystem;",
+    "tests": [
+      "src/kernel/__tests__/quick-mode.test.ts"
+    ],
+    "mustRed": [
+      "quick：系统提示带快速指令"
+    ]
+  },
+  {
+    "id": "quick-mode-tools-kept",
+    "what": "快速模式仍把派工类工具给模型",
+    "file": "packages/server/src/kernel/answer-mode.ts",
+    "find": "  return mode === 'quick' ? tools.filter(t => !QUICK_MODE_HIDDEN_TOOLS.test(t.name)) : tools;",
+    "replace": "  return tools;",
+    "tests": [
+      "src/kernel/__tests__/quick-mode.test.ts"
+    ],
+    "mustRed": [
+      "工具与步数：快速模式拿掉派工类",
+      "quick：系统提示带快速指令"
+    ]
+  },
+  {
+    "id": "quick-mode-step-cap-ignored",
+    "what": "快速模式不封顶步数",
+    "file": "packages/server/src/kernel/answer-mode.ts",
+    "find": "  return mode === 'quick' ? Math.min(maxSteps, QUICK_MAX_STEPS) : maxSteps;",
+    "replace": "  return maxSteps;",
+    "tests": [
+      "src/kernel/__tests__/quick-mode.test.ts"
+    ],
+    "mustRed": [
+      "工具与步数：快速模式拿掉派工类",
+      "quick：系统提示带快速指令"
+    ]
+  },
+  {
+    "id": "quick-mode-default-flipped",
+    "what": "不选回答模式时默认成了快速（老行为被改掉）",
+    "file": "packages/server/src/kernel/answer-mode.ts",
+    "find": "  if (value === undefined || value === null || value === '' || value === 'detailed') return 'detailed';",
+    "replace": "  if (value === undefined || value === null || value === '' || value === 'detailed') return 'quick';",
+    "tests": [
+      "src/kernel/__tests__/quick-mode.test.ts"
+    ],
+    "mustRed": [
+      "入参：缺省 / detailed → detailed",
+      "不传 = 详细"
+    ]
+  },
+  {
+    "id": "quick-mode-event-not-recorded",
+    "what": "任务事件里不记它是快速模式（界面标不出来，也从事件重建不了）",
+    "file": "packages/server/src/kernel/run-engine.ts",
+    "find": "      ...(answerMode === 'quick' ? { answerMode: 'quick' } : {}),",
+    "replace": "      ...({}),",
+    "tests": [
+      "src/kernel/__tests__/quick-mode.test.ts"
+    ],
+    "mustRed": [
+      "quick：系统提示带快速指令",
+      "POST /api/runs 带 answerMode=quick"
+    ]
+  },
+  {
+    "id": "quick-mode-report-allowed",
+    "what": "快速模式也接受\"先汇报阶段性结论\"",
+    "file": "packages/server/src/kernel/run-engine.ts",
+    "find": "    if (this.quickModeRuns.has(runId)) return { ok: false, message: '快速模式不提供阶段性汇报（它本来就该很快结束）' };",
+    "replace": "",
+    "tests": [
+      "src/kernel/__tests__/quick-mode.test.ts"
+    ],
+    "mustRed": [
+      "quick：系统提示带快速指令"
+    ]
+  },
+  {
+    "id": "web-quick-mode-not-sent",
+    "what": "下拉切到快速，发任务时却不带上 answerMode",
+    "file": "packages/web/src/pages/ChatPage.tsx",
+    "find": "        ...(answerMode === 'quick' ? { answerMode: 'quick' as const } : {}),",
+    "replace": "        ...({}),",
+    "cwd": "packages/web",
+    "tests": [
+      "src/pages/__tests__/chat-answer-mode.test.tsx"
+    ],
+    "mustRed": [
+      "切到快速回答"
+    ]
+  },
+  {
+    "id": "web-quick-mode-badge-blind",
+    "what": "任务带了快速模式标记，界面却不显示",
+    "file": "packages/web/src/hooks/useRunStream.ts",
+    "find": "        if (p.answerMode === 'quick') answerMode = 'quick';",
+    "replace": "",
+    "cwd": "packages/web",
+    "tests": [
+      "src/pages/__tests__/chat-answer-mode.test.tsx"
+    ],
+    "mustRed": [
+      "标题行有\"快速回答\"的标记"
+    ]
+  },
+  {
+    "id": "bench-lossy-blind",
+    "what": "评测台看不出\"摘要本身在丢内容\"",
+    "file": "scripts/bench-compress.mts",
+    "find": "      : summarizedAverage < LOSSY_BELOW ? 'lossy'",
+    "replace": "      : false ? 'lossy'",
+    "tests": [
+      "src/kernel/__tests__/bench-compress.test.ts"
+    ],
+    "mustRed": [
+      "摘要器什么都不留"
+    ]
+  },
+  {
+    "id": "bench-control-off-by-one",
+    "what": "评测台的对照组差了一步（把会被摘要的一步当成对照组）",
+    "file": "scripts/bench-compress.mts",
+    "find": "    case 'just-after-keep': return stepOfIndex(firstKept);",
+    "replace": "    case 'just-after-keep': return stepOfIndex(firstKept) - 1;",
+    "tests": [
+      "src/kernel/__tests__/bench-compress.test.ts"
+    ],
+    "mustRed": [
+      "5 个位置各不相同"
+    ]
+  },
+  {
+    "id": "compression-summary-specifics-dropped",
+    "what": "压缩摘要的指令里\"只出现一次的具体值原样保留\"那句没了",
+    "file": "packages/server/src/kernel/context-window.ts",
+    "find": "  'even when a value appears only once inside otherwise repetitive content. ' +",
+    "replace": "  '' +",
+    "tests": [
+      "src/kernel/__tests__/context-window.test.ts"
+    ],
+    "mustRed": [
+      "写死\"只出现一次的具体值原样保留"
+    ]
   }
 ]

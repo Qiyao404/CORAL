@@ -204,6 +204,21 @@ export const COMPRESSION_SIGNPOST =
   'may have been altered or dropped. Before relying on any specific value for your final answer, re-derive it from the source ' +
   '(re-run the tool, or evidence_read if an evidence ID is referenced) — do not trust this summary for precise values.';
 
+/**
+ * 压缩摘要的指令与调用参数（run-engine 的摘要器与压缩评测台共用同一份——评测量的才是生产用的）。
+ * 第二句是 2026-12-30 用真实模型跑评测台量出来的（scripts/bench-compress.mts --live）：
+ * 一条只出现一次的事实夹在 36 步长得差不多的工具结果里，模型把"重复内容"压成一句话时把它一起丢了——
+ * 四个被摘要的位置全丢，和位置、输出额度都无关（1500 / 4000 / 8000 三档都丢）。所以指令里写死：
+ * 压缩的是重复本身，不是细节；只出现一次的具体值原样保留。
+ */
+export const COMPRESSION_SUMMARY_SYSTEM =
+  'You compress an agent conversation transcript into a dense factual summary. ' +
+  'Keep every specific fact, value and decision exactly as written — numbers, names, IDs, codes, dates, file paths, tool outcomes, open questions — ' +
+  'even when a value appears only once inside otherwise repetitive content. ' +
+  'Compress the repetition itself (many similar calls or results become one sentence), never the specifics. ' +
+  'Drop only pleasantries and duplicated lines. Output plain text.';
+export const COMPRESSION_SUMMARY_OPTIONS = { temperature: 0.2, maxTokens: 1500 } as const;
+
 /** 确定性骨架的路标（信息损失更大：只保留了逐条前 160 字符） */
 const SKELETON_SIGNPOST =
   '[compression signpost] This is a first-160-chars-per-message skeleton, NOT a faithful summary — most details are gone. ' +
@@ -270,4 +285,46 @@ export async function compressIfNeeded(
 
 function clipForTranscript(text: string, max = 4000): string {
   return text.length <= max ? text : text.slice(0, max) + '…[truncated]';
+}
+
+/**
+ * 交接说明（B9，带预算的交接要点）：同一任务中途换模型时，给新模型的一份要点——不是把历史再抄一遍，
+ * 而是在预算内按优先级把"最不能丢的"挑出来：最近的用户要求 → 计划 / 清单的最新状态 → 最后一条发言。
+ * 预算按字符计（maxChars）；每一块各有上限，按优先级依次分配，总量不超过预算。纯函数：不碰库、不碰时钟。
+ */
+export function buildHandoffDigest(
+  messages: ChatMessage[],
+  opts: { maxChars: number },
+): { text: string; chars: number; parts: string[] } {
+  const budget = Math.max(0, Math.floor(opts.maxChars));
+  const clip = (s: string, max: number) => (s.length <= max ? s : s.slice(0, Math.max(0, max)) + '…[truncated]');
+  const isSystemNote = (m: ChatMessage) => m.role === 'user' && /^\s*\[(system|system note)\]/i.test(m.content ?? '');
+
+  // 优先级从高到低：最近的用户要求（跳过平台的系统注记，新的在后）→ 清单的最新状态（最后一次 todo_write 的结果）→ 最后一条有正文的发言
+  const reversed = [...messages].reverse();
+  const sections: Array<{ title: string; cap: number; body: string }> = [
+    { title: 'Latest user instructions', cap: 1_600, body: reversed.filter(m => m.role === 'user' && !isSystemNote(m)).slice(0, 2).reverse().map(m => `- ${clip(m.content ?? '', 800)}`).join('\n') },
+    { title: 'Plan / todo state (latest todo_write result)', cap: 1_200, body: reversed.find(m => m.role === 'tool' && m.toolName === 'todo_write')?.content ?? '' },
+    { title: 'Last assistant message', cap: 800, body: reversed.find(m => m.role === 'assistant' && (m.content ?? '').trim())?.content ?? '' },
+  ];
+
+  const header = `[system] Handoff digest — the model for this task was switched mid-run. The essentials so far (within ${budget} chars; the full history above remains available):\n`;
+  let text = header;
+  let remaining = budget - header.length;
+  const parts: string[] = [];
+  // 一块至少分到这么多字符才值得放：预算小时宁可把位置全让给优先级高的，也不给每块都切一小片
+  const MIN_ROOM = 80;
+  for (const s of sections) {
+    if (!s.body.trim() || remaining <= 0) continue;
+    const head = `\n## ${s.title}\n`;
+    const room = Math.min(s.cap, remaining - head.length - 1);
+    if (room < MIN_ROOM) continue;
+    const body = clip(s.body.trim(), room);
+    text += head + body + '\n';
+    remaining -= head.length + body.length + 1;
+    parts.push(s.title);
+  }
+  text += '\nContinue the task from here; do not redo work that is already done.';
+  if (text.length > budget) text = text.slice(0, budget);
+  return { text, chars: text.length, parts };
 }

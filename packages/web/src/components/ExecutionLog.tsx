@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import {
   CheckCircle2, XCircle, Loader2, ChevronDown, ChevronRight,
   ListTodo, FileText, Globe, Search, Brain, Users, FileEdit,
-  FilePlus, Wrench, Circle, Zap,
+  FilePlus, Wrench, Circle, Zap, HelpCircle,
 } from 'lucide-react';
 import { useI18n } from '../i18n';
 import { Fold } from './ui';
@@ -17,7 +17,10 @@ export interface ToolCardItem {
   callId: string;
   tool: string;
   agentId: string;
-  status: 'running' | 'ok' | 'failed';
+  /** unknown = 发出去却没有下文（取消 / 打断 / 进程中断）：既不是失败也不是完成 */
+  status: 'running' | 'ok' | 'failed' | 'unknown';
+  /** 结果未知时能不能直接重做：safe / verify_first / unknown */
+  redo?: string;
   inputPreview?: string;
   resultPreview?: string;
   error?: string;
@@ -113,15 +116,21 @@ function ActionRow({ card, onOpenEvidence }: { card: ToolCardItem; onOpenEvidenc
         <span className="shrink-0 mt-[1px] w-[18px] h-[18px] flex items-center justify-center">
           {card.status === 'running' ? <Loader2 className="w-3.5 h-3.5 text-status-info animate-spin" />
            : card.status === 'ok' ? <CheckCircle2 className="w-3.5 h-3.5 text-status-success" />
+           : card.status === 'unknown' ? <HelpCircle className="w-3.5 h-3.5 text-status-warn" />
            : <XCircle className="w-3.5 h-3.5 text-status-danger" />}
         </span>
 
         {/* 图标 + 描述 */}
         <span className="flex items-center gap-1.5 min-w-0 flex-1">
           <Icon className={`w-3 h-3 shrink-0 ${card.status === 'ok' ? 'text-fg-muted' : 'text-fg-secondary'}`} />
-          <span className={`text-xs truncate ${card.status === 'running' ? 'text-fg-primary font-medium' : card.status === 'failed' ? 'text-status-danger' : 'text-fg-secondary'}`}>
+          <span className={`text-xs truncate ${card.status === 'running' ? 'text-fg-primary font-medium' : card.status === 'failed' ? 'text-status-danger' : card.status === 'unknown' ? 'text-status-warn' : 'text-fg-secondary'}`}>
             {text}
           </span>
+          {card.status === 'unknown' && (
+            <span className="shrink-0 text-[10px] text-status-warn" title={t('execlog.toolUnknownTip')}>
+              {t('execlog.toolUnknown')} · {t(card.redo === 'safe' ? 'execlog.toolUnknownSafe' : 'execlog.toolUnknownVerify')}
+            </span>
+          )}
           {isSub && <span className="text-[9px] text-brand/60 shrink-0 font-mono">{card.agentId.slice(0, 8)}</span>}
         </span>
 

@@ -18,6 +18,7 @@ import { registerSkillImportRoutes } from './skill-import.routes.js';
 import { registerCompanyProfileRoutes } from './company-profile.routes.js';
 import { registerUserProfileRoutes } from './company-profile.routes.js';
 import { registerRunRoutes } from './run.routes.js';
+import { registerRetiredRoutes, assertRetiredRoutesConsistent } from './route-registry.js';
 import { registerOpsRoutes } from './ops.routes.js';
 import { registerHooksRoutes } from './hooks.routes.js';
 import { registerEvolutionRoutes } from './evolution.routes.js';
@@ -72,4 +73,7 @@ export function registerApiRoutes(app: FastifyInstance, deps: ApiDeps): void {
     getEvolution: () => deps.runEngine.evolutionService,
   });
   registerRunExportRoutes(app, deps.runEngine);
+  // 退役的接口（B10）：先核对清单与登记表一致（对不上就启动失败），再挂上去——最后挂，它们占着老路径
+  assertRetiredRoutesConsistent();
+  registerRetiredRoutes(app);
 }

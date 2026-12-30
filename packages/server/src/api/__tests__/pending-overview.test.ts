@@ -75,22 +75,28 @@ describe('GET /api/triggers/executions', () => {
     // 接线成一个必定失败的 startRun：两个触发器各记一条"失败"
     triggers.bind({ startRun: async () => { throw new Error('模拟：任务起不来'); } });
     const { getDb } = await import('../../store/db.js');
-    const makeDue = (id: string) => getDb().prepare(`UPDATE schedules SET next_fire_at = ? WHERE id = ?`).run('2000-01-01T00:00:00.000Z', id);
-    // 先让"每周汇总"发射，隔几毫秒再让"每日巡检"发射：触发器列表本身是"每周汇总"在前（新建的在前），
-    // 所以"新的在前"必须靠按时间排才成立——不排序的话顺序正好是反的
-    makeDue(b.id);
-    expect(await triggers.tick()).toBe(0);
-    await new Promise(r => setTimeout(r, 5));
-    makeDue(a.id);
-    expect(await triggers.tick()).toBe(0);
+    const db = getDb();
+    const makeDue = (id: string) => db.prepare(`UPDATE schedules SET next_fire_at = ? WHERE id = ?`).run('2000-01-01T00:00:00.000Z', id);
+    // 三拍：每周汇总 → 每日巡检 → 每周汇总。每拍的发射时刻直接钉成固定值（不靠真实等待），
+    // 所以"新的在前"只有一种排法：汇总（第 3 拍）→ 巡检（第 2 拍）→ 汇总（第 1 拍）。
+    // 不排序的话是"按触发器分组、组内新的在前"：不管触发器列表谁在前，最老的那条都会排到第 2 拍的前面。
+    // （触发器列表按 created_at 倒序、没有第二排序键，两次新建落在同一毫秒时谁在前并不固定——不能拿它当前提：
+    //   以前只打两拍，这一条"不排序就红"六次里只有一次成立。）
+    const beats: Array<[string, string]> = [[b.id, '2000-01-01T00:00:01.000Z'], [a.id, '2000-01-01T00:00:02.000Z'], [b.id, '2000-01-01T00:00:03.000Z']];
+    for (const [id, firedAt] of beats) {
+      makeDue(id);
+      expect(await triggers.tick()).toBe(0);
+      db.prepare(`UPDATE trigger_executions SET fired_at = ? WHERE id = (SELECT id FROM trigger_executions WHERE schedule_id = ? ORDER BY rowid DESC LIMIT 1)`).run(firedAt, id);
+    }
 
     const r = await app.inject({ method: 'GET', url: '/api/triggers/executions' });
     expect(r.statusCode).toBe(200);
     const items = r.json().items;
-    expect(items).toHaveLength(2);
+    expect(items).toHaveLength(3);
     expect(items.every((e: any) => e.status === 'failed' && e.detail.includes('任务起不来'))).toBe(true);
-    expect(items.map((e: any) => e.triggerName)).toEqual(['每日巡检', '每周汇总']); // 后发射的在前
-    expect(items[0].firedAt > items[1].firedAt).toBe(true);
+    expect(items.map((e: any) => e.triggerName)).toEqual(['每周汇总', '每日巡检', '每周汇总']);
+    expect(items.map((e: any) => e.scheduleId)).toEqual([b.id, a.id, b.id]);
+    expect(items.map((e: any) => e.firedAt)).toEqual(['2000-01-01T00:00:03.000Z', '2000-01-01T00:00:02.000Z', '2000-01-01T00:00:01.000Z']);
     expect(Object.keys(items[0]).sort()).toEqual(['detail', 'durationMs', 'firedAt', 'id', 'runId', 'scheduleId', 'status', 'triggerEnabled', 'triggerName'].sort());
   });
 

@@ -51,10 +51,11 @@ afterAll(async () => {
 
 const SAFE_METHODS = new Set(['GET', 'HEAD']);
 const keyOf = (method: string, url: string) => `${method} ${url}`;
-/** 路由表里所有 /api 路由（Fastify 会给每条 GET 自动配一条 HEAD，不算在内；通配的 OPTIONS 也不算） */
+/** 路由表里所有 /api 路由（Fastify 会给每条 GET 自动配一条 HEAD，不算在内；通配的 OPTIONS 也不算；退役的接口另有专门用例） */
 function apiRoutes(): Array<{ method: string; url: string }> {
   return [...seen.values()]
     .filter(r => r.method !== 'HEAD' && r.method !== 'OPTIONS' && typeof r.url === 'string' && r.url.startsWith('/api/'))
+    .filter(r => ROUTE_REGISTRY[keyOf(r.method, r.url)] !== 'retired')
     .sort((a, b) => keyOf(a.method, a.url).localeCompare(keyOf(b.method, b.url)));
 }
 const registryKeys = Object.keys(ROUTE_REGISTRY).sort();

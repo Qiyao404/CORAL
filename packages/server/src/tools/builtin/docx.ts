@@ -124,7 +124,7 @@ export const docxWriteTool: Tool = {
   },
   source: 'builtin',
   permission: 'approval', // 落盘写操作 — 与 fs_write 同策略
-  effects: { writesFilesystem: true },
+  effects: { writesFilesystem: true, idempotent: true }, // 同样的输入生成同样的文档：结果未知时可以直接重做（B5）
 
   async invoke(input: any, ctx): Promise<ToolResult> {
     const path = String(input?.path ?? '');

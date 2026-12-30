@@ -4,7 +4,7 @@ import {
   Bot, ArrowUp, FolderOpen, CheckCircle2, XCircle, Loader2, ChevronDown, ChevronRight,
   Pause, Wrench, ShieldAlert, ListTodo, Paperclip, Type, Trash2,
   Search, PanelLeft, SquarePen, AtSign, Slash, Pin, PinOff, ChevronsDownUp,
-  FolderPlus, Activity, ChevronDown as ChevronDownIcon, GitBranch, Database, Coins, FileText, Download, Wand2, Zap, Inbox, HelpCircle, PenLine, ShieldCheck,
+  FolderPlus, Activity, ChevronDown as ChevronDownIcon, GitBranch, Database, Coins, FileText, Download, Wand2, Zap, Inbox, HelpCircle, PenLine, ShieldCheck, Square,
 } from 'lucide-react';
 import { DiffWithComments } from '../components/DiffWithComments';
 import { EvidencePreview } from '../components/EvidencePreview';
@@ -15,10 +15,12 @@ import { Button, Card, Select, EmptyState, Modal, Input, Fold } from '../compone
 import { ExecutionLogView } from '../components/ExecutionLog';
 import { Markdown } from '../components/Markdown';
 import { ModelPicker } from '../components/ModelPicker';
+import { RunModelSwitch } from '../components/RunModelSwitch';
+import { AnswerModePicker, type AnswerMode } from '../components/AnswerModePicker';
 import { PaneHandle, ReplyActions } from '../components/ChatControls';
 import { ConversationScroll, ProgressNote, PromptBubble } from '../components/ChatTurns';
 import {
-  useRunStream, deriveRunView, deriveThinking, deriveRateLimitNotice, deriveCostUsage, deriveUndeliveredInputs, deriveEvolutionNotes, formatCostUsd, appendReasoning, classifyRunError,
+  useRunStream, deriveRunView, deriveThinking, deriveRateLimitNotice, deriveCostUsage, deriveUndeliveredInputs, deriveMidRunInputs, deriveEvolutionNotes, formatCostUsd, appendReasoning, classifyRunError,
   FETCH_FAILURE_WARN_AT, type RateLimitNotice, type ReasoningLive, type RunEventItem,
 } from '../hooks/useRunStream';
 import { pickAutoSession, sessionForNewMessage } from '../hooks/session-select';
@@ -570,6 +572,9 @@ export default function ChatPage({ visible = true, onRetain }: { visible?: boole
   const [queue, setQueue] = useState<ChatMessageDraft[]>([]);
   const [sendingQueued, setSendingQueued] = useState(0);
   const [injectNote, setInjectNote] = useState<string | null>(null);
+  // 回答模式（2026-12-30）：默认详细；切到快速后，之后发出的任务带 answerMode: 'quick'。不写浏览器存储——重开页面回到详细，
+  // 免得忘了自己切过、之后的问题都被答得很短
+  const [answerMode, setAnswerMode] = useState<AnswerMode>('detailed');
   const pendingSend = pending && pending.runId === activeRunId && pending.request.sessionId === currentSessionId ? pending : null;
   const queuedFollowUp = queue.find(m => m.runId === activeRunId);
   const runExecuting = Boolean(activeRunId) && !view.runStatus;
@@ -595,11 +600,8 @@ export default function ChatPage({ visible = true, onRetain }: { visible?: boole
     if (view.runStatus) setPending(null);
   }, [view.runStatus]);
 
-  useEffect(() => {
-    if (!injectNote) return;
-    const timer = setTimeout(() => setInjectNote(null), 5000);
-    return () => clearTimeout(timer);
-  }, [injectNote]);
+  // 收下 / 送达的确认不再 5 秒就消失（用户反馈：中途补充成没成功看不出来）：常驻在输入框上方直到换任务；
+  // 对话里另有常驻的"任务中途补充"气泡（MidRunInputs），按事件对账出送达状态
 
   const openThread = (sid: string | null, run: string | null, fromLink = false) => {
     if (sid !== currentSessionId) {
@@ -655,6 +657,7 @@ export default function ChatPage({ visible = true, onRetain }: { visible?: boole
       request: {
         goal: text, sessionId: sid, workspaceId: workspaceId || undefined, continueSession: true,
         ...(files.size ? { files: [...files] } : {}),
+        ...(answerMode === 'quick' ? { answerMode: 'quick' as const } : {}),
       },
     };
   };
@@ -722,6 +725,22 @@ export default function ChatPage({ visible = true, onRetain }: { visible?: boole
       const r = await api.injectRunInput(pendingSend.runId, text + note);
       consumeDraft(pendingSend);
       if (selection.current.runId === pendingSend.runId) setInjectNote(t('chat.injectDone', { n: r.queued }));
+    } catch (err: any) {
+      if (selection.current.runId === pendingSend.runId) setInjectNote(t('chat.injectFailed', { message: err.message }));
+    } finally { setSubmitting(false); }
+  };
+
+  // 打断并补充（B8）：收下补充，并作废当前这一步（在途的模型 / 工具调用）——任务不结束，补充进下一次请求
+  const chooseInterrupt = async () => {
+    if (!pendingSend?.runId || submitting) return;
+    setSubmitting(true);
+    setPending(null);
+    try {
+      const { goal: text, files } = pendingSend.request;
+      const note = files?.length ? '\n\n' + t('chat.reference') + ' ' + JSON.stringify(files) : '';
+      await api.injectRunInput(pendingSend.runId, text + note, false, 'interrupt');
+      consumeDraft(pendingSend);
+      if (selection.current.runId === pendingSend.runId) setInjectNote(t('chat.interruptDone'));
     } catch (err: any) {
       if (selection.current.runId === pendingSend.runId) setInjectNote(t('chat.injectFailed', { message: err.message }));
     } finally { setSubmitting(false); }
@@ -1057,6 +1076,12 @@ export default function ChatPage({ visible = true, onRetain }: { visible?: boole
                   </span>
                 );
               })()}
+              {view.answerMode === 'quick' && (
+                <span className="ml-2 inline-flex items-center gap-1 text-brand" data-testid="answer-mode-badge" title={t('chat.answerMode.tip')}>
+                  <Zap className="w-3 h-3" />
+                  {t('chat.answerMode.badge')}
+                </span>
+              )}
               {cost && cost.costUsd !== null && (
                 <span className="ml-2 inline-flex items-center gap-1 text-fg-muted" data-testid="cost-estimate" title={t('chat.costTooltip')}>
                   {t('chat.costEstimate', { cost: formatCostUsd(cost.costUsd) })}
@@ -1312,7 +1337,8 @@ export default function ChatPage({ visible = true, onRetain }: { visible?: boole
                 <span className={`status-dot ${checking ? 'waiting_human' : 'running'}`} />
                 <span className="truncate">{t(checking ? 'chat.needsInput' : 'chat.inProgress')}</span>
               </span>
-              {!checking && <button onClick={reportNow} disabled={pendingReport} className="shrink-0 rounded-lg px-2 py-1.5 hover:bg-bg-raise">
+              {/* 快速模式本来就该很快结束：不提供"先汇报阶段性结论" */}
+              {!checking && view.answerMode !== 'quick' && <button onClick={reportNow} disabled={pendingReport} className="shrink-0 rounded-lg px-2 py-1.5 hover:bg-bg-raise">
                 {t(pendingReport ? 'chat.interimPending' : 'chat.reportNow')}
               </button>}
             </div>
@@ -1486,7 +1512,7 @@ export default function ChatPage({ visible = true, onRetain }: { visible?: boole
                 </div>
               </div>
             )}
-            {/* 运行中输入选择条：run 执行中发送 → 立即补充（注入当前任务）/ 排队（终态后自动发送） */}
+            {/* 运行中输入选择条：run 执行中发送 → 立即补充（下一步生效）/ 打断并补充（作废当前这一步）/ 排队（终态后自动发送） */}
             {pendingSend && (
               <div className="mb-2 p-2.5 rounded-lg border border-brand/40 bg-brand-soft/30">
                 <p className="text-xs text-fg-secondary mb-2 truncate" title={pendingSend.text}>
@@ -1494,6 +1520,7 @@ export default function ChatPage({ visible = true, onRetain }: { visible?: boole
                 </p>
                 <div className="flex items-center gap-2 flex-wrap">
                   <Button size="sm" disabled={sourceWorkspace !== undefined && (sourceWorkspace ?? '') !== workspaceId} onClick={chooseInject} icon={<Zap className="w-3.5 h-3.5" />}>{t('chat.injectNow')}</Button>
+                  <Button size="sm" variant="ghost" disabled={sourceWorkspace !== undefined && (sourceWorkspace ?? '') !== workspaceId} onClick={chooseInterrupt} icon={<Square className="w-3.5 h-3.5" />} title={t('chat.interruptHint')}>{t('chat.injectInterrupt')}</Button>
                   <Button size="sm" variant="ghost" disabled={Boolean(queuedFollowUp)} onClick={chooseQueue} icon={<Inbox className="w-3.5 h-3.5" />}>{t('chat.injectQueue')}</Button>
                   <Button size="sm" variant="ghost" onClick={cancelPendingSend}>{t('chat.injectCancel')}</Button>
                   <span className="ml-auto text-[11px] text-fg-muted">{t(sourceWorkspace !== undefined && (sourceWorkspace ?? '') !== workspaceId ? 'chat.workspaceMismatch' : 'chat.injectHint')}</span>
@@ -1563,9 +1590,12 @@ export default function ChatPage({ visible = true, onRetain }: { visible?: boole
                 className="chat-icon" title={t('chat.optimizeButtonTitle')} aria-label={t('chat.optimize')}>
                 {optimizer?.loading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Wand2 className="w-[18px] h-[18px]" />}
               </button>
+              {visible && <AnswerModePicker value={answerMode} onChange={setAnswerMode} />}
               {visible && <ModelPicker />}
               <span className="flex-1" />
               <span className="composer-hint">{t('chat.hint')}</span>
+              {/* 中途换模型（B9）：任务执行中，从下一个步边界起改用另一份模型配置 */}
+              {runExecuting && activeRunId && <RunModelSwitch runId={activeRunId} onNote={setInjectNote} />}
               {runExecuting && <button onClick={cancel} title={t('chat.pause')} aria-label={t('chat.pause')} className="pause-button"><Pause className="w-4 h-4" fill="currentColor" /></button>}
               <button onClick={submit} title={t('chat.send')} aria-label={t('chat.send')} disabled={!goal.trim() || submitting || uploading} className="send-button">
                 {submitting ? <Loader2 className="w-4 h-4 animate-spin" /> : <ArrowUp className="w-5 h-5" strokeWidth={2.4} />}
@@ -1810,6 +1840,35 @@ function PendingApprovalCard({ a, onDecide }: {
 }
 
 /**
+ * 任务中途补充（2026-12-30，用户反馈：补充确实成功了，回答也覆盖了，但界面上看不出来）。
+ * 每条补充在对话里留一个常驻的用户侧气泡：写的话 + 送达状态（已送达 / 等待下一步 / 没送达）。
+ * 数据全来自事件（收下 run.user_input_received、送达回执 run.user_input_injected、没送达 run.user_input_undelivered）。
+ */
+function MidRunInputs({ events }: { events: RunEventItem[] }) {
+  const { t } = useI18n();
+  const items = useMemo(() => deriveMidRunInputs(events), [events]);
+  if (items.length === 0) return null;
+  return (
+    <div data-testid="mid-run-inputs" className="space-y-1.5">
+      {items.map(item => (
+        <div key={item.inputId} className="flex justify-end" data-delivered={item.delivered}>
+          <div className="max-w-[80%] rounded-3xl px-4 py-2 text-xs border border-brand/30 bg-brand-soft/20">
+            <p className="text-[10px] text-brand flex flex-wrap items-center gap-x-1">
+              <Zap className="w-3 h-3" />
+              <span>{t('chat.midRunInputTitle')}</span>
+              <span className={item.delivered === 'yes' ? 'text-status-success' : item.delivered === 'no' ? 'text-status-warn' : 'text-fg-muted'}>
+                · {t(item.delivered === 'yes' ? 'chat.midRunDelivered' : item.delivered === 'no' ? 'chat.midRunUndelivered' : 'chat.midRunPending')}
+              </span>
+            </p>
+            <p className="mt-0.5 whitespace-pre-wrap break-words text-fg-primary">{item.content ?? t('chat.midRunNoContent')}</p>
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+/**
  * 没送达的用户补充（2026-12-25）。服务端在任务收尾 / 重启收尸时发 run.user_input_undelivered（只列编号）；
  * 正文去"收下"的事件里取。开关关掉或更早的事件被淘汰时没有正文——那就只提示、不给"放回"按钮。
  */
@@ -1954,6 +2013,8 @@ function RunLiveView({
         </div>
       ))}
       <PromptBubble goal={goal} save={onEdit} />
+      {/* 任务中途补充（常驻的用户侧气泡）：写了什么、送没送达——按事件对账，重开页面照样还原 */}
+      <MidRunInputs events={events} />
       <SentAttachments names={attachments} preview={preview} />
       {follow && <p className="text-xs text-fg-muted">{t(follow === 'revise' ? 'chat.revision' : 'chat.resuming')}</p>}
 

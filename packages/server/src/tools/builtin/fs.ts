@@ -127,7 +127,7 @@ export const fsWriteTool: Tool = {
   },
   source: 'builtin',
   permission: 'approval',
-  effects: { writesFilesystem: true },
+  effects: { writesFilesystem: true, idempotent: true }, // 同样的输入重写得到同样的内容：结果未知时可以直接重做（B5）
 
   async invoke(input: any, ctx): Promise<ToolResult> {
     if (typeof input?.content !== 'string') {
@@ -176,7 +176,7 @@ export const fsEditTool: Tool = {
   },
   source: 'builtin',
   permission: 'approval',
-  effects: { writesFilesystem: true },
+  effects: { writesFilesystem: true, idempotent: false }, // 替换过一次 old_text 就不在了：结果未知时必须先核对（B5）
 
   async invoke(input: any, ctx): Promise<ToolResult> {
     if (typeof input?.old_text !== 'string' || typeof input?.new_text !== 'string') {

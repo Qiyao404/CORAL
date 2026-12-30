@@ -1,4 +1,5 @@
 import { getDb } from '../store/db.js';
+import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import { nanoid } from 'nanoid';
 
 /**
@@ -43,7 +44,21 @@ export interface ScheduleRow {
   last_run_id?: string | null;
   /** 单轮时限（分钟）；NULL = 不限 */
   max_duration_min?: number | null;
+  /** web 钩子的验签密钥（B13）；NULL = 不验签。只在服务内部用，接口响应里不带（只报 hasSecret） */
+  webhook_secret?: string | null;
+  /** 回声抑制窗口（秒，B13）；NULL / 0 = 不抑制（默认关 — 老行为不变，按钩子自愿开启） */
+  echo_window_sec?: number | null;
 }
+
+/** 对外形状：不带密钥本体，只报有没有 */
+export type ScheduleView = Omit<ScheduleRow, 'webhook_secret'> & { hasSecret: boolean };
+
+export const HOOK_SIGNATURE_HEADER = 'x-coral-signature';
+/** 回声窗口的默认值：不抑制（要用的钩子自己设） */
+export const DEFAULT_ECHO_WINDOW_SEC = 0;
+const SECRET_MIN = 8;
+const SECRET_MAX = 128;
+const ECHO_WINDOW_MAX = 86_400;
 
 export type TriggerExecutionStatus = 'started' | 'skipped' | 'failed' | 'timed_out';
 
@@ -86,6 +101,41 @@ export interface FireContext {
 
 function nowIso() { return new Date().toISOString(); }
 function stmt(sql: string) { return getDb().prepare(sql); }
+
+/** "这次没触发、稍后再试"的两种原因（接口回 409 时带的码） */
+export type TriggerSkipReason = 'TRIGGER_OVERLAP_SKIPPED' | 'TRIGGER_ECHO_SUPPRESSED';
+
+/** 密钥的合法取值：不填 / null / 空 = 不验签；填了必须 8–128 字符 */
+function secretProblemOf(secret: unknown): string | null {
+  if (secret === undefined || secret === null || secret === '') return null;
+  if (typeof secret !== 'string') return '密钥必须是字符串';
+  if (secret.length < SECRET_MIN || secret.length > SECRET_MAX) return `验签密钥须为 ${SECRET_MIN}–${SECRET_MAX} 个字符`;
+  return null;
+}
+
+/** 回声窗口的合法取值：不填 = 默认；填了必须 0–86400 的整数秒（0 = 不抑制） */
+function echoWindowProblemOf(v: unknown): string | null {
+  if (v === undefined || v === null) return null;
+  return Number.isInteger(v) && (v as number) >= 0 && (v as number) <= ECHO_WINDOW_MAX ? null : `回声窗口须为 0–${ECHO_WINDOW_MAX} 的整数秒（0 = 不抑制）`;
+}
+
+/** 目标的指纹：首尾与连续空白差异不算"不同内容" */
+function goalFingerprint(goal: string): string {
+  return createHash('sha256').update(goal.trim().replace(/\s+/g, ' ')).digest('hex');
+}
+
+/**
+ * 验签：签名头形如 sha256=<64 位十六进制>，对"原始正文字节"做 HMAC-SHA256；比较用恒定时间。
+ * 没带 / 格式不对 / 不匹配 分开说，调用方好排查。
+ */
+export function verifyHookSignature(secret: string, rawBody: Buffer, signature: string | undefined): { ok: true } | { ok: false; reason: string } {
+  if (!signature) return { ok: false, reason: '没带签名' };
+  const m = /^sha256=([0-9a-f]{64})$/i.exec(signature.trim());
+  if (!m) return { ok: false, reason: '签名格式不对' };
+  const expected = createHmac('sha256', secret).update(rawBody).digest();
+  const given = Buffer.from(m[1], 'hex');
+  return timingSafeEqual(expected, given) ? { ok: true } : { ok: false, reason: '签名不匹配' };
+}
 /** 单轮时限的合法取值：不填 / null = 不限；填了必须是 1–1440 的整数分钟 */
 function isValidMaxDuration(minutes: number | null | undefined): boolean {
   if (minutes === undefined || minutes === null) return true;
@@ -149,6 +199,13 @@ export class TriggerService {
   private timer: NodeJS.Timeout | null = null;
   /** 单轮时限的定时器（服务停掉时一并清掉） */
   private deadlines = new Set<NodeJS.Timeout>();
+  /** 回声抑制（B13）：每个 web 钩子上一轮真正发射时的目标指纹与时间（进程内；重启后从头算） */
+  private lastWebhookGoal = new Map<string, { hash: string; at: number }>();
+  private now: () => number;
+
+  constructor(opts: { now?: () => number } = {}) {
+    this.now = opts.now ?? (() => Date.now());
+  }
 
   /** 注入 run 启动器（index.ts 接线时调用 — 服务不依赖具体引擎） */
   bind(ctx: FireContext): void {
@@ -176,11 +233,24 @@ export class TriggerService {
 
   // ─── CRUD ───
 
-  list(): ScheduleRow[] {
-    return stmt(`SELECT * FROM schedules ORDER BY created_at DESC`).all() as ScheduleRow[];
+  /** 对外的形状：不带密钥本体，只报有没有 */
+  private toView(row: ScheduleRow | null): ScheduleView | null {
+    if (!row) return null;
+    const { webhook_secret, ...rest } = row;
+    void webhook_secret;
+    return { ...rest, hasSecret: Boolean(webhook_secret) };
   }
 
-  get(id: string): ScheduleRow | null {
+  list(): ScheduleView[] {
+    return (stmt(`SELECT * FROM schedules ORDER BY created_at DESC`).all() as ScheduleRow[]).map(r => this.toView(r)!);
+  }
+
+  get(id: string): ScheduleView | null {
+    return this.toView(this.rowOf(id));
+  }
+
+  /** 原始行（含密钥）：只在服务内部用 */
+  private rowOf(id: string): ScheduleRow | null {
     return (stmt(`SELECT * FROM schedules WHERE id = ?`).get(id) as ScheduleRow) ?? null;
   }
 
@@ -191,11 +261,19 @@ export class TriggerService {
     action: TriggerAction;
     /** 单轮时限（分钟，1–1440）；不填 = 不限 */
     maxDurationMin?: number | null;
-  }): { ok: boolean; message: string; schedule?: ScheduleRow } {
+    /** web 钩子的验签密钥（8–128 字符，B13）；不填 = 不验签 */
+    secret?: string | null;
+    /** 回声抑制窗口（秒，0–86400，B13）；不填 = 不抑制；0 = 不抑制 */
+    echoWindowSec?: number | null;
+  }): { ok: boolean; message: string; schedule?: ScheduleView } {
     if (!input.name?.trim()) return { ok: false, message: '名称必填' };
     if (!isValidMaxDuration(input.maxDurationMin)) {
       return { ok: false, message: `单轮时限须为 1–${MAX_DURATION_MIN_LIMIT} 的整数分钟（留空 = 不限）` };
     }
+    const secretProblem = secretProblemOf(input.secret);
+    if (secretProblem) return { ok: false, message: secretProblem };
+    const echoProblem = echoWindowProblemOf(input.echoWindowSec);
+    if (echoProblem) return { ok: false, message: echoProblem };
     // 校验 spec
     if (input.kind === 'interval') {
       const sec = parseInt(input.spec, 10);
@@ -217,15 +295,36 @@ export class TriggerService {
     const id = input.kind === 'webhook' ? `hook_${nanoid(12)}` : `sch_${nanoid(10)}`;
     const ts = nowIso();
     const next = this.computeNext(input.kind, input.spec);
-    stmt(`INSERT INTO schedules (id, name, enabled, kind, spec, action_json, next_fire_at, created_at, updated_at, max_duration_min)
-          VALUES (?, ?, 1, ?, ?, ?, ?, ?, ?, ?)`).run(
+    stmt(`INSERT INTO schedules (id, name, enabled, kind, spec, action_json, next_fire_at, created_at, updated_at, max_duration_min, webhook_secret, echo_window_sec)
+          VALUES (?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
       id, input.name.trim(), input.kind,
       input.kind === 'webhook' ? '' : input.spec,
       JSON.stringify(input.action),
       next ? next.toISOString() : null, ts, ts,
-      input.maxDurationMin ?? null
+      input.maxDurationMin ?? null,
+      input.kind === 'webhook' && input.secret ? input.secret : null,
+      input.kind === 'webhook' ? (input.echoWindowSec ?? DEFAULT_ECHO_WINDOW_SEC) : null
     );
     return { ok: true, message: `已创建 ${id}`, schedule: this.get(id)! };
+  }
+
+  /** 改 web 钩子的两道护栏（B13）：补设 / 清掉密钥（null = 清掉）、改回声窗口（0 = 不抑制）。只对 webhook 有效 */
+  setWebhookGuard(id: string, change: { secret?: string | null; echoWindowSec?: number | null }): { ok: boolean; message: string } {
+    const row = this.rowOf(id);
+    if (!row) return { ok: false, message: '触发器不存在' };
+    if (row.kind !== 'webhook') return { ok: false, message: '只有 web 钩子有验签与回声抑制' };
+    if (change.secret !== undefined) {
+      const problem = secretProblemOf(change.secret);
+      if (problem) return { ok: false, message: problem };
+      stmt(`UPDATE schedules SET webhook_secret = ?, updated_at = ? WHERE id = ?`).run(change.secret || null, nowIso(), id);
+    }
+    if (change.echoWindowSec !== undefined) {
+      const problem = echoWindowProblemOf(change.echoWindowSec);
+      if (problem) return { ok: false, message: problem };
+      stmt(`UPDATE schedules SET echo_window_sec = ?, updated_at = ? WHERE id = ?`).run(change.echoWindowSec, nowIso(), id);
+      this.lastWebhookGoal.delete(id); // 窗口变了，上一轮的回声记录不再作数
+    }
+    return { ok: true, message: change.secret !== undefined ? (change.secret ? '已设验签密钥' : '已取消验签') : `回声窗口已设为 ${change.echoWindowSec} 秒` };
   }
 
   /** 改单轮时限：分钟数；null = 不限 */
@@ -278,43 +377,74 @@ export class TriggerService {
     return fired;
   }
 
-  /** webhook 入站：POST /api/hooks/:id → fire（body 变量注入 goal 模板） */
-  async fireWebhook(id: string, body: Record<string, any>): Promise<{ ok: boolean; message: string; runId?: string }> {
-    const row = this.get(id);
+  /**
+   * webhook 入站：POST /api/hooks/:id → fire（body 变量注入 goal 模板）。
+   * 验签（B13）：设了密钥就必须带对签名（meta.signature = 请求头 x-coral-signature；meta.rawBody = 原始正文字节）；
+   * 没设密钥维持原样。回声与重叠都返回专门的码，调用方据此回 409（稍后再试）。
+   */
+  async fireWebhook(
+    id: string,
+    body: Record<string, any>,
+    meta: { rawBody?: Buffer; signature?: string } = {},
+  ): Promise<{ ok: boolean; message: string; runId?: string; code?: 'HOOK_SIGNATURE_INVALID' | TriggerSkipReason }> {
+    const row = this.rowOf(id);
     if (!row || row.kind !== 'webhook') return { ok: false, message: 'webhook 不存在' };
     if (!row.enabled) return { ok: false, message: 'webhook 已停用' };
+    if (row.webhook_secret) {
+      const verdict = verifyHookSignature(row.webhook_secret, meta.rawBody ?? Buffer.from(JSON.stringify(body)), meta.signature);
+      if (!verdict.ok) {
+        return {
+          ok: false,
+          code: 'HOOK_SIGNATURE_INVALID',
+          message: `验签失败：${verdict.reason}。签名放在请求头 ${HOOK_SIGNATURE_HEADER}，格式 sha256=<HMAC-SHA256(密钥, 原始正文) 的十六进制>`,
+        };
+      }
+    }
     const result = await this.fire(row, { body });
-    return result.runId
-      ? { ok: true, message: '已触发', runId: result.runId }
-      : { ok: false, message: result.message };
+    if (result.runId) return { ok: true, message: '已触发', runId: result.runId };
+    return { ok: false, message: result.message, ...(result.reason ? { code: result.reason } : {}) };
+  }
+
+  /** 回声（B13）：窗口内同一钩子送来与上一轮发射时完全相同的目标。窗口没设 / ≤ 0 = 不抑制（默认） */
+  private isEcho(row: ScheduleRow, goal: string): boolean {
+    const window = row.echo_window_sec ?? DEFAULT_ECHO_WINDOW_SEC;
+    if (!(window > 0)) return false;
+    const prev = this.lastWebhookGoal.get(row.id);
+    if (!prev) return false;
+    return prev.hash === goalFingerprint(goal) && this.now() - prev.at < window * 1000;
   }
 
   /**
-   * 发射一次。四条护栏：
+   * 发射一次。护栏：
    *  ① 上一轮的 run 还活着 → 跳过这一次（记一条"因重叠跳过"，下次时间照常推进）；
    *  ①′ 要续写的会话里已经有任务在跑（别的触发器 / 用户发起的）→ 同样跳过；
+   *  ①″ 回声：窗口内同一钩子送来完全相同的内容（B13）→ 跳过并留痕；
    *  ② 每次发射（成功 / 跳过 / 失败）都记一条执行记录；
    *  ③ 设了单轮时限 → 到点还在跑就取消，记录标为超时。
    */
-  private async fire(row: ScheduleRow, vars: Record<string, any>): Promise<{ runId: string | null; skipped: boolean; message: string }> {
+  private async fire(row: ScheduleRow, vars: Record<string, any>): Promise<{ runId: string | null; skipped: boolean; reason?: TriggerSkipReason; message: string }> {
     if (!this.ctx) return { runId: null, skipped: false, message: '触发器未接线' };
 
     const previous = row.last_run_id ?? null;
     if (previous && this.ctx.isRunActive?.(previous)) {
-      return this.skip(row, { runId: previous, message: `上一轮（${previous}）还在运行，本次跳过` });
+      return this.skip(row, { runId: previous, message: `上一轮（${previous}）还在运行，本次跳过`, reason: 'TRIGGER_OVERLAP_SKIPPED' });
     }
 
     try {
       const action = JSON.parse(row.action_json) as TriggerAction;
       if (action.sessionId && this.ctx.isSessionActive?.(action.sessionId)) {
-        return this.skip(row, { message: `会话 ${action.sessionId} 里已有任务在运行，本次跳过` });
+        return this.skip(row, { message: `会话 ${action.sessionId} 里已有任务在运行，本次跳过`, reason: 'TRIGGER_OVERLAP_SKIPPED' });
       }
       // webhook body 变量：goal 里的 {{key}} 替换（浅层字符串替换即可）
       let goal = action.goal;
       for (const [k, v] of Object.entries(vars.body ?? {})) {
         goal = goal.split(`{{${k}}}`).join(typeof v === 'string' ? v : JSON.stringify(v));
       }
+      if (row.kind === 'webhook' && this.isEcho(row, goal)) {
+        return this.skip(row, { message: '回声：窗口内已为完全相同的内容开过一轮（多半是自己触发的动作绕了回来），本次跳过', reason: 'TRIGGER_ECHO_SUPPRESSED' });
+      }
       const { runId } = await this.ctx.startRun({ ...action, goal }, vars);
+      if (row.kind === 'webhook') this.lastWebhookGoal.set(row.id, { hash: goalFingerprint(goal), at: this.now() });
       const next = this.computeNext(row.kind, row.spec);
       stmt(`UPDATE schedules SET last_run_id = ?, last_fired_at = ?, next_fire_at = ?, fire_count = fire_count + 1, last_error = NULL, updated_at = ? WHERE id = ?`)
         .run(runId, nowIso(), next ? next.toISOString() : null, nowIso(), row.id);
@@ -336,12 +466,12 @@ export class TriggerService {
    * 跳过这一次：记一条"因…跳过"，推进下次时间（不然每一拍都会再来试），
    * 不计入触发次数，不动 last_run_id。
    */
-  private skip(row: ScheduleRow, e: { runId?: string | null; message: string }): { runId: null; skipped: true; message: string } {
+  private skip(row: ScheduleRow, e: { runId?: string | null; message: string; reason?: TriggerSkipReason }): { runId: null; skipped: true; reason?: TriggerSkipReason; message: string } {
     this.recordExecution(row.id, { runId: e.runId ?? null, status: 'skipped', detail: e.message });
     const next = this.computeNext(row.kind, row.spec);
     stmt(`UPDATE schedules SET next_fire_at = ?, updated_at = ? WHERE id = ?`)
       .run(next ? next.toISOString() : null, nowIso(), row.id);
-    return { runId: null, skipped: true, message: e.message };
+    return { runId: null, skipped: true, message: e.message, ...(e.reason ? { reason: e.reason } : {}) };
   }
 
   /** 记一条执行记录，并把这个触发器的记录裁到保留条数 */

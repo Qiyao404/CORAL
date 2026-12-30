@@ -10,6 +10,9 @@ export type { AgentLoopOptions, LoopResult, LoopBudget, LoopEvent, LoopLLM, Loop
 
 export { toolOk, toolError, makeToolContext, derivePermission, TOOL_NAME_REGEX } from './tools/types.js';
 export type { Tool, ToolResult, ToolContext, ToolEffects, ToolPermission, ToolSource } from './tools/types.js';
+// 机读的错误 / 拒绝码（A10）：全部码、每个码的归类与默认可否重试——消费方据此决定要不要重试，不必自己抄一份集合
+export { ERROR_CODES, errorCodeMeta, RETRYABLE_ERROR_CODES } from './types/error-codes.js';
+export type { ErrorCode, ErrorCodeArea, ErrorCodeMeta } from './types/error-codes.js';
 
 export { RunEngine } from './kernel/run-engine.js';
 export type { RunEngineDeps, StartRunInput } from './kernel/run-engine.js';

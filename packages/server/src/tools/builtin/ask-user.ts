@@ -34,7 +34,8 @@ export interface AskUserPayload {
 }
 
 export function makeAskUserTool(deps: {
-  ask: (payload: AskUserPayload) => Promise<AskUserAnswer>;
+  /** signal：这一步的信号（任务取消 ∪ 步级打断）——等待期间被打断时，由引擎把问题作废并返回 cancelled */
+  ask: (payload: AskUserPayload, signal?: AbortSignal) => Promise<AskUserAnswer>;
   automationSession: boolean;
 }): Tool {
   return {
@@ -69,7 +70,7 @@ export function makeAskUserTool(deps: {
     },
     source: 'builtin',
     permission: 'auto',
-    async invoke(input: any) {
+    async invoke(input: any, ctx) {
       const question = String(input?.question ?? '').trim();
       const options = Array.isArray(input?.options) ? input.options : [];
       if (!question) return toolError('BAD_INPUT', 'question 必填');
@@ -91,7 +92,7 @@ export function makeAskUserTool(deps: {
           note: '用户不可用（自动化/评测会话）。请自行按最合理假设继续，并在最终回答中明确标注所做假设。',
         });
       }
-      const r = await deps.ask({ question, options: clean, allowMultiple: input?.allowMultiple === true });
+      const r = await deps.ask({ question, options: clean, allowMultiple: input?.allowMultiple === true }, ctx?.signal);
       return toolOk(r as any);
     },
   };

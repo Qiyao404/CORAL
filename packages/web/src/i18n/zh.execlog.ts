@@ -31,4 +31,9 @@ export const zh: Record<string, string> = {
   'execlog.waitingAgent': '等待 agent 开始执行…',
   // 结果太长时全文在证据库里（2026-12-25）
   'execlog.viewEvidence': '查看全文（{n} 字，模型只拿到了摘要）',
+  // 发出去却没有下文的调用（2026-12-30）：既不是失败也不是完成
+  'execlog.toolUnknown': '结果未知',
+  'execlog.toolUnknownSafe': '可直接重做',
+  'execlog.toolUnknownVerify': '先核对再重做',
+  'execlog.toolUnknownTip': '这次调用发出去后任务被打断 / 中断：它可能已经生效，也可能没有。按工具自己的声明提示能不能直接重做。',
 };

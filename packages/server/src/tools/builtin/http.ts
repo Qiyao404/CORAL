@@ -112,7 +112,7 @@ export const httpFetchTool: Tool = {
   },
   source: 'builtin',
   permission: 'auto',
-  effects: { accessesNetwork: true, fetchesExternalContent: true },
+  effects: { accessesNetwork: true, fetchesExternalContent: true, idempotent: false }, // 能发 POST / DELETE：按最坏情况声明，结果未知时先核对（B5）
   isConcurrencySafe: true,
   maxResultSizeChars: 30_000,
 

@@ -1,8 +1,12 @@
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import { spawnSync } from 'child_process';
 import { mkdtempSync, rmSync, writeFileSync, readdirSync, existsSync } from 'fs';
 import { tmpdir } from 'os';
 import { join, resolve } from 'path';
+
+// 这份文件里每条用例都起一条"Node → Python"的进程链，平时 0.5 秒上下；全量并行（约 180 个工作进程）满载时
+// 曾撞上 5 秒的默认上限（2026-12-30，两次、两条不同的用例）——整份文件统一放宽到 30 秒
+vi.setConfig({ testTimeout: 30_000 });
 
 /**
  * REG-22：code-exec 的沙箱必须是"边界"而不是"黑名单"。

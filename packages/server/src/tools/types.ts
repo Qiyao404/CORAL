@@ -111,6 +111,7 @@ export interface ToolResult<T = unknown> {
    */
   display?: string;
   error?: {
+    /** 机读的错误码：全部登记在 types/error-codes.ts（A10），新的码先登记再用 */
     code: string;
     message: string;
     retryable: boolean;

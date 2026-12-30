@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
-  summarizeGaia, formatGaiaReport, toVerdicts, parsePublicReportArgs, leaksPrivateContent,
-  type GaiaComparison, type GaiaRow,
+  summarizeGaia, formatGaiaReport, toVerdicts, parsePublicReportArgs, leaksPrivateContent, shouldReroll, gaiaWarnings,
+  type GaiaComparison, type GaiaRow, type GaiaRunConfig,
 } from '../../../../../scripts/gaia-report.mts';
 
 /**
@@ -184,5 +184,68 @@ describe('受控对比的逐题记录', () => {
     const text = formatGaiaReport(summarizeGaia(fixture()), { ...meta, comparison: same });
     expect(text).toContain('合计 2 对：v1.0.0 答对 0，v2.0.0 答对 1；未正常完成 1 / 1。总 token 1.4M / 3.0M。');
     expect(text).not.toContain('其余');
+  });
+});
+
+/**
+ * E4（2026-12-30）：① 同一份结果文件不许混入不同模型 / 提示词配置——续跑时配置不同的旧结果默认重滚；
+ * ② 报告自动附警告："自己产数字的系统最容易被自己的数字骗"，把"这份数字哪里不可信"写进报告而不是等人事后想起来。
+ */
+describe('E4 · 续跑判定 shouldReroll', () => {
+  const current: GaiaRunConfig = { profile: 'prof_a', promptHash: 'aaaa1111' };
+  const done = (over: Partial<GaiaRow> = {}): GaiaRow => ({ taskId: 't1', level: '1', finalStatus: 'completed', correct: true, ...over });
+
+  it('没有旧结果 / 旧结果没跑完 → 跑；指纹一致的旧结果 → 跳过（断点续跑的本意）', () => {
+    expect(shouldReroll(undefined, current, { allowMixed: false })).toEqual({ reroll: true, reason: '还没有结果' });
+    expect(shouldReroll(done({ finalStatus: 'timeout' }), current, { allowMixed: false }).reroll).toBe(true);
+    expect(shouldReroll(done({ profile: 'prof_a', promptHash: 'aaaa1111' }), current, { allowMixed: false })).toEqual({ reroll: false, reason: '同一种跑法，沿用旧结果' });
+  });
+
+  it('换了模型 / 改了提示词的旧结果 → 默认重滚；--allow-mixed 才沿用；没有指纹的老结果按"来历不明"处理', () => {
+    expect(shouldReroll(done({ profile: 'prof_b', promptHash: 'aaaa1111' }), current, { allowMixed: false }))
+      .toEqual({ reroll: true, reason: '配置不同（换了模型或改了提示词），重滚' });
+    expect(shouldReroll(done({ profile: 'prof_a', promptHash: 'bbbb2222' }), current, { allowMixed: false }).reroll).toBe(true);
+    expect(shouldReroll(done(), current, { allowMixed: false })).toEqual({ reroll: true, reason: '旧结果没有配置指纹（来历不明），重滚' });
+    expect(shouldReroll(done({ profile: 'prof_b', promptHash: 'aaaa1111' }), current, { allowMixed: true }).reroll).toBe(false);
+    expect(shouldReroll(done({ profile: 'prof_b', promptHash: 'aaaa1111' }), current, { allowMixed: true }).reason).toContain('--allow-mixed');
+    expect(shouldReroll(done(), current, { allowMixed: true }).reason).toContain('没有配置指纹');
+  });
+});
+
+describe('E4 · 报告自动附警告 gaiaWarnings', () => {
+  const rows = (n: number, over: Partial<GaiaRow> = {}) => Array.from({ length: n }, (_, i) => ({ ...row('1', i, 'completed', true), profile: 'prof_a', promptHash: 'aaaa1111', ...over }));
+
+  it('大样本、全部完成、同一种配置 → 只剩"每题只跑一次"这一条', () => {
+    const s = summarizeGaia(rows(40));
+    expect(gaiaWarnings(s, rows(40))).toHaveLength(1);
+    expect(gaiaWarnings(s, rows(40))[0]).toContain('k=1');
+  });
+
+  it('样本量小（< 30）/ 未完成占比高（≥ 20%）→ 各一条，带具体数字', () => {
+    const small = summarizeGaia(rows(10));
+    const w = gaiaWarnings(small, rows(10));
+    expect(w.some(x => x.startsWith('样本量小（10 题，少于 30）'))).toBe(true);
+    const manyTimeouts = summarizeGaia(rows(40, { finalStatus: 'timeout', correct: false }));
+    const w2 = gaiaWarnings(manyTimeouts, rows(40));
+    expect(w2.some(x => x.startsWith('未完成的题占 100.0%（40/40）'))).toBe(true);
+    expect(gaiaWarnings(summarizeGaia(rows(40, { finalStatus: 'timeout', correct: false }).slice(0, 0)), undefined)).toEqual([]);
+  });
+
+  it('给了逐题记录：混了多种配置 / 有没指纹的老行 → 报出来；只给汇总（公开报告）看不出混配置，就不报', () => {
+    const mixed = [...rows(30), ...rows(10, { profile: 'prof_b' })];
+    const w = gaiaWarnings(summarizeGaia(mixed), mixed);
+    expect(w.some(x => x.startsWith('结果文件里混了 2 种模型 / 提示词配置：') && x.includes('prof_a · aaaa1111（30 题）') && x.includes('prof_b · aaaa1111（10 题）'))).toBe(true);
+    const legacy = [...rows(30), ...rows(5, { profile: undefined, promptHash: undefined })];
+    expect(gaiaWarnings(summarizeGaia(legacy), legacy).some(x => x === '有 5 题的结果没有配置指纹（老版本的记录）：无法确认它们和其余的题是同一种跑法。')).toBe(true);
+    expect(gaiaWarnings(summarizeGaia(mixed), undefined).some(x => x.includes('混了'))).toBe(false);
+  });
+
+  it('报告正文带"警告"一节（没有要提醒的就不带这一节）', () => {
+    const text = formatGaiaReport(summarizeGaia(fixture()), { ...meta, details: fixture() });
+    expect(text).toContain('## 警告');
+    expect(text).toContain('- 每题只跑了一次（k=1）');
+    expect(text).toContain('--allow-mixed');
+    const bare = formatGaiaReport(summarizeGaia([]), meta);
+    expect(bare).not.toContain('## 警告');
   });
 });

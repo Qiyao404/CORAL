@@ -1,7 +1,7 @@
 import { nanoid } from 'nanoid';
 import { AgentLoop, type LoopLLM } from '../../kernel/agent-loop.js';
 import type { EvidenceStore } from '../../kernel/evidence.js';
-import type { TeamMessage, TeamService } from '../../kernel/team-service.js';
+import type { SpawnCircuit, TeamMessage, TeamService } from '../../kernel/team-service.js';
 import type { Tool, ToolResult } from '../types.js';
 import { toolOk, toolError } from '../types.js';
 import { makeTeamSendTool, makeTeamTasksTool, makeTeamWaitTool } from './team.js';
@@ -42,6 +42,8 @@ export interface SpawnDeps {
   subBudget: { defaultSteps: number; defaultTokens: number; maxSteps: number; maxTokens: number };
   /** 审查 P2：审批通道透传 — 子代理调用 approval 级工具不再恒被拒（安全默认拒绝改为跟随父级） */
   approveTool?: import('../../kernel/agent-loop.js').AgentLoopOptions['approveTool'];
+  /** 派工熔断器（B7）：同一目标连续失败 3 次后拒绝再派；与 team_spawn 共用（正式接线里是同一个 TeamService） */
+  circuit?: SpawnCircuit;
 }
 
 const GOAL_LIMIT = 10_000;
@@ -102,12 +104,17 @@ export function makeSpawnTool(deps: SpawnDeps): Tool {
     },
     source: 'builtin',
     permission: 'auto',
-    effects: { accessesNetwork: true },
+    effects: { accessesNetwork: true, idempotent: false }, // 重做 = 再派一个子代理、再花一遍 token（B5）
 
     async invoke(input: any, ctx): Promise<ToolResult> {
       const goal = String(input?.goal ?? '').trim();
       if (!goal) return toolError('BAD_INPUT', 'goal 必填');
       if (goal.length > GOAL_LIMIT) return toolError('BAD_INPUT', `goal 过长（${goal.length}，上限 ${GOAL_LIMIT}）`);
+      // 熔断（B7）：同一目标已经连败到上限，再派就是白跑一步
+      const circuit = deps.circuit?.checkSpawnCircuit(goal);
+      if (circuit && !circuit.ok) {
+        return toolError('TEAM_CIRCUIT_BROKEN', `${circuit.reason}（目标："${circuit.goalPreview}"）。`, false);
+      }
 
       if (spawnCounter.count >= maxSpawns) {
         return toolError(
@@ -195,12 +202,15 @@ export function makeSpawnTool(deps: SpawnDeps): Tool {
 
       if (result.status === 'cancelled' || ctx.signal.aborted) {
         ctx.emit({ type: 'subagent.failed', payload: { agentId: subId, status: 'cancelled' } });
-        return toolError('CANCELLED', 'sub-agent 已随任务取消', false);
+        // 任务被取消、或当前这一步被用户打断（B8），子代理都会随之中止——两样都说成"中止"，不替任务下结论
+        return toolError('CANCELLED', '子代理已中止（任务被取消，或当前这一步被用户打断）', false);
       }
       if (result.status === 'failed') {
+        deps.circuit?.noteSpawnOutcome(goal, 'failed');
         ctx.emit({ type: 'subagent.failed', payload: { agentId: subId, status: 'failed', error: result.error } });
         return toolError('SUBAGENT_FAILED', `sub-agent 执行失败: ${result.error}`, false);
       }
+      if (result.status === 'completed') deps.circuit?.noteSpawnOutcome(goal, 'completed');
 
       ctx.emit({
         type: 'subagent.completed',
@@ -271,6 +281,8 @@ const TEAMMATE_SYSTEM = (name: string) =>
 
 export interface TeamSpawnDeps extends SpawnDeps {
   team: TeamService;
+  /** 熔断器：默认就是 team 本身（与 agent_spawn 共用一本账） */
+  circuit?: SpawnCircuit;
   /**
    * run 级后台作用域（REG-25）：每个 teammate 一个取消控制器，登记进 run 的后台集合 —
    * 主循环结束（无论是否收割）即统一终止。未注入时（SDK/测试）退化为只跟随父信号。
@@ -291,6 +303,7 @@ export function makeTeamSpawnTool(deps: TeamSpawnDeps): Tool {
   const maxDepth = deps.maxDepth ?? 2;
   const spawnCounter = deps.spawnCounter ?? { count: 0 };
   const maxSpawns = deps.maxSpawnsPerRun ?? 8;
+  const circuit: SpawnCircuit = deps.circuit ?? deps.team;
 
   return {
     name: 'team_spawn',
@@ -314,12 +327,18 @@ export function makeTeamSpawnTool(deps: TeamSpawnDeps): Tool {
     },
     source: 'builtin',
     permission: 'auto',
-    effects: { accessesNetwork: true },
+    effects: { accessesNetwork: true, idempotent: false }, // 重做 = 再派一个队友、再花一遍 token（B5）
 
     async invoke(input: any, ctx): Promise<ToolResult> {
       const goal = String(input?.goal ?? '').trim();
       if (!goal) return toolError('BAD_INPUT', 'goal 必填');
       if (goal.length > GOAL_LIMIT) return toolError('BAD_INPUT', `goal 过长（${goal.length}，上限 ${GOAL_LIMIT}）`);
+
+      // 熔断（B7）：同一目标已经连败到上限，再派就是白跑一步
+      const verdict = circuit.checkSpawnCircuit(goal);
+      if (!verdict.ok) {
+        return toolError('TEAM_CIRCUIT_BROKEN', `${verdict.reason}（目标："${verdict.goalPreview}"）。`, false);
+      }
 
       // Watchdog：整队 token 预算闸门（80% 预警一次性 / 100% 拒绝新 spawn）
       const budgetCheck = deps.team.checkSpawnTokens();
@@ -362,7 +381,6 @@ export function makeTeamSpawnTool(deps: TeamSpawnDeps): Tool {
 
       const childDepth = deps.depth + 1;
       const subId = `mate-${name}-${nanoid(4)}`;
-
       const subTools: Tool[] = [...subset.tools];
       // teammate 自己的协作工具副本（selfName = 自己的名字 — 消息落名正确）
       subTools.push(makeTeamSendTool(deps.team, name));
@@ -390,10 +408,11 @@ export function makeTeamSpawnTool(deps: TeamSpawnDeps): Tool {
           : []),
       ].join('\n\n');
 
-      deps.team.registerTeammate(name, subId);
+      // 派工编号（B7）：名册登记时发号；之后每次落定都带上它核对
+      const dispatchId = deps.team.registerTeammate(name, subId, goal);
       ctx.emit({
         type: 'team.teammate_spawned',
-        payload: { name, agentId: subId, depth: childDepth, goalPreview: goal.slice(0, 200), budget },
+        payload: { name, agentId: subId, dispatchId, depth: childDepth, goalPreview: goal.slice(0, 200), budget },
       });
 
       // REG-25：teammate 的取消信号 = 父信号 ∪ run 级后台作用域。
@@ -444,41 +463,40 @@ export function makeTeamSpawnTool(deps: TeamSpawnDeps): Tool {
           ctx.emit({ type: 'team.message_undelivered', payload: { name, agentId: subId, from: m.from, chars: m.content.length, reason: 'teammate_finished' } });
         }
       };
+      // 落定只走名册一处（team.teammate_completed / failed 由它发，带派工编号）：此前这里再发一条同样的事件，
+      // 按事件数统计队友结果会翻倍。重复 / 陈旧的落定名册会忽略，token 也就不会重复入账
       void loop.run().then(result => {
         const leftover = takeOverlooked();
         noteOverlooked(leftover);
-        // 消耗上报先行（三条落定分支都要计入 run 总账）
-        deps.onTeammateSettled?.({ tokensIn: result.tokensIn, tokensOut: result.tokensOut });
+        const tokens = { tokensIn: result.tokensIn, tokensOut: result.tokensOut };
         if (result.status === 'cancelled' || scope.signal.aborted) {
-          deps.team.settleTeammate(name, 'failed', { status: 'cancelled', finalContent: '', tokensIn: result.tokensIn, tokensOut: result.tokensOut });
-          ctx.emit({ type: 'team.teammate_failed', payload: { name, agentId: subId, status: 'cancelled' } });
+          if (deps.team.settleTeammate(name, 'failed', { status: 'cancelled', finalContent: '', ...tokens }, dispatchId)) {
+            deps.onTeammateSettled?.(tokens);
+          }
           return;
         }
         if (result.status === 'failed') {
-          deps.team.settleTeammate(name, 'failed', { status: 'failed', finalContent: result.error ?? '', tokensIn: result.tokensIn, tokensOut: result.tokensOut });
-          ctx.emit({ type: 'team.teammate_failed', payload: { name, agentId: subId, status: 'failed', error: result.error } });
+          if (deps.team.settleTeammate(name, 'failed', { status: 'failed', finalContent: result.error ?? '', ...tokens }, dispatchId, { error: result.error })) {
+            deps.onTeammateSettled?.(tokens);
+          }
           return;
         }
-        deps.team.settleTeammate(name, 'completed', {
+        if (deps.team.settleTeammate(name, 'completed', {
           status: result.status,
           finalContent: appendOverlooked(result.finalContent ?? '', leftover),
           steps: result.steps,
-          tokensIn: result.tokensIn,
-          tokensOut: result.tokensOut,
-        });
-        ctx.emit({
-          type: 'team.teammate_completed',
-          payload: { name, agentId: subId, status: result.status, steps: result.steps, tokensIn: result.tokensIn, tokensOut: result.tokensOut },
-        });
+          ...tokens,
+        }, dispatchId)) {
+          deps.onTeammateSettled?.(tokens);
+        }
       }).catch(err => {
         const leftover = takeOverlooked();
         noteOverlooked(leftover);
-        deps.team.settleTeammate(name, 'failed', { status: 'crashed', finalContent: String(err?.message ?? err) });
-        ctx.emit({ type: 'team.teammate_failed', payload: { name, agentId: subId, status: 'crashed', error: String(err?.message ?? err) } });
+        deps.team.settleTeammate(name, 'failed', { status: 'crashed', finalContent: String(err?.message ?? err) }, dispatchId, { error: String(err?.message ?? err) });
       }).finally(settle);
 
       return toolOk(
-        { name, agentId: subId, status: 'running', note: `teammate "${name}" 已在后台启动 — 用 team_wait(["${name}"]) 收割结果，team_send(to="${name}") 发消息` },
+        { name, agentId: subId, dispatchId, status: 'running', note: `teammate "${name}" 已在后台启动 — 用 team_wait(["${name}"]) 收割结果，team_send(to="${name}") 发消息` },
         `🚀 teammate "${name}" 后台启动（不阻塞）`
       );
     },

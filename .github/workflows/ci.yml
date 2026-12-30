@@ -49,6 +49,10 @@ jobs:
       - name: Build (web, tsc + vite)
         run: npm run build:web
 
+      # 前端包体积预算：构建之后核对 gzip 后的入口 / 最大分包 / 全部 JS，超限即红（只量字节，不量时间）
+      - name: Web bundle size budget
+        run: npx tsx scripts/check-web-size.mts
+
   # 真实入口路径冒烟：把真实构建出来的服务以演示模式起起来（临时数据目录、随机端口；不连真模型、不花额度），
   # 照新用户首装的路径走一遍。单测全绿、服务却起不来的事出过两回——都是把真服务起起来才发现的。
   smoke:

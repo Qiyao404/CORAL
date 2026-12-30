@@ -17,7 +17,8 @@
     "dev": "concurrently \"npm run dev:server\" \"npm run dev:web\"",
     "build": "npm run build:server && npm run build:web && npm run build:sdk",
     "start": "node packages/server/bin/coral.mjs",
-    "build:sdk": "npm run build -w packages/sdk"
+    "build:sdk": "npm run build -w packages/sdk",
+    "test:live": "npm run test:live -w packages/server"
   },
   "devDependencies": {
     "concurrently": "^9.1.0",

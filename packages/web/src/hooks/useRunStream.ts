@@ -184,7 +184,10 @@ export function deriveRunView(events: RunEventItem[]) {
     callId: string;
     tool: string;
     agentId: string;
-    status: 'running' | 'ok' | 'failed';
+    /** unknown = 发出去却没有下文（取消 / 打断 / 进程中断）：既不是失败也不是完成（tool.outcome_unknown） */
+    status: 'running' | 'ok' | 'failed' | 'unknown';
+    /** 结果未知时：能不能直接重做（safe / verify_first / unknown） */
+    redo?: string;
     inputPreview?: string;
     resultPreview?: string;
     error?: string;
@@ -197,11 +200,16 @@ export function deriveRunView(events: RunEventItem[]) {
   let runStatus: string | null = null;
   let endReason: string | null = null;
   let runError: string | null = null;
+  /** 回答模式：run.created 带 answerMode: 'quick' 的是快速模式（缺省 = 详细） */
+  let answerMode: 'quick' | 'detailed' | null = null;
   const fetchFailures = { total: 0, network: 0 };
 
   for (const ev of events) {
     const p = ev.payload ?? {};
     switch (ev.type) {
+      case 'run.created':
+        if (p.answerMode === 'quick') answerMode = 'quick';
+        break;
       case 'todo.updated':
         if (Array.isArray(p.todos)) todos.splice(0, todos.length, ...p.todos);
         break;
@@ -238,6 +246,12 @@ export function deriveRunView(events: RunEventItem[]) {
       case 'tool.evidence_saved': {
         const card = [...toolCards].reverse().find(c => c.callId === p.callId);
         if (card && typeof p.evidenceId === 'string' && p.evidenceId) card.evidence = { id: p.evidenceId, chars: Number(p.chars) || 0 };
+        break;
+      }
+      case 'tool.outcome_unknown': {
+        // 发出去却没有下文的调用（B5）：卡片不再转圈，标成"结果未知"
+        const card = [...toolCards].reverse().find(c => c.callId === p.callId && c.status === 'running');
+        if (card) { card.status = 'unknown'; if (typeof p.redo === 'string') card.redo = p.redo; }
         break;
       }
       case 'tool.approval_required':
@@ -277,7 +291,7 @@ export function deriveRunView(events: RunEventItem[]) {
   if (runStatus === 'failed' && events.some(e => e.type === 'run.stalled')) endReason = 'stalled';
   // 任务已终态：还"挂着"的审批必然是残留（如服务重启被中断的任务，事件流里没有 resolved 事件）— 不再等人操作
   if (runStatus && ['completed', 'failed', 'cancelled'].includes(runStatus)) pendingApprovals.length = 0;
-  return { todos, toolCards, pendingApprovals, finalContent, runStatus, endReason, runError, fetchFailures };
+  return { todos, toolCards, pendingApprovals, finalContent, runStatus, endReason, runError, fetchFailures, answerMode };
 }
 
 /**
@@ -332,6 +346,46 @@ export function deriveUndeliveredInputs(events: RunEventItem[]): UndeliveredInpu
           chars: original?.chars ?? (Number(item.chars) || 0),
           ...(original?.content !== undefined ? { content: original.content } : {}),
         });
+      }
+    }
+  }
+  return out;
+}
+
+export interface MidRunInput {
+  inputId: string;
+  chars: number;
+  content?: string;
+  /** yes = 服务端回执已送达模型；pending = 收下了、还没到步边界；no = 任务结束时没送达 */
+  delivered: 'yes' | 'pending' | 'no';
+}
+
+/**
+ * 任务中途补充（2026-12-30，用户反馈：补充成功了，但界面上看不出来）。
+ * 收下的事件（run.user_input_received）与送达回执（run.user_input_injected）按编号对账；
+ * 任务收尾时的 run.user_input_undelivered 列出没送达的编号。数据全在事件里：重开页面照样还原。
+ */
+export function deriveMidRunInputs(events: RunEventItem[]): MidRunInput[] {
+  const out: MidRunInput[] = [];
+  const byId = new Map<string, MidRunInput>();
+  for (const ev of events) {
+    const p = ev.payload ?? {};
+    if (ev.type === 'run.user_input_received' && typeof p.inputId === 'string' && !byId.has(p.inputId)) {
+      const item: MidRunInput = {
+        inputId: p.inputId, chars: Number(p.chars) || 0,
+        ...(typeof p.content === 'string' ? { content: p.content } : {}),
+        delivered: 'pending',
+      };
+      byId.set(p.inputId, item);
+      out.push(item);
+    } else if (ev.type === 'run.user_input_injected' && typeof p.inputId === 'string') {
+      const item = byId.get(p.inputId);
+      if (item) item.delivered = 'yes';
+    } else if (ev.type === 'run.user_input_undelivered') {
+      // 任务收尾 / 重启收尸时的"没送达"名单（只列编号）
+      for (const it of (Array.isArray(p.inputs) ? p.inputs : []) as Array<{ inputId?: unknown }>) {
+        const item = typeof it?.inputId === 'string' ? byId.get(it.inputId) : undefined;
+        if (item) item.delivered = 'no';
       }
     }
   }

@@ -9,7 +9,8 @@
  *    压缩之后、请求组装之前排空。两个边界如实处理，不静默丢：发给已收工的队友直接报错；
  *    队友收工时还没读到的消息，由 spawn.ts 取出来附在它的最终回答里带给主循环并留事件
  *  · 运行注册表（roster）：teammate 名字永久占用（含失败的，不复用），
- *    后台执行句柄与终态结果可查询（wait 用）
+ *    后台执行句柄与终态结果可查询（wait 用）；每次派工带编号，一次派工只落定一次（B7）
+ *  · 熔断（B7）：同一目标连续失败 3 次，再派同一目标直接拒；agent_spawn 与 team_spawn 共用这一本账
  *
  * 边界（防失控开团）：成员 ≤16 / 任务 ≤256 / 单消息 ≤16KB。
  * 持久化：全量事件（team.*）进 run 事件流（TimeTravel 可回放）；内存态随 run 结束回收。
@@ -34,6 +35,8 @@ export interface TeamMessage {
 export interface TeammateHandle {
   name: string;
   agentId: string;
+  /** 派工编号（B7）：一次派工一个，生命周期事件都带上；落定时核对——重复或陈旧的落定忽略 */
+  dispatchId: string;
   status: 'running' | 'completed' | 'failed';
   result?: { status: string; finalContent: string; steps?: number; tokensIn?: number; tokensOut?: number };
 }
@@ -44,14 +47,35 @@ export const TEAM_LIMITS = {
   maxMessageChars: 16_000,
 } as const;
 
+/** 同一目标连续失败多少次后熔断（B7）：agent_spawn 与 team_spawn 共用这一本账 */
+export const TEAM_CIRCUIT_BREAK_FAILURES = 3;
+
+/** 派工熔断器（两个派生工具都认这个接口；TeamService 实现它） */
+export interface SpawnCircuit {
+  /** 派之前查：同一目标已连续失败到上限 → 拒 */
+  checkSpawnCircuit(goal: string): { ok: true } | { ok: false; code: 'TEAM_CIRCUIT_BROKEN'; failures: number; goalPreview: string; reason: string };
+  /** 记一次派生的结局（agent_spawn 的同步子代理走这里；team_spawn 在落定时自己记）。成功清零；取消不计 */
+  noteSpawnOutcome(goal: string, outcome: 'completed' | 'failed' | 'cancelled'): void;
+}
+
 const NAME_RE = /^[a-z0-9][a-z0-9_-]{1,23}$/;
 
-export class TeamService {
+/** 目标的键：大小写与空白差异不算"不同目标" */
+function goalKey(goal: string): string {
+  return String(goal ?? '').trim().toLowerCase().replace(/\s+/g, ' ');
+}
+
+export class TeamService implements SpawnCircuit {
   private tasks: TeamTask[] = [];
   private nextTaskId = 1;
   private usedNames = new Set<string>(['main']);
   private teammates = new Map<string, TeammateHandle>();
   private inboxes = new Map<string, TeamMessage[]>();
+  private nextDispatchId = 0;
+  /** 派工编号 → 目标的键（落定时按它记熔断账） */
+  private goalByDispatch = new Map<string, string>();
+  /** 熔断账本：目标的键 → 连续失败次数（成功一次清零；被取消不计） */
+  private goalFailures = new Map<string, number>();
   // Watchdog：整队 token 账本（全部 teammate 累计；主循环预算独立）
   private tokensUsed = 0;
   private budgetWarned = false;
@@ -109,28 +133,82 @@ export class TeamService {
     return { ok: true };
   }
 
-  registerTeammate(name: string, agentId: string): void {
-    this.teammates.set(name, { name, agentId, status: 'running' });
-    this.emit({ type: 'team.teammate_started', payload: { name, agentId } });
+  /** 登记一个队友，返回派工编号。goal 进熔断账本的键（落定时按它记成败） */
+  registerTeammate(name: string, agentId: string, goal = ''): string {
+    const dispatchId = `d${++this.nextDispatchId}`;
+    this.teammates.set(name, { name, agentId, dispatchId, status: 'running' });
+    this.emit({ type: 'team.teammate_started', payload: { name, agentId, dispatchId } });
+    if (goal) this.goalByDispatch.set(dispatchId, goalKey(goal));
+    return dispatchId;
   }
 
-  settleTeammate(name: string, status: 'completed' | 'failed', result?: TeammateHandle['result']): void {
+  // ─── 熔断（B7）──────────────────────────────────────────────
+
+  checkSpawnCircuit(goal: string): ReturnType<SpawnCircuit['checkSpawnCircuit']> {
+    const failures = this.goalFailures.get(goalKey(goal)) ?? 0;
+    if (failures < TEAM_CIRCUIT_BREAK_FAILURES) return { ok: true };
+    return {
+      ok: false,
+      code: 'TEAM_CIRCUIT_BROKEN',
+      failures,
+      goalPreview: String(goal ?? '').trim().slice(0, 120),
+      reason: `同一目标已连续失败 ${failures} 次，再派也多半是同样结果：换一种做法（换个工具 / 缩小目标 / 补足上下文）或自己直接完成，不要再原样重派`,
+    };
+  }
+
+  /** 记一次派生的结局（agent_spawn 的同步子代理走这里；team_spawn 在落定时记）。成功清零；取消不计 */
+  noteSpawnOutcome(goal: string, outcome: 'completed' | 'failed' | 'cancelled'): void {
+    this.tallyOutcome(goalKey(goal), outcome);
+  }
+
+  private tallyOutcome(key: string, outcome: 'completed' | 'failed' | 'cancelled', goalPreview = key.slice(0, 120)): void {
+    if (outcome === 'cancelled') return;
+    if (outcome === 'completed') {
+      this.goalFailures.delete(key);
+      return;
+    }
+    const n = (this.goalFailures.get(key) ?? 0) + 1;
+    this.goalFailures.set(key, n);
+    if (n === TEAM_CIRCUIT_BREAK_FAILURES) {
+      this.emit({ type: 'team.circuit_broken', payload: { failures: n, goalPreview } });
+    }
+  }
+
+  /**
+   * 落定一个队友。一次派工只落定一次：已经在跑之外的（重复落定）、派工编号对不上的（陈旧落定）直接忽略，
+   * 不发第二条事件、不重复记账。返回是否真的落定了。
+   * 失败 / 取消在名册里都记 failed（取消不算目标失败，熔断账本不计）；extra.error 进事件，模型经 team_wait 能看到原因。
+   */
+  settleTeammate(
+    name: string,
+    status: 'completed' | 'failed',
+    result?: TeammateHandle['result'],
+    dispatchId?: string,
+    extra?: { error?: string },
+  ): boolean {
     const t = this.teammates.get(name);
-    if (!t) return;
+    if (!t || t.status !== 'running') return false;
+    if (dispatchId !== undefined && dispatchId !== t.dispatchId) return false;
     t.status = status;
     t.result = result;
     // Watchdog 账本：teammate 终态时把 token 消耗计入整队预算
     if (result?.tokensIn || result?.tokensOut) {
       this.tokensUsed += (result.tokensIn ?? 0) + (result.tokensOut ?? 0);
     }
+    // 熔断账本：完成清零，失败累加，取消不计
+    const key = this.goalByDispatch.get(t.dispatchId);
+    if (key) this.tallyOutcome(key, status === 'completed' ? 'completed' : result?.status === 'cancelled' ? 'cancelled' : 'failed');
     this.emit({
       type: status === 'completed' ? 'team.teammate_completed' : 'team.teammate_failed',
       payload: {
-        name, agentId: t.agentId,
+        name, agentId: t.agentId, dispatchId: t.dispatchId,
         ...(result ? { status: result.status, steps: result.steps } : {}),
+        ...(result?.tokensIn !== undefined ? { tokensIn: result.tokensIn, tokensOut: result.tokensOut } : {}),
+        ...(extra?.error ? { error: extra.error } : {}),
         ...(this.budgetTokens !== Infinity ? { teamTokensUsed: this.tokensUsed } : {}),
       },
     });
+    return true;
   }
 
   listTeammates(): Array<TeammateHandle & { undelivered: number }> {

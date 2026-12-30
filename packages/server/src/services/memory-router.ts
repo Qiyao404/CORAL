@@ -1,6 +1,7 @@
 import { existsSync, readFileSync, writeFileSync, mkdirSync, copyFileSync, unlinkSync, readdirSync, renameSync } from 'fs';
 import { join, resolve, basename } from 'path';
 import type { MemoryService, MemorySource } from './memory-service.js';
+import { rewriteCoverage, vanishedLines } from './memory-service.js';
 
 /**
  * 记忆自动归档（平台自治，目标：记忆库长期保持少量主题文件而非碎片增殖）：
@@ -91,29 +92,93 @@ export function appendToMemory(svc: MemoryService, target: string, content: stri
   return { bytes: w.bytes };
 }
 
-/** 全保留合并核心（手动 API 与自动整理共用）：内容一条不丢，仅按主题重组 */
-export async function mergeInto(
-  svc: MemoryService,
-  llm: LlmChat,
-  names: string[],
-  target: string,
-): Promise<{ mergedChars: number }> {
-  const contents = names.map(n => ({ name: n, content: svc.read(n)?.content ?? '' }));
-  const totalChars = contents.reduce((n, c) => n + c.content.length, 0);
-  const prompt =
+/** 合并提示（手动合并与自动整理共用同一份——两处各写各的迟早漂移） */
+export function buildMergePrompt(contents: Array<{ name: string; content: string }>): string {
+  return (
     `Merge the following memory note files into ONE well-organized Markdown document.\n` +
     `STRICT RULES: preserve EVERY fact, preference, date, name, and lesson — nothing may be dropped or summarized away; ` +
     `merge exact duplicates only; organize with clear topic headings (## level); keep each item's original language ` +
     `(Chinese stays Chinese, English stays English); keep source annotations like dates if present. ` +
     `Output ONLY the merged Markdown, no commentary.\n\n` +
-    contents.map(c => `===== FILE: ${c.name} =====\n${c.content}`).join('\n\n');
-  const res = await llm.chat({ messages: [{ role: 'user', content: prompt }], maxTokens: 16384 });
-  const merged = String(res.content ?? '').trim();
-  if (!merged || merged.length < totalChars * 0.3) {
-    throw new Error('合并结果疑似丢内容（长度异常），已放弃写盘');
+    contents.map(c => `===== FILE: ${c.name} =====\n${c.content}`).join('\n\n')
+  );
+}
+
+/** 长度兜底：合并体不到原文的这个比例 = 疑似丢内容 */
+export const MERGE_MIN_RATIO = 0.3;
+/** 预演报告里最多列多少条消失的行 */
+export const MERGE_VANISHED_LISTED = 20;
+
+export interface MergePreview {
+  sourceChars: number;
+  mergedChars: number;
+  /** 长度兜底过了没有（合并体 ≥ 原文 × 30%） */
+  lengthOk: boolean;
+  /** 覆盖检查：原文的事实行有多少在合并体里保留 / 整个消失 */
+  coverage: { total: number; kept: number; vanished: number; recall: number };
+  /** 在合并体里整个消失的原文行（最多列 MERGE_VANISHED_LISTED 条） */
+  vanished: string[];
+  /** 预算（字符）：0 / null = 不限 */
+  maxChars: number | null;
+  withinBudget: boolean;
+  /** 超出预算多少字符（没超 = 0） */
+  overChars: number;
+  /** ok = 可以落盘；warn = 可以落盘但有要提醒的；reject = 不该落盘 */
+  verdict: 'ok' | 'warn' | 'reject';
+  problems: string[];
+  warnings: string[];
+}
+
+/**
+ * 合并预演（C7，2026-12-30）：落盘之前先出一份报告——只看、不写。
+ *  · 长度兜底：合并体不到原文 30% → reject；
+ *  · 预算：给了 maxChars 且合并体超出 → reject（预算不是建议，是上限："绝不超预算、绝不静默回滚"）；
+ *  · 覆盖检查：原文里整个消失的行 → warn（列出来给人看；落不落由调用方按报告决定）。
+ */
+export function previewMerge(
+  sources: Array<{ name: string; content: string }>,
+  merged: string,
+  opts: { maxChars?: number | null } = {},
+): MergePreview {
+  const text = String(merged ?? '').trim();
+  const sourceText = sources.map(s => s.content).join('\n');
+  const sourceChars = sources.reduce((n, s) => n + s.content.length, 0);
+  const lengthOk = text.length > 0 && text.length >= sourceChars * MERGE_MIN_RATIO;
+  const maxChars = opts.maxChars && opts.maxChars > 0 ? opts.maxChars : null;
+  const overChars = maxChars !== null ? Math.max(0, text.length - maxChars) : 0;
+  const coverage = rewriteCoverage(sourceText, text);
+  const vanished = vanishedLines(sourceText, text);
+  const problems: string[] = [];
+  const warnings: string[] = [];
+  if (!lengthOk) problems.push(`合并结果疑似丢内容（长度异常）：合并体 ${text.length} 字符，不到原文 ${sourceChars} 字符的 ${Math.round(MERGE_MIN_RATIO * 100)}%`);
+  if (overChars > 0) problems.push(`合并体超出预算 ${overChars} 字符（合并体 ${text.length} 字符，预算 ${maxChars}）`);
+  if (vanished.length > 0) {
+    const listed = vanished.slice(0, MERGE_VANISHED_LISTED).map(l => `「${l}」`).join('、');
+    warnings.push(`有 ${vanished.length} 行原文在合并体里整个消失（最多列 ${MERGE_VANISHED_LISTED} 条）：${listed}${vanished.length > MERGE_VANISHED_LISTED ? '…' : ''}`);
   }
+  return {
+    sourceChars, mergedChars: text.length, lengthOk, coverage, vanished: vanished.slice(0, MERGE_VANISHED_LISTED),
+    maxChars, withinBudget: overChars === 0, overChars,
+    verdict: problems.length > 0 ? 'reject' : warnings.length > 0 ? 'warn' : 'ok',
+    problems, warnings,
+  };
+}
+
+/** 全保留合并核心（手动 API 与自动整理共用）：内容一条不丢，仅按主题重组。落盘前先过预演：reject → 抛错、一个文件都不动 */
+export async function mergeInto(
+  svc: MemoryService,
+  llm: LlmChat,
+  names: string[],
+  target: string,
+  opts: { maxChars?: number | null } = {},
+): Promise<{ mergedChars: number; preview: MergePreview }> {
+  const contents = names.map(n => ({ name: n, content: svc.read(n)?.content ?? '' }));
+  const res = await llm.chat({ messages: [{ role: 'user', content: buildMergePrompt(contents) }], maxTokens: 16384 });
+  const merged = String(res.content ?? '').trim();
+  const preview = previewMerge(contents, merged, opts);
+  if (preview.verdict === 'reject') throw new Error(`${preview.problems.join('；')}，已放弃写盘`);
   commitMerge(svc, names, target, merged);
-  return { mergedChars: merged.length };
+  return { mergedChars: merged.length, preview };
 }
 
 /**

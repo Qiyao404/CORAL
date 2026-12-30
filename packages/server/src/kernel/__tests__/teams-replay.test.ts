@@ -59,7 +59,8 @@ describe('Teams — 后台 teammate 与收割', () => {
   it('team_spawn 立即返回；team_wait 拿到 teammate 的最终回答', async () => {
     const llm = new RoutingLLM();
     const events: LoopEvent[] = [];
-    const team = new TeamService('run-it', () => {});
+    // 队友的生命周期事件只从名册（TeamService）发出（B7：一次派工只落定一次）——正式接线里它进任务事件流，这里照样收下来
+    const team = new TeamService('run-it', ev => events.push({ type: ev.type, payload: ev.payload } as LoopEvent));
 
     const teamSpawn = makeTeamSpawnTool({
       llm, baseTools: [echo], depth: 0, team,

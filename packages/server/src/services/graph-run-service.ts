@@ -4,6 +4,7 @@ import { RunStore, newRunId, type Run } from '../store/run-store.js';
 import { RunEventStore } from '../store/run-event-store.js';
 import { CheckpointStore } from '../store/checkpoint-store.js';
 import { eventBus } from '../event/event-bus.js';
+import { approvalAsText } from '../kernel/plain-text-fallback.js';
 import { createAbortController, abortTask, releaseAbortController } from './task-abort-registry.js';
 import { isEstopped, estopReason } from './estop.js';
 import type { SkillExecutor } from '../skill-runtime/skill-executor.js';
@@ -88,7 +89,6 @@ export class GraphRunService {
   /** runId → 活跃引擎（resume/取消路由用） */
   private engines = new Map<string, GraphEngine>();
   private pendingApprovals = new Map<string, PendingNodeApproval>();
-  private seqCounters = new Map<string, number>();
 
   constructor(deps: GraphRunServiceDeps) {
     this.deps = deps;
@@ -345,7 +345,7 @@ export class GraphRunService {
     } finally {
       this.engines.delete(runId);
       this.rejectAllApprovals(runId, 'run 已结束');
-      this.releaseSeq(runId);
+      this.deps.eventStore.releaseSeq(runId);
       releaseAbortController(runId);
     }
   }
@@ -365,6 +365,8 @@ export class GraphRunService {
       node: def.id,
       skill: def.skill,
       input,
+      // 纯文本兜底（D3）：没有卡片界面的消费者直接显示这一段
+      text: approvalAsText({ tool: `${def.id}（${def.skill}）`, input }),
     });
 
     return await new Promise(resolve => {
@@ -419,7 +421,7 @@ export class GraphRunService {
   private onGraphEvent(runId: string, type: string, payload: Record<string, any>): void {
     const stored = this.deps.eventStore.insert({
       runId,
-      seq: this.nextSeq(runId),
+      seq: this.deps.eventStore.nextSeq(runId),
       type,
       agentId: typeof payload.agentId === 'string' ? payload.agentId : 'graph',
       toolName: typeof payload.skill === 'string' ? payload.skill : undefined,
@@ -432,21 +434,6 @@ export class GraphRunService {
 
   private emitRunEvent(runId: string, type: string, payload: Record<string, any>): void {
     this.onGraphEvent(runId, type, payload);
-  }
-
-  private nextSeq(runId: string): number {
-    // 惰性种子：本进程首次触达该 run 时从已持久化的最大 seq 续接
-    //（重启后计数器归零 — 覆盖 interrupted 扫描/resume 等全部发射路径，防 seq 撞车）
-    if (!this.seqCounters.has(runId)) {
-      this.seqCounters.set(runId, this.deps.eventStore.maxSeq(runId));
-    }
-    const next = this.seqCounters.get(runId)! + 1;
-    this.seqCounters.set(runId, next);
-    return next;
-  }
-
-  private releaseSeq(runId: string): void {
-    this.seqCounters.delete(runId);
   }
 
   private nodeSummary(state: GraphRunState): Record<string, string> {

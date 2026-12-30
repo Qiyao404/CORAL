@@ -25,9 +25,10 @@ import { join, resolve, dirname } from 'path';
 import { fileURLToPath } from 'url';
 import { tmpdir } from 'os';
 import { spawnSync } from 'child_process';
+import { createHash } from 'crypto';
 import {
-  summarizeGaia, formatGaiaReport, toVerdicts, parsePublicReportArgs, leaksPrivateContent,
-  type GaiaComparison, type GaiaRow,
+  summarizeGaia, formatGaiaReport, toVerdicts, parsePublicReportArgs, leaksPrivateContent, shouldReroll,
+  type GaiaComparison, type GaiaRow, type GaiaRunConfig,
 } from './gaia-report.mts';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -42,6 +43,8 @@ const N = Number(argOf('--n') ?? 30);
 const IDS = argOf('--ids')?.split(',').map(s => s.trim()).filter(Boolean);
 /** 模型路由：指定本批使用的 LLM 配置档案 ID（缺省 = 当前 active 配置） */
 const PROFILE = argOf('--profile');
+/** 允许沿用与本批配置不同的旧结果（E4）。默认不沿用：换了模型 / 改了提示词的旧结果会重滚，免得一份结果文件里混进两种跑法 */
+const ALLOW_MIXED = args.includes('--allow-mixed');
 /** 单题限时（分钟；官方基准无时限，此为 harness 自定预算） */
 const TIMEOUT_MIN = Number(argOf('--timeout-min') ?? 25);
 const ALL = args.includes('--all');
@@ -238,13 +241,22 @@ if (!existsSync(wsDir)) mkdirSync(wsDir, { recursive: true });
 const resultsPath = join(REPO_ROOT, 'data', 'gaia-results.json');
 const prev: Record<string, any> = existsSync(resultsPath) ? JSON.parse(readFileSync(resultsPath, 'utf-8')) : {};
 
+/** 本批的配置指纹（E4）：提示词模板的哈希 + 模型配置编号——写进每一行结果，续跑时据此判断旧结果能不能沿用 */
+const RUN_CONFIG: GaiaRunConfig = {
+  profile: PROFILE ?? '(active)',
+  promptHash: createHash('sha256').update(PROMPT('')).digest('hex').slice(0, 12),
+};
+
 async function main() {
   const wsId = await ensureWorkspace(wsDir);
   let done = 0;
   for (const q of selected) {
     done++;
     const tag = `[${String(done).padStart(2)}/${selected.length}] L${q.level} ${q.task_id.slice(0, 8)}`;
-    if (prev[q.task_id]?.finalStatus === 'completed') { console.log(`${tag} 已有结果（${prev[q.task_id].correct ? '✓' : '✗'}）— 跳过`); continue; }
+    // 断点续跑（E4）：只沿用"同一种跑法"的旧结果；换了模型 / 改了提示词 / 没有指纹的老结果默认重滚
+    const verdict = shouldReroll(prev[q.task_id] as GaiaRow | undefined, RUN_CONFIG, { allowMixed: ALLOW_MIXED });
+    if (!verdict.reroll) { console.log(`${tag} 已有结果（${prev[q.task_id].correct ? '✓' : '✗'}；${verdict.reason}）— 跳过`); continue; }
+    if (prev[q.task_id]) console.log(`${tag} 旧结果不沿用：${verdict.reason}`);
 
     rmSync(wsDir, { recursive: true, force: true });
     mkdirSync(wsDir, { recursive: true });
@@ -278,7 +290,7 @@ async function main() {
       }
       if (!result) {
         await api(`/api/runs/${runId}/cancel`, { method: 'POST' }).catch(() => {});
-        prev[q.task_id] = { taskId: q.task_id, level: q.level, status: 'timeout', finalStatus: 'timeout', correct: false, extracted: '', gold: q.answer, question: q.question.slice(0, 120), error: '超时' };
+        prev[q.task_id] = { taskId: q.task_id, level: q.level, status: 'timeout', finalStatus: 'timeout', correct: false, extracted: '', gold: q.answer, question: q.question.slice(0, 120), error: '超时', ...RUN_CONFIG };
         writeFileSync(resultsPath, JSON.stringify(prev, null, 2), 'utf-8');
         console.log(`${tag} ⏱ 超时`);
         continue;
@@ -291,11 +303,12 @@ async function main() {
         question: q.question.slice(0, 120),
         tokens: (result.tokens_in ?? 0) + (result.tokens_out ?? 0),
         ...(result.error ? { error: String(result.error).slice(0, 150) } : {}),
+        ...RUN_CONFIG,
       };
       writeFileSync(resultsPath, JSON.stringify(prev, null, 2), 'utf-8');
       console.log(`${tag} ${correct ? '✓' : '✗'} pred="${extracted.slice(0, 50)}" gold="${q.answer.slice(0, 50)}" tokens=${prev[q.task_id].tokens}${prev[q.task_id].error ? ' ⚠ ' + prev[q.task_id].error : ''}`);
     } catch (e: any) {
-      prev[q.task_id] = { taskId: q.task_id, level: q.level, status: 'error', finalStatus: 'error', correct: false, extracted: '', gold: q.answer, question: q.question.slice(0, 120), error: String(e?.message ?? e).slice(0, 200) };
+      prev[q.task_id] = { taskId: q.task_id, level: q.level, status: 'error', finalStatus: 'error', correct: false, extracted: '', gold: q.answer, question: q.question.slice(0, 120), error: String(e?.message ?? e).slice(0, 200), ...RUN_CONFIG };
       writeFileSync(resultsPath, JSON.stringify(prev, ' ', 2).replace("' '", '  '), 'utf-8');
       console.log(`${tag} ⚠ ERROR ${String(e?.message ?? e).slice(0, 150)}`);
     }

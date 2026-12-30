@@ -179,7 +179,8 @@ it('已发送的附件刷新后可从原工作区预览，引用含空格的文�
 });
 
 it('输入区显示全局模型，切换中禁用重复选择，并使用服务端确认的配置', async () => {
-  const picker = mount.querySelector<HTMLSelectElement>('.composer-tools select');
+  // 输入区现在有两个下拉（回答模式在左、模型在右）：按无障碍标签找模型那一个，不再依赖"第一个 select"
+  const picker = mount.querySelector<HTMLSelectElement>('.composer-tools select[aria-label="app.model.switchTip"]');
   expect(picker?.value).toBe('first');
   let finish!: (result: any) => void;
   vi.mocked(api.activateLlmConfig).mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));

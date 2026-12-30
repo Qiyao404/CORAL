@@ -11,6 +11,8 @@ import { parseAndValidateGraphYaml } from '../kernel/graph/dsl.js';
  *  · GET  /api/runs/:id                详情（run + 全量事件 + checkpoint 元数据）
  *  · GET  /api/runs/:id/events         事件增量分页（afterSeq 游标，M1-9）
  *  · POST /api/runs/:id/cancel         取消（立即中止 loop/工具/LLM/图节点）
+ *  · POST /api/runs/:id/input          运行中补充；mode=interrupt 打断当前这一步（任务不结束）
+ *  · POST /api/runs/:id/switch-model   中途换模型（下一个步边界起生效）
  *  · GET  /api/runs/:id/stream         SSE 实时流（taskId=runId 路由 + 心跳）
  *  · POST /api/runs/:id/resume         M2-5：中断的 graph run 从 checkpoint 续跑
  *  · GET  /api/runs/graph/resumable    M2-5：可恢复列表（重启提示）
@@ -31,6 +33,8 @@ export function registerRunRoutes(app: FastifyInstance, engine: RunEngine, graph
       mode?: 'free' | 'graph';
       /** 模型路由：指定本 run 使用的 LLM 配置档案 ID（llm_profiles 表） */
       modelProfileId?: string;
+      /** 回答模式：'quick' = 少调工具、直接给简明答案（缺省 = 详细，现有标准） */
+      answerMode?: 'quick' | 'detailed';
       /** mode=graph：graph DSL 的 YAML 文本（前端编辑器直传） */
       graph?: string;
       /** mode=graph：运行时输入（覆盖 graph.input 默认值） */
@@ -77,6 +81,7 @@ export function registerRunRoutes(app: FastifyInstance, engine: RunEngine, graph
         continueSession: body.continueSession,
         followUp: body.followUp,
         modelProfileId: body.modelProfileId,
+        answerMode: body.answerMode,
       });
       return reply.status(201).send({ runId, sessionId, status: 'running' });
     } catch (err: any) {
@@ -156,14 +161,32 @@ export function registerRunRoutes(app: FastifyInstance, engine: RunEngine, graph
     return r;
   });
 
-  // 运行中用户补充（立即补充）：进入该 run 的注入邮箱，下一步边界送达模型
-  //（终态 run 返回 409 — 前端引导走"排队→续接下一轮"）
+  // 运行中用户补充：默认（mode=inject）进入该 run 的注入邮箱，下一步边界送达模型
+  //（终态 run 返回 409 — 前端引导走"排队→续接下一轮"）；
+  // mode=interrupt（B8）：收下补充并打断当前这一步——在途的模型 / 工具调用作废，任务不结束，补充进下一次请求
   app.post('/api/runs/:runId/input', async (request, reply) => {
     const { runId } = request.params as any;
-    const body = (request.body || {}) as { content?: string; report?: boolean };
+    const body = (request.body || {}) as { content?: string; report?: boolean; mode?: string };
+    if (body.mode !== undefined && body.mode !== 'inject' && body.mode !== 'interrupt') {
+      return reply.status(400).send({ error: 'mode 只能是 inject（默认：等这一步做完再送达）或 interrupt（打断当前这一步）' });
+    }
     const r = body.report === true ? engine.requestReport(runId) : engine.injectUserInput(runId, String(body.content ?? ''));
     if (!r.ok) return reply.status(409).send({ error: r.message });
+    if (body.mode === 'interrupt') {
+      const verdict = engine.interruptStep(runId);
+      if (!verdict.ok) return reply.status(409).send({ error: verdict.message });
+      return { ...r, interrupted: true, message: verdict.message };
+    }
     return r;
+  });
+
+  // 中途换模型（B9）：下一个步边界起，主循环改用指定配置的模型
+  app.post('/api/runs/:runId/switch-model', async (request, reply) => {
+    const { runId } = request.params as any;
+    const body = (request.body || {}) as { modelProfileId?: string };
+    const r = await engine.switchModel(runId, String(body.modelProfileId ?? ''));
+    if (!r.ok) return reply.status(409).send({ error: r.message });
+    return { ok: true, model: r.model, message: r.message };
   });
 
   app.post('/api/runs/:runId/cancel', async (request, reply) => {

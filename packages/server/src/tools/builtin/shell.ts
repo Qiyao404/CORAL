@@ -32,7 +32,7 @@ export function makeShellTool(): Tool {
     source: 'builtin',
     permission: 'approval',
     // shell 既能起进程也能借命令写盘 — 效果按最坏情况声明
-    effects: { launchesProcess: true, writesFilesystem: true },
+    effects: { launchesProcess: true, writesFilesystem: true, idempotent: false }, // 命令可能有外部副作用：结果未知时不能直接重做（B5）
     maxResultSizeChars: 24_000,
 
     async invoke(input: any, ctx): Promise<ToolResult> {

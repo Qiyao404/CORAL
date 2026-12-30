@@ -9,6 +9,7 @@
     "start": "node dist/index.js",
     "import-skill": "tsx src/cli/import-skill.ts",
     "test": "vitest run",
+    "test:live": "vitest run -c vitest.live.config.ts",
     "test:watch": "vitest"
   },
   "dependencies": {

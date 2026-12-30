@@ -1,13 +1,17 @@
-import { AgentLoop, type ApprovalDecision, type LoopEvent, type LoopCheckpoint } from './agent-loop.js';
+import { AgentLoop, type ApprovalDecision, type LoopEvent, type LoopCheckpoint, type ModelSwitch } from './agent-loop.js';
 import type { ChatMessage, ChatRequest, ChatResponse } from '../providers/types.js';
 import { AUTOMATION_PREFIXES, RunStore, newRunId, type Run } from '../store/run-store.js';
 import { RunEventStore } from '../store/run-event-store.js';
 import { CheckpointStore } from '../store/checkpoint-store.js';
 import { eventBus } from '../event/event-bus.js';
+import { findUnresolvedToolCalls, outcomeUnknownPayload, type RedoSafety } from './unresolved-calls.js';
+import { normalizeAnswerMode, applyAnswerModeTools, applyAnswerModeMaxSteps, answerModeExtraSystem } from './answer-mode.js';
+import { approvalAsText, questionAsText } from './plain-text-fallback.js';
+import { COMPRESSION_SUMMARY_OPTIONS, COMPRESSION_SUMMARY_SYSTEM } from './context-window.js';
 import { createAbortController, abortTask, releaseAbortController } from '../services/task-abort-registry.js';
 import { platformConfig, PLATFORM_DEFAULT_BUDGET } from '../services/config.js';
 import { estimateCostUsd } from '../services/usage-cost.js';
-import type { TokenPricing } from '../types/index.js';
+import type { LLMConfigProfile, TokenPricing } from '../types/index.js';
 import { createDefaultToolRegistry } from '../tools/registry.js';
 import { makeTodoTool } from '../tools/builtin/todo.js';
 import { makePastRunsTool } from '../tools/builtin/past-runs.js';
@@ -97,6 +101,11 @@ export interface StartRunInput {
    *（REG-26：此前只有"评测会话"一种识别方式，普通会话标识的定时任务一开工就永远等在反问上）
    */
   unattended?: boolean;
+  /**
+   * 回答模式（2026-12-30）：'quick' = 用户只想先初步了解——少调工具、直接给简明答案；缺省 / 'detailed' = 现有标准。
+   * 快速模式记进 run.created 事件（answerMode: 'quick'）；做法见 answer-mode.ts
+   */
+  answerMode?: 'quick' | 'detailed';
 }
 
 export interface RunEngineDeps {
@@ -113,6 +122,10 @@ export interface RunEngineDeps {
   runStore: RunStore;
   eventStore: RunEventStore;
   checkpointStore: CheckpointStore;
+  /**
+   * 按模型配置造客户端（B9）：中途换模型要用。缺省走正式客户端；测试 / 嵌入方可以换成自己的。
+   */
+  modelClientFor?: (profile: { profileId: string; model: string }) => RunEngineDeps['llm'];
 }
 
 const GOAL_LIMIT = 10_000;
@@ -203,18 +216,25 @@ export class RunEngine {
     if (!this.liveRunIds.has(runId) || this.store.get(runId)?.status !== 'running') {
       return { ok: false, message: '当前任务不在执行中' };
     }
+    if (this.quickModeRuns.has(runId)) return { ok: false, message: '快速模式不提供阶段性汇报（它本来就该很快结束）' };
     if (!this.reportRequests.has(runId)) this.emitRunEvent(runId, 'run.report_requested', {});
     this.reportRequests.add(runId);
     return { ok: true, message: '已请求阶段汇报，汇报后自动继续', queued: 1 };
   }
   /** 无人值守的 run（定时/触发任务形态）— 现场没有人点审批：审批按"未获批准"即时落定，不挂起 */
   private unattendedRuns = new Set<string>();
+  /** 快速模式的 run（answerMode: 'quick'）：不给派工工具、步数封顶、不提供阶段性汇报 */
+  private quickModeRuns = new Set<string>();
   /** run 级后台作用域：后台 teammate 的取消控制器。主循环结束即整体终止（REG-25 — 没收割的 teammate 不再成为僵尸） */
   private backgroundScopes = new Map<string, Set<AbortController>>();
   /** 等待后台 teammate 落定的回调（主循环返回后等它们收尾，再把消耗计入总账） */
   private backgroundWaiters = new Map<string, Array<() => void>>();
   /** 后台 teammate 的 token 消耗（runId → 累计）— 计入 run 总账（此前只算主循环） */
   private teamTokensByRun = new Map<string, { in: number; out: number }>();
+  /** 步级打断（B8）：每个在跑的 run 一个信号；响过之后换新的（rearm） */
+  private stepInterrupters = new Map<string, AbortController>();
+  /** 中途换模型（B9）：待在下一个步边界生效的切换 */
+  private pendingModelSwitch = new Map<string, ModelSwitch>();
 
   constructor(deps: RunEngineDeps) {
     this.deps = deps;
@@ -296,12 +316,107 @@ export class RunEngine {
           if (lostInputs > 0) {
             console.log(`[服务启动] 任务 ${run.id.slice(0, 12)} 有 ${lostInputs} 条补充没来得及送达（内容在它的事件 run.user_input_received 里）`);
           }
-          this.emitRunEvent(run.id, 'run.failed', { error: '服务停止或重启，任务被中断', interrupted: true, previousStatus: status });
+          // 发出去却没有下文的工具调用：如实报"结果未知"（既不算失败也不算完成；带能不能重做、进程是否已退出）
+          const unknownCalls = this.reportUnknownOutcomes(run.id, 'interrupted');
+          this.emitRunEvent(run.id, 'run.failed', {
+            error: '服务停止或重启，任务被中断', interrupted: true, previousStatus: status,
+            ...(unknownCalls > 0 ? { unresolvedCalls: unknownCalls } : {}),
+          });
           n++;
         }
       }
     }
     return n;
+  }
+
+  /**
+   * 步级打断（B8）：作废当前这一步（在途的模型调用 / 工具调用），任务不结束、上下文与队列保留；
+   * 排队的补充在下一步送达。只对正在执行的任务有效。
+   */
+  interruptStep(runId: string): { ok: boolean; message: string } {
+    const run = this.deps.runStore.get(runId);
+    if (!run) return { ok: false, message: 'run 不存在' };
+    if (!['running', 'waiting_human'].includes(run.status)) {
+      return { ok: false, message: `run 已终态（${run.status}），没有可以打断的步骤` };
+    }
+    if (!this.liveRunIds.has(runId)) {
+      return { ok: false, message: '该任务当前没有在执行（可能已被中断），请直接发送开启下一轮' };
+    }
+    // 信号还没建（任务刚登记、循环还没起来）→ 先建再响：循环起来后第一步开始时就会兑现
+    const controller = this.stepInterrupters.get(runId) ?? new AbortController();
+    this.stepInterrupters.set(runId, controller);
+    if (!controller.signal.aborted) controller.abort();
+    return { ok: true, message: '已请求打断当前步骤；排队的补充会在下一步送达' };
+  }
+
+  /**
+   * 中途换模型（B9）：从下一个步边界起，主循环改用指定配置的模型（子代理在派出时各自拿当时的客户端，不受影响）。
+   * 配置不存在 / 任务没在执行 → 拒绝并说明。
+   */
+  async switchModel(runId: string, modelProfileId: string): Promise<{ ok: boolean; message: string; model?: string }> {
+    const run = this.deps.runStore.get(runId);
+    if (!run) return { ok: false, message: 'run 不存在' };
+    // 先查配置再查任务状态：配置不存在是更要紧的问题，与任务在不在跑无关
+    let profile: LLMConfigProfile | null = null;
+    try {
+      profile = (await import('../services/llm-config-service.js')).getLlmConfigForRouting(modelProfileId);
+    } catch (err: any) {
+      return { ok: false, message: `读取模型配置失败：${err?.message ?? String(err)}` };
+    }
+    if (!profile) return { ok: false, message: `模型配置 ${modelProfileId} 不存在` };
+    if (!['running', 'waiting_human'].includes(run.status)) {
+      return { ok: false, message: `run 已终态（${run.status}），没有可以切换的步骤` };
+    }
+    if (!this.liveRunIds.has(runId)) {
+      return { ok: false, message: '该任务当前没有在执行（可能已被中断），请直接发送开启下一轮' };
+    }
+    let llm: RunEngineDeps['llm'];
+    try {
+      if (this.deps.modelClientFor) {
+        llm = this.deps.modelClientFor(profile);
+      } else {
+        const { LLMClient } = await import('../services/llm-client.js');
+        const client = new LLMClient();
+        client.reconfigureFromProfile(profile);
+        llm = client;
+      }
+    } catch (err: any) {
+      return { ok: false, message: `创建模型客户端失败：${err?.message ?? String(err)}` };
+    }
+    this.pendingModelSwitch.set(runId, { llm, model: profile.model, profileId: profile.profileId });
+    return { ok: true, model: profile.model, message: `下一步起改用模型 ${profile.model}` };
+  }
+
+  /**
+   * 有开始无结果的工具调用 → 每个发一条 tool.outcome_unknown（B5）。返回条数。
+   * 只看事件流的尾部（悬空的调用后面不会再有自己的结果）；工具的效果声明按名字现查——查不到按"未声明"处理。
+   */
+  private reportUnknownOutcomes(runId: string, reason: 'interrupted' | 'cancelled'): number {
+    const store = this.deps.eventStore;
+    const open = findUnresolvedToolCalls(store.listByRun(runId, Math.max(0, store.maxSeq(runId) - 2000), 2000));
+    if (open.length === 0) return 0;
+    let tools: Tool[] = [];
+    try { tools = this.buildTools(runId, null).tools; } catch { tools = []; }
+    for (const c of open) {
+      const tool = tools.find(t => t.name === c.tool);
+      this.emitRunEvent(runId, 'tool.outcome_unknown', outcomeUnknownPayload(c, tool ? tool.effects ?? undefined : null, reason), c.agentId);
+    }
+    return open.length;
+  }
+
+  /** 某个任务里被报成"结果未知"的调用（续跑时写进恢复指令用） */
+  private unknownOutcomesOf(runId: string): Array<{ tool: string; step?: number; redo?: RedoSafety; process?: string }> {
+    return this.deps.eventStore.listByRun(runId, 0, 2000)
+      .filter(e => e.type === 'tool.outcome_unknown')
+      .map(e => {
+        const p = e.payload;
+        return {
+          tool: String(p.tool ?? ''),
+          ...(typeof p.step === 'number' ? { step: p.step } : {}),
+          ...(typeof p.redo === 'string' ? { redo: p.redo as RedoSafety } : {}),
+          ...(typeof p.process === 'string' ? { process: p.process } : {}),
+        };
+      });
   }
 
   /**
@@ -508,12 +623,17 @@ export class RunEngine {
   // ─── 反问（ask_user）生命周期 — 与审批同构：挂起 waiting_human → 人作答 → 恢复 ──
   // 每问独立挂起（多问共存可切换作答）；事件留痕 question.asked / answered 可回放。
 
-  /** ask_user 工具的挂起回调：发事件 → 置 waiting_human → 等待作答（超时可选） */
-  private askUser(runId: string, payload: AskUserPayload): Promise<AskUserAnswer> {
+  /** ask_user 工具的挂起回调：发事件 → 置 waiting_human → 等待作答（超时可选）。signal = 这一步的信号：等待期间被打断 / 取消 → 问题作废 */
+  private askUser(runId: string, payload: AskUserPayload, signal?: AbortSignal): Promise<AskUserAnswer> {
     return new Promise<AskUserAnswer>(resolve => {
       const asked = this.questionsAskedByRun.get(runId) ?? 0;
       if (asked >= 3) {
         resolve({ source: 'cap', answer: null, note: '本任务询问额度已用完（上限 3 问）。请自行决策并在最终回答中标注假设。' });
+        return;
+      }
+      // 这一步已经被打断 / 取消：不再发问（否则会挂起一个没人答的问题）
+      if (signal?.aborted) {
+        resolve({ source: 'cancelled', answer: null, note: '用户打断了这一步' });
         return;
       }
       this.questionsAskedByRun.set(runId, asked + 1);
@@ -528,6 +648,8 @@ export class RunEngine {
         question: payload.question,
         options: payload.options,
         allowMultiple: payload.allowMultiple ?? false,
+        // 纯文本兜底（D3）：没有卡片界面的消费者（实时流 / SDK / 聊天端）直接显示这一段
+        text: questionAsText({ question: payload.question, options: payload.options, allowMultiple: payload.allowMultiple ?? false }),
       });
       const entry = { runId, payload, resolve, timer: undefined as ReturnType<typeof setTimeout> | undefined };
       // 超时（用户可配：0 = 无限等待）：到点按推荐/假设继续，不悬挂
@@ -543,6 +665,15 @@ export class RunEngine {
         }, timeoutMin * 60_000);
       }
       this.pendingQuestions.set(questionId, entry);
+      // 等待期间这一步被打断 / 任务被取消：问题作废（B8）——否则"打断并补充"落在一道挂起的反问上会落空
+      signal?.addEventListener('abort', () => {
+        if (this.pendingQuestions.get(questionId) !== entry) return;
+        this.pendingQuestions.delete(questionId);
+        if (entry.timer) clearTimeout(entry.timer);
+        this.emitRunEvent(runId, 'question.answered', { questionId, source: 'cancelled', answer: null });
+        this.restoreAfterQuestion(runId);
+        resolve({ source: 'cancelled', answer: null, note: '用户打断了这一步（补充的话见后续消息）' });
+      }, { once: true });
     });
   }
 
@@ -615,6 +746,7 @@ export class RunEngine {
     }
     let goal = String(input.goal ?? '').trim();
     if (!goal) throw new Error('缺少 goal');
+    const answerMode = normalizeAnswerMode(input.answerMode);
     // 斜杠命令展开：/cmd 参数 → 命令模板（用户快捷指令；展开事实记入事件流）
     let expandedFrom: string | undefined;
     const slash = this.slashCommands.expand(goal);
@@ -685,9 +817,12 @@ export class RunEngine {
       budget,
       ...(workspace ? { workspace: { id: workspace.id, name: workspace.name, permission: workspace.permission } } : {}),
       ...(input.unattended ? { unattended: true } : {}),
+      ...(answerMode === 'quick' ? { answerMode: 'quick' } : {}),
     });
+    if (answerMode === 'quick') this.quickModeRuns.add(runId);
 
     this.liveRunIds.add(runId); // executeRun 的 finally 注销
+    this.stepInterrupters.set(runId, new AbortController()); // 步级打断信号（B8）：循环每步现取
     if (input.unattended) this.unattendedRuns.add(runId);
     const controller = createAbortController(runId);
     // 斜杠展开后的 goal 传给 executeRun（此前传的是原始 input.goal — 展开结果从未到达模型）
@@ -907,6 +1042,8 @@ export class RunEngine {
           + '。按任务需要优先读取这些文件，已核实内容未变时可复用分析。';
         input.extraSystem = [input.extraSystem, fileNote].filter(Boolean).join('\n\n');
       }
+      // 快速模式：系统提示的最后追加那一段"怎么回答"的指令（放在调用方已有内容的最后，离"怎么回答"最近）
+      input.extraSystem = answerModeExtraSystem(this.quickModeRuns.has(runId) ? 'quick' : 'detailed', input.extraSystem);
       if (signal.aborted) return;
       this.deps.runStore.update(runId, { status: 'running' });
       this.emitRunEvent(runId, 'run.started', continuedFrom ? { continuedFrom } : {});
@@ -915,7 +1052,7 @@ export class RunEngine {
       // 验证工程（B4 标准前置）：工作区交互 run 开工即预热验收清单（memoized —
       // 验证门复用同一 promise，保证清单只依赖 goal+CHECKS.md，永不含产物）。
       // 生成时发现的歧义经平台提示通道告知模型：实质性的用 ask_user 澄清，其余自行取默认。
-      const verifyEligible = Boolean(workspace)
+      const verifyEligible = Boolean(workspace) && !this.quickModeRuns.has(runId) // 快速模式不预热验收清单（少一次模型调用）
         && !this.isAutomationSession(input.sessionId)
         && this.budgetSettings.effective().verificationEnabled !== false;
       if (verifyEligible) {
@@ -964,10 +1101,13 @@ export class RunEngine {
         }
       }
 
-      const { tools, team } = this.buildTools(runId, workspace, runLlm, input.sessionId, input.unattended === true);
+      const { tools: allTools, team } = this.buildTools(runId, workspace, runLlm, input.sessionId, input.unattended === true);
+      // 快速模式：不给派工类工具（不派子代理、不开团队）；读类、检索类工具照常给——真需要查的时候还能查
+      const quick = this.quickModeRuns.has(runId);
+      const tools = applyAnswerModeTools(allTools, quick ? 'quick' : 'detailed');
       // 费用估算（2026-12-23）：记下这一跑所用模型配置的单价（没填 = null，收尾时就不算钱）。
-      // 在这里取而不是收尾时取：跑到一半用户可能在设置页换了单价，费用该按开工时的价算
-      const runPricing = (runLlm as { pricing?: TokenPricing | null }).pricing ?? null;
+      // 在这里取而不是收尾时取：跑到一半用户可能在设置页换了单价，费用该按开工时的价算（中途换模型时跟着换成新模型的价）
+      let runPricing = (runLlm as { pricing?: TokenPricing | null }).pricing ?? null;
 
       // 精确重放：模型配置快照（路由优先；否则取当前 active 配置）
       let modelInfo: { model: string; provider?: string; baseUrl?: string; profileId?: string };
@@ -991,6 +1131,8 @@ export class RunEngine {
         },
         skills: { fingerprint: this.deps.skillRegistry.fingerprint(), count: this.deps.skillRegistry.listAll().length },
       });
+      // 来源任务里"结果未知"的调用（上个进程在工具调用中途消失 / 任务在工具执行中途被取消）：续跑时逐条点名
+      const unknownCalls = continuedFrom ? this.unknownOutcomesOf(continuedFrom) : [];
       const loop = new AgentLoop(runLlm, {
         runId,
         agentId: 'main',
@@ -999,22 +1141,34 @@ export class RunEngine {
         timeContext: true,
         tools,
         budget: {
-          maxSteps: loopBudgetValue(budget.maxSteps, platformConfig.runMaxSteps),
+          maxSteps: applyAnswerModeMaxSteps(quick ? 'quick' : 'detailed', loopBudgetValue(budget.maxSteps, platformConfig.runMaxSteps)),
           maxTokens: loopBudgetValue(budget.maxTokens, platformConfig.runMaxTokens),
         },
         signal,
         workspaceDir: workspace?.dir,
         initialHistory,
-        // 恢复指令（Recovery Note）：带历史恢复执行（fork/会话续接）且可能产生
-        // 外部副作用（绑定了工作区）时注入 — 副作用前先核对真实状态，不重复已应用动作
-        ...(initialHistory && workspace ? { recoveryNote: true } : {}),
+        // 步级打断（B8）：只作废当前这一步，任务不结束；响过之后换一个新信号
+        stepInterrupt: {
+          signal: () => this.stepInterrupters.get(runId)?.signal,
+          rearm: () => { this.stepInterrupters.set(runId, new AbortController()); },
+        },
+        // 中途换模型（B9）：在步边界生效；单价跟着换成新模型的
+        takeModelSwitch: () => {
+          const next = this.pendingModelSwitch.get(runId);
+          this.pendingModelSwitch.delete(runId);
+          if (next) runPricing = (next.llm as { pricing?: TokenPricing | null }).pricing ?? runPricing;
+          return next ?? null;
+        },
+        // 恢复指令（Recovery Note）：带历史恢复执行（fork/会话续接）且可能产生外部副作用（绑定了工作区）时注入 —
+        // 副作用前先核对真实状态，不重复已应用动作。来源任务里有"结果未知"的调用时，无论有没有工作区都注入（B5）
+        ...((initialHistory && workspace) || unknownCalls.length > 0 ? { recoveryNote: { unknownCalls } } : {}),
         // 精确重放：fork 携带历史系统提示时一字不差复现（优先于现场组装）
         ...(input.forkSystem ? { exactSystem: input.forkSystem } : {}),
         modelInfo,
         // 团队/用户邮箱合流（主循环）：步边界排空 — teammate 消息、"运行中用户补充"与平台提示
         // 同门注入（不丢、不打断当前步骤）
         pollInbox: () => [...team.drain('main'), ...this.drainUserInput(runId), ...this.drainSystemNotes(runId)],
-        takeReportRequest: () => this.reportRequests.delete(runId),
+        takeReportRequest: quick ? () => false : () => this.reportRequests.delete(runId),
         // D18：记忆使用指引常驻系统提示；调用方的 extraSystem 追加在后
         // D18 记忆指引 + 个人画像（越聊越懂用户）+ 协作习惯 + 具名子代理目录 + 个性化（6维度，默认关）+ 调用方 extraSystem
         extraSystem: [
@@ -1071,40 +1225,24 @@ export class RunEngine {
       if (signal.aborted) {
         // 取消也要记账（REG-41）：已经花掉的 token 是真实成本 — 此前直接返回，库里永远记 0。
         // 只写 token 数，状态仍由 cancelRun / markCancelled 决定
-        const teamTokens = this.teamTokensByRun.get(runId) ?? { in: 0, out: 0 };
-        const cancelledTokens = {
-          tokensIn: result.tokensIn + (result.childTokensIn ?? 0) + teamTokens.in,
-          tokensOut: result.tokensOut + (result.childTokensOut ?? 0) + teamTokens.out,
-          cachedTokens: result.cachedTokens,
-        };
-        const cancelledCost = estimateCostUsd(cancelledTokens, runPricing);
+        const ledger = this.usageLedger(runId, result, runPricing);
         this.deps.runStore.update(runId, {
           finalContent: this.events.progress(runId).join('\n\n') || undefined,
-          tokensIn: cancelledTokens.tokensIn,
-          tokensOut: cancelledTokens.tokensOut,
-          ...(cancelledCost !== null ? { costUsd: cancelledCost, costPriced: true } : { costPriced: false }),
+          tokensIn: ledger.tokensIn,
+          tokensOut: ledger.tokensOut,
+          ...(ledger.costUsd !== null ? { costUsd: ledger.costUsd, costPriced: true } : { costPriced: false }),
         });
+        // 取消的任务也发用量事件（E3）：界面上的估算费用从这个事件派生——不发，取消的任务就看不到花了多少
+        this.emitRunEvent(runId, 'run.usage', ledger.payload);
         this.markCancelled(runId);
         return;
       }
       await this.settleBackground(runId);
-      // run 总账 = 主循环 + 同步子代理（agent_spawn）+ 后台 teammate
-      const teamTokens = this.teamTokensByRun.get(runId) ?? { in: 0, out: 0 };
-      const totalTokensIn = result.tokensIn + (result.childTokensIn ?? 0) + teamTokens.in;
-      const totalTokensOut = result.tokensOut + (result.childTokensOut ?? 0) + teamTokens.out;
-
-      // 用量打点：缓存命中只有主循环侧有数据（子代理/teammate 不回传该数 — 不编造）。
-      // hitRate 仅在 tokensIn > 0 且确有缓存数据时计算，否则不带该字段
-      const cachedTokens = result.cachedTokens;
-      // 费用估算：全 run 用量 × 开工时记下的单价。没填单价 → null（"不知道"，不是 0）
-      const costUsd = estimateCostUsd({ tokensIn: totalTokensIn, tokensOut: totalTokensOut, cachedTokens }, runPricing);
-      this.emitRunEvent(runId, 'run.usage', {
-        tokensIn: totalTokensIn,
-        tokensOut: totalTokensOut,
-        cachedTokens,
-        ...(cachedTokens !== undefined && totalTokensIn > 0 ? { hitRate: cachedTokens / totalTokensIn } : {}),
-        costUsd,
-      });
+      const ledger = this.usageLedger(runId, result, runPricing);
+      const totalTokensIn = ledger.tokensIn;
+      const totalTokensOut = ledger.tokensOut;
+      const costUsd = ledger.costUsd;
+      this.emitRunEvent(runId, 'run.usage', ledger.payload);
 
       // 原地打转（stalled）是平台终止的失败态：库里落 failed + end_reason=stalled（词表不变，同 002 迁移惯例）
       // 网络不可用后的收尾（network_down）不是失败：回答是基于已核实内容写的、可续跑 → completed + end_reason
@@ -1261,7 +1399,7 @@ export class RunEngine {
       this.deps.runStore.update(runId, { status: 'failed', error: { message: err?.message ?? String(err) }, endReason: 'failed' });
       this.emitRunEvent(runId, 'run.failed', { error: err?.message ?? String(err) });
     } finally {
-      this.releaseSeq(runId);
+      this.deps.eventStore.releaseSeq(runId);
       this.runMeta.delete(runId);
       // 记忆使用记账：本 run 读过/命中过的文件 — 命中计数；failed 收尾的读取做
       // 误导弱归因（只记录：失败未必是记忆的锅，处置权留给人）。
@@ -1290,6 +1428,9 @@ export class RunEngine {
       this.abortBackground(runId);
       this.backgroundScopes.delete(runId); // 作用域均已 abort；teammate 侧稍后的注销是空操作
       this.teamTokensByRun.delete(runId);
+      this.stepInterrupters.delete(runId);
+      this.pendingModelSwitch.delete(runId);
+      this.quickModeRuns.delete(runId);
       // 按 runId 精准清理——clear() 会误杀其他并发 run 的观察记录
       for (const [cid, obs] of this.pendingObs) {
         if (obs.runId === runId) this.pendingObs.delete(cid);
@@ -1374,7 +1515,7 @@ export class RunEngine {
     const toolName = typeof (payload as any).tool === 'string' ? (payload as any).tool : undefined;
     const stored = this.deps.eventStore.insert({
       runId,
-      seq: this.nextSeq(runId),
+      seq: this.deps.eventStore.nextSeq(runId),
       type: e.type,
       agentId,
       toolName,
@@ -1450,33 +1591,48 @@ export class RunEngine {
     } catch { /* 观察失败不影响事件流 */ }
   }
 
-  /** run 级事件（与 loop 事件同通道） */
-  private emitRunEvent(runId: string, type: string, payload: Record<string, any>): void {
+  /**
+   * 全 run 用量的分账与总账（E3）：总账 = 主循环 + 同步子代理（agent_spawn）+ 后台 teammate。
+   * 分账明细（split）随 run.usage 事件一起发——几者之间的关系对得上，这笔账才算记对（accounting-invariants 测试盯着）。
+   · 缓存命中只有主循环侧有数据（子代理 / teammate 不回传该数 — 不编造）；hitRate 仅在 tokensIn > 0 且确有缓存数据时才算。
+   · 费用估算：全 run 用量 × 开工时记下的单价。没填单价 → null（"不知道"，不是 0）。
+   */
+  private usageLedger(
+    runId: string,
+    result: { tokensIn: number; tokensOut: number; childTokensIn?: number; childTokensOut?: number; cachedTokens?: number },
+    runPricing: TokenPricing | null,
+  ): { tokensIn: number; tokensOut: number; costUsd: number | null; payload: Record<string, any> } {
+    const team = this.teamTokensByRun.get(runId) ?? { in: 0, out: 0 };
+    const split = {
+      main: { in: result.tokensIn, out: result.tokensOut },
+      children: { in: result.childTokensIn ?? 0, out: result.childTokensOut ?? 0 },
+      teammates: { in: team.in, out: team.out },
+    };
+    const tokensIn = split.main.in + split.children.in + split.teammates.in;
+    const tokensOut = split.main.out + split.children.out + split.teammates.out;
+    const cachedTokens = result.cachedTokens;
+    const costUsd = estimateCostUsd({ tokensIn, tokensOut, cachedTokens }, runPricing);
+    const payload = {
+      tokensIn,
+      tokensOut,
+      cachedTokens,
+      ...(cachedTokens !== undefined && tokensIn > 0 ? { hitRate: cachedTokens / tokensIn } : {}),
+      costUsd,
+      split,
+    };
+    return { tokensIn, tokensOut, costUsd, payload };
+  }
+
+  /** run 级事件（与 loop 事件同通道）；agentId 默认 main，代理侧的事件（如子代理的悬空调用）按实际代理记 */
+  private emitRunEvent(runId: string, type: string, payload: Record<string, any>, agentId = 'main'): void {
     const stored = this.deps.eventStore.insert({
       runId,
-      seq: this.nextSeq(runId),
+      seq: this.deps.eventStore.nextSeq(runId),
       type,
-      agentId: 'main',
+      agentId,
       payload: { runId, ...payload },
     });
     this.bridgeToBus(stored);
-  }
-
-  private seqCounters = new Map<string, number>();
-
-  private nextSeq(runId: string): number {
-    // 终审 P2：REG-09 对齐 graph 侧 — 惰性从持久层播种（重启后 cancel 等事件不再撞号）
-    if (!this.seqCounters.has(runId)) {
-      this.seqCounters.set(runId, this.deps.eventStore.maxSeq(runId));
-    }
-    const next = this.seqCounters.get(runId)! + 1;
-    this.seqCounters.set(runId, next);
-    return next;
-  }
-
-  /** 释放已结束 run 的 seq 计数器（防泄漏） */
-  private releaseSeq(runId: string): void {
-    this.seqCounters.delete(runId);
   }
 
   private saveCheckpoint(runId: string, cp: LoopCheckpoint): void {
@@ -1599,6 +1755,8 @@ export class RunEngine {
         spawnCounter,
         maxSpawnsPerRun: maxSpawns,
         subBudget,
+        // 熔断（B7）：与 team_spawn 共用一本账（同一目标连败 3 次后拒绝再派）
+        circuit: team,
       });
       const teamSpawn = makeTeamSpawnTool({
         llm: this.deps.llm,
@@ -1632,7 +1790,7 @@ export class RunEngine {
     // 反问（ask_user）：**仅主循环持有** — spawn 在上方已捕获当时的 tools 数组，
     // 此处返回新数组使 teammate 不带此工具（其问题由主循环代问，一期决策）
     const askTool = makeAskUserTool({
-      ask: payload => this.askUser(runId, payload),
+      ask: (payload, signal) => this.askUser(runId, payload, signal),
       // 评测会话与无人值守（定时/触发）run：现场没有人 — 不挂起，直接返回"用户不可用"（REG-26）
       automationSession: this.isAutomationSession(sessionId) || unattended,
     });
@@ -1730,6 +1888,8 @@ export class RunEngine {
       diff,
       ...(workspace ? { workspace: { id: workspace.id, name: workspace.name } } : {}),
       ...(tool.alwaysConfirm ? { alwaysConfirm: true } : {}),
+      // 纯文本兜底（D3）：没有卡片界面的消费者直接显示这一段
+      text: approvalAsText({ tool: tool.name, input, diff, workspace: workspace?.name }),
     });
 
     const decision = await new Promise<ApprovalDecision>(resolve => {
@@ -1808,14 +1968,14 @@ export class RunEngine {
     }
   }
 
-  /** 上下文压缩摘要器（主循环与 sub-agent 共用） */
+  /** 上下文压缩摘要器（主循环与 sub-agent 共用）：指令与参数只有一份出处，压缩评测台用的是同一份 */
   private async summarizeTranscript(transcript: string): Promise<string> {
     const { content } = await this.deps.llm.complete(
       [
-        { role: 'system', content: 'You compress an agent conversation transcript into a dense factual summary. Keep: facts learned, decisions made, file paths, tool outcomes, open questions. Drop: pleasantries and repetition. Output plain text.' },
+        { role: 'system', content: COMPRESSION_SUMMARY_SYSTEM },
         { role: 'user', content: transcript },
       ],
-      { temperature: 0.2, maxTokens: 1500 }
+      { ...COMPRESSION_SUMMARY_OPTIONS }
     );
     return content;
   }

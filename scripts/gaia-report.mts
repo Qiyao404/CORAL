@@ -20,6 +20,71 @@ export interface GaiaRow {
   gold?: string;
   error?: string;
   question?: string;
+  /** 这一题是用哪份模型配置跑的（E4；--profile 的编号，缺省 = 当时的 active 配置）。老版本的结果行没有 */
+  profile?: string;
+  /** 提示词模板的指纹（E4）：模板改了，旧结果就不可比 */
+  promptHash?: string;
+}
+
+/** 本批评测的配置指纹（E4）：结果行带上它，续跑时才知道旧行是不是"同一种跑法" */
+export interface GaiaRunConfig {
+  profile: string;
+  promptHash: string;
+}
+
+/**
+ * 续跑判定（E4，2026-12-30，输入指纹）：断点续跑只看"这题做完了"是不够的——
+ * 中途换了模型、改了提示词，旧结果和新结果就不是一回事。这里把规则说死：
+ *  · 没有旧结果 → 跑；
+ *  · 旧结果带指纹、且与本批一致 → 跳过（断点续跑的本意）；
+ *  · 旧结果与本批不一致（换了模型 / 改了提示词），或是指纹缺失的老行 → 默认重滚；--allow-mixed 才沿用，并在报告里声明。
+ */
+export function shouldReroll(
+  existing: GaiaRow | undefined,
+  current: GaiaRunConfig,
+  opts: { allowMixed: boolean },
+): { reroll: boolean; reason: string } {
+  if (!existing || existing.finalStatus !== 'completed') return { reroll: true, reason: '还没有结果' };
+  const legacy = existing.profile === undefined || existing.promptHash === undefined;
+  const same = !legacy && existing.profile === current.profile && existing.promptHash === current.promptHash;
+  if (same) return { reroll: false, reason: '同一种跑法，沿用旧结果' };
+  if (opts.allowMixed) return { reroll: false, reason: legacy ? '旧结果没有配置指纹，按 --allow-mixed 沿用' : '配置不同，按 --allow-mixed 沿用' };
+  return { reroll: true, reason: legacy ? '旧结果没有配置指纹（来历不明），重滚' : '配置不同（换了模型或改了提示词），重滚' };
+}
+
+/**
+ * 报告自动附的警告（E4："自己产数字的系统最容易被自己的数字骗"）。
+ * 不等人事后想起来：每条报告都把"这份数字哪里不可信"写出来。返回空数组 = 没有要提醒的。
+ *  · 每题只跑一次（k=1）：分数带随机波动，两个版本差一两题说明不了什么；
+ *  · 样本量小（< 30 题）：差值在噪声底内；
+ *  · 未完成占比高（≥ 20%）：准确率被低估，先看超时 / 出错；
+ *  · 结果文件里混了多种模型 / 提示词配置（给了逐题记录时才能看出来）；
+ *  · 有结果行没有配置指纹（老版本的记录）。
+ */
+export const GAIA_SMALL_SAMPLE = 30;
+export const GAIA_NOT_COMPLETED_WARN = 0.2;
+
+export function gaiaWarnings(s: GaiaSummary, rows?: GaiaRow[]): string[] {
+  const out: string[] = [];
+  if (s.total > 0) out.push(`每题只跑了一次（k=1）：分数带随机波动，两个版本差一两题说明不了什么。`);
+  if (s.total > 0 && s.total < GAIA_SMALL_SAMPLE) out.push(`样本量小（${s.total} 题，少于 ${GAIA_SMALL_SAMPLE}）：差值在噪声底内，不足以区分两个版本。`);
+  if (s.total > 0 && s.notCompleted / s.total >= GAIA_NOT_COMPLETED_WARN) {
+    out.push(`未完成的题占 ${pct1(s.notCompleted, s.total)}%（${s.notCompleted}/${s.total}）：准确率被低估，先看超时 / 出错的原因。`);
+  }
+  if (rows && rows.length > 0) {
+    const combos = new Map<string, number>();
+    let legacy = 0;
+    for (const r of rows) {
+      if (r.profile === undefined || r.promptHash === undefined) { legacy++; continue; }
+      const key = `${r.profile} · ${String(r.promptHash).slice(0, 8)}`;
+      combos.set(key, (combos.get(key) ?? 0) + 1);
+    }
+    if (combos.size > 1) {
+      out.push(`结果文件里混了 ${combos.size} 种模型 / 提示词配置：${[...combos].sort().map(([k, n]) => `${k}（${n} 题）`).join('；')}。不同配置的题不可比，合计分只是掺在一起的平均。`);
+    }
+    if (legacy > 0) out.push(`有 ${legacy} 题的结果没有配置指纹（老版本的记录）：无法确认它们和其余的题是同一种跑法。`);
+  }
+  return out;
 }
 
 /** 可随仓库发布的逐题记录 */
@@ -202,6 +267,9 @@ export function formatGaiaReport(
   const comparison = meta.comparison && meta.comparison.rows.length > 0
     ? `\n### 受控对比逐题记录（${meta.comparison.armB} 相对 ${meta.comparison.armA}）\n每格为"${meta.comparison.armA} / ${meta.comparison.armB}"。✓ = 答对，✗ = 答错；未正常完成（超时 / 出错）计为未答对。${meta.comparison.note ? `\n${meta.comparison.note}` : ''}\n\n${comparisonTable(meta.comparison)}\n`
     : '';
+  // 警告（E4）：这份数字哪里不可信，写在报告里而不是等人事后想起来。混配置只在这份报告带着逐题记录时才看得出
+  const warnings = gaiaWarnings(s, meta.details);
+  const warningBlock = warnings.length > 0 ? `## 警告\n\n${warnings.map(w => `- ${w}`).join('\n')}\n\n` : '';
   return `# GAIA × CORAL 评测报告
 
 > 生成于 ${meta.generatedAt} · 官方 GAIA benchmark validation split（gaia-benchmark/GAIA）
@@ -217,11 +285,11 @@ export function formatGaiaReport(
 ### 分层
 ${levels}
 
-### 逐题记录
+${warningBlock}### 逐题记录
 ${perTask}
 ${comparison}
 ### 复现
-跑评测：\`HF_TOKEN=<token> npx tsx scripts/gaia-eval.mts --n 30\`（断点续跑：data/gaia-results.json）
+跑评测：\`HF_TOKEN=<token> npx tsx scripts/gaia-eval.mts --n 30\`（断点续跑：data/gaia-results.json；结果行带配置指纹，换了模型 / 改了提示词的旧结果默认重滚，\`--allow-mixed\` 才沿用）
 只重新生成报告、不跑评测：\`npx tsx scripts/gaia-eval.mts --report-only <结果文件> [--with-verdicts] [--comparison <对比逐题记录.json>] [--run-config "<运行配置说明>"]\`（公开报告只收录题号 / 层级 / 完成状态 / 是否答对；题面、模型预测与标准答案不随仓库发布）
 `;
 }

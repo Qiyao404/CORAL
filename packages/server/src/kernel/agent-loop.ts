@@ -1,8 +1,9 @@
 import type { ChatMessage, ChatRequest, ChatResponse, ChatUsage, ToolDefinition } from '../providers/types.js';
 import { describeRateLimit, type RateLimitEvent } from '../providers/rate-limit.js';
-import type { Tool, ToolResult } from '../tools/types.js';
+import type { Tool, ToolEffects, ToolResult } from '../tools/types.js';
 import { makeToolContext } from '../tools/types.js';
-import { clipToolResults, compressIfNeeded, shelveOldToolResults, usageLevel, deterministicCompress, cooldownFor, TOOL_RESULT_CLIP_CHARS } from './context-window.js';
+import { outcomeUnknownPayload, unknownOutcomesNote, type RedoSafety } from './unresolved-calls.js';
+import { clipToolResults, compressIfNeeded, shelveOldToolResults, usageLevel, deterministicCompress, cooldownFor, TOOL_RESULT_CLIP_CHARS, buildHandoffDigest } from './context-window.js';
 import { EvidenceStore, summarizeForEvidence, evidenceThreshold } from './evidence.js';
 import { detectRationalization, shouldGate, gatePushback, endsWithFutureWorkPromise, pendingTodoItems, todoGatePushback, listsUnfinishedWork, hasRoomToContinue, unfinishedPushback } from './quality-gate.js';
 import { FactGate, factsRequiredError } from './fact-gate.js';
@@ -101,16 +102,24 @@ export interface AgentLoopOptions {
    */
   pollInbox?: () => Array<InboxMessage> | Promise<Array<InboxMessage>>;
   takeReportRequest?: () => boolean;
+  /**
+   * 步级打断（B8）：signal() 给出当前步的打断信号，与任务取消信号合在一起交给模型调用和工具调用。
+   * 响了只作废这一步（任务不结束、上下文与队列保留）；一步被打断、或一步开始时发现它已经响过，处理后 rearm() 换一个新信号。
+   */
+  stepInterrupt?: { signal(): AbortSignal | undefined; rearm(): void };
+  /** 模型切换（B9）：步边界现取；有 → 从这一步起用新客户端，并给新模型一份带预算的交接说明 */
+  takeModelSwitch?: () => ModelSwitch | null;
   /** 记忆 nudge 周期（步）：长任务进行中提醒持久化可复用知识；默认 12，0 = 关闭，最多提醒 2 次 */
   memoryNudgeEvery?: number;
   /** 多轮续接：本会话此前的对话历史（含上一轮的 goal/工具结果/最终回答），种子在新 goal 之前 */
   initialHistory?: ChatMessage[];
   /**
-   * 恢复指令（Recovery Note）：本 run 带历史恢复执行（fork 回放/会话续接）时置 true —
-   * 注入一条"先核对真实状态、绝不重复已应用副作用"的系统口吻指令。
+   * 恢复指令（Recovery Note）：本 run 带历史恢复执行（fork 回放/会话续接）时注入 —
+   * 一条"先核对真实状态、绝不重复已应用副作用"的系统口吻指令。
    * 历史是快照不是现实：文件可能已被改、外部动作可能已生效 — 恢复后盲重放会重复副作用。
+   * true = 只注入通用指令；对象 = 另带来源任务里"结果未知"的调用（B5），逐条点名、说明能不能重做。
    */
-  recoveryNote?: boolean;
+  recoveryNote?: boolean | { unknownCalls: Array<{ tool: string; step?: number; redo?: RedoSafety; process?: string }> };
   tools: Tool[];
   budget: LoopBudget;
   signal: AbortSignal;
@@ -195,6 +204,24 @@ export interface LoopResult {
 }
 
 /** LLM 接口（llmClient 天然满足；测试注入脚本化桩） */
+/** 中途换模型（B9）：从这一步起循环改用它 */
+export interface ModelSwitch {
+  llm: LoopLLM;
+  model: string;
+  profileId?: string;
+}
+
+/** 交接说明的预算（字符）：只给新模型一份要点，不是把历史再抄一遍 */
+export const HANDOFF_DIGEST_CHARS = 4_000;
+
+/** 发出去还没有结果的调用（取消 / 打断时如实报结果未知用） */
+interface OpenCall {
+  callId: string;
+  tool: string;
+  step: number;
+  effects: ToolEffects | undefined;
+}
+
 export interface LoopLLM {
   /** LLM 接口（llmClient 天然满足；测试注入脚本化桩）。chatStream 可选 — 未注入回退 chat；
    *  第三个参数是推理过程的增量回调（可选）；第四个是限流观察者（可选）：模型因 429 重试时收到"服务端说何时恢复" */
@@ -244,11 +271,15 @@ export class AgentLoop {
   private memoryNudgeEvery = 12;
   // 运行级草稿本：同一个 loop 的所有工具调用共用（抓取网络状态等）— 每个 AgentLoop 实例一份
   private runState = new Map<string, unknown>();
+  /** 当前步的信号（B8）：任务取消信号 ∪ 步级打断信号 — 模型调用与工具调用都听它 */
+  private stepSignal: AbortSignal;
 
   constructor(
     private llm: LoopLLM,
     private options: AgentLoopOptions
-  ) {}
+  ) {
+    this.stepSignal = options.signal;
+  }
 
   async run(): Promise<LoopResult> {
     const { goal, tools, budget, signal } = this.options;
@@ -273,7 +304,10 @@ export class AgentLoop {
     // 副作用的动作前先核对真实状态（历史是快照不是现实，盲重放会重复副作用）
     if (this.options.recoveryNote) {
       messages.push({ role: 'user', content: RECOVERY_NOTE_TEXT });
-      this.emit('loop.recovery_note', {});
+      // 来源任务里有发出去却没有下文的调用：续接历史的清理已把这组残缺调用删掉了，模型不知道有过这么一回——在这里点名
+      const unknownCalls = typeof this.options.recoveryNote === 'object' ? this.options.recoveryNote.unknownCalls : [];
+      if (unknownCalls.length > 0) messages.push({ role: 'user', content: unknownOutcomesNote(unknownCalls) });
+      this.emit('loop.recovery_note', unknownCalls.length > 0 ? { unknownCalls: unknownCalls.length } : {});
     }
 
     // hooks：user_prompt_submit（首次调用前）+ session_start（续接历史加载后）。
@@ -377,6 +411,8 @@ export class AgentLoop {
     let netDownSteps = 0;
     let netDownAttemptsSeen = 0;
 
+    // 发出去还没有结果的调用（B5）：取消 / 打断落在工具执行中途时，它们的结果未知 — 如实报出来，不当作失败也不当作完成
+    const openCalls: OpenCall[] = [];
     try {
       while (true) {
         signal.throwIfAborted?.();
@@ -487,6 +523,20 @@ export class AgentLoop {
         // 放在压缩之后、请求组装之前 — 消息进入本轮上下文，不丢不打断
         await this.drainInbox(messages);
 
+        // 中途换模型（B9）：从这一步起用新客户端，并给新模型一份带预算的交接说明
+        const sw = this.options.takeModelSwitch?.();
+        if (sw) this.applyModelSwitch(sw, messages, steps + 1);
+
+        // 步级信号（B8）：任务取消 ∪ 步级打断。上一步结束后才响的打断，在这里兑现——
+        // 这一步还没开始就作废，留一条说明，补充进下一次请求
+        const interruptor = this.options.stepInterrupt?.signal();
+        this.stepSignal = interruptor ? AbortSignal.any([signal, interruptor]) : signal;
+        if (this.stepSignal.aborted && !signal.aborted) {
+          this.options.stepInterrupt!.rearm();
+          this.settleStepInterrupt(messages, steps, null, openCalls);
+          continue;
+        }
+
         // 阶段汇报占用一轮预算，不打断工具、截断续写或最后一轮正式交付。
         const reporting = !answerParts.length && steps + 1 < budget.maxSteps && this.options.takeReportRequest?.();
         if (reporting) {
@@ -537,7 +587,7 @@ export class AgentLoop {
           }
         };
 
-        let response: ChatResponse;
+        let response: ChatResponse | null = null;
         const outputTokens = pendingOutputTokens;
         pendingOutputTokens = LOOP_OUTPUT_TOKENS;
         try {
@@ -547,21 +597,32 @@ export class AgentLoop {
           const callWith = (maxTokens: number) =>
             this.llm.chatStream
               ? this.llm.chatStream(
-                { system, messages, tools: reporting ? [] : toolDefs, signal, maxTokens }, onDelta, onReasoning,
+                { system, messages, tools: reporting ? [] : toolDefs, signal: this.stepSignal, maxTokens }, onDelta, onReasoning,
                 info => this.emit('loop.rate_limited', { step: steps, ...info, message: describeRateLimit(info) }),
               )
-              : this.llm.chat({ system, messages, tools: reporting ? [] : toolDefs, signal, maxTokens });
+              : this.llm.chat({ system, messages, tools: reporting ? [] : toolDefs, signal: this.stepSignal, maxTokens });
           try {
             response = await callWith(outputTokens);
-          } catch (err: any) {
+          } catch (err) {
+            // 步级打断（B8）：这次模型调用作废；任务取消仍照旧向上传播
+            if (this.stepSignal.aborted && !signal.aborted && isAbortError(err)) {
+              response = null;
+            } else {
             // 放大后的额度被服务端拒绝（模型输出上限更低）→ 退回默认额度重发，不让一次收紧把整个任务带崩
             if (outputTokens === LOOP_OUTPUT_TOKENS || !isOutputLimitRejection(err)) throw err;
             this.emit('loop.output_limit_clamped', { requested: outputTokens, fallback: LOOP_OUTPUT_TOKENS });
             response = await callWith(LOOP_OUTPUT_TOKENS);
+            }
           }
         } finally {
           if (flushTimer) clearInterval(flushTimer);
           if (deltaBuf) this.emit('loop.delta', { step: steps, delta: deltaBuf });
+        }
+        if (response === null) {
+          // 模型调用中途被打断：这一步没有产生任何 assistant 消息，无需清理；留说明，补充进下一次请求
+          this.options.stepInterrupt!.rearm();
+          this.settleStepInterrupt(messages, steps, null, openCalls);
+          continue;
         }
         if (reasoningBuf) this.emit('loop.reasoning', { step: steps, delta: reasoningBuf }, true);
         if (response.degraded) this.emit('loop.llm_degraded', { step: steps });
@@ -900,6 +961,8 @@ export class AgentLoop {
           // 取消检查覆盖循环体内部（REG-24）：取消可能落在同一步的第 1 个工具执行期间 —
           // 此前只有"审批位"入口查过一次，其余工具拿着已取消的信号照常执行到底
           signal.throwIfAborted?.();
+          // 步级打断（B8）：这一步剩下的调用都不执行（出循环后统一收尾）
+          if (this.stepSignal.aborted && !signal.aborted) break;
 
           if (effectiveName === 'todo_write') todoWritten = true;
           // 记忆 nudge 数据源：本 run 内是否已写过记忆（含别名纠正后的判定）
@@ -927,8 +990,16 @@ export class AgentLoop {
             inputPreview: preview(call.input),
             ...(tool?.traceInfo?.() ?? {}), // 技能调用：名字 / 版本号 / 内容哈希（用的哪一版）
           });
+          openCalls.push({ callId: call.id, tool: call.name, step: steps, effects: effective?.effects });
 
-          const result = await this.executeTool(tool, call, messages);
+          let result: ToolResult;
+          try {
+            result = await this.executeTool(tool, call, messages);
+          } catch (err) {
+            // 步级打断落在这次调用中途：结果未知、不编造（出循环后收尾）；任务取消仍照旧向上传播
+            if (this.stepSignal.aborted && !signal.aborted && isAbortError(err)) break;
+            throw err;
+          }
           // 复杂度计数：写类操作（效果声明为准）— 收工门与 UI 指标的数据源
           if (effective?.effects?.writesFilesystem) writeOps++;
           // 同步子代理（agent_spawn）的消耗单独累计：它有独立子预算，不占主循环预算，
@@ -1000,6 +1071,14 @@ export class AgentLoop {
             error: result.ok ? undefined : result.error,
             ...(tool?.traceInfo?.() ?? {}),
           });
+          openCalls.splice(openCalls.findIndex(c => c.callId === call.id), 1);
+        }
+
+        // 步级打断（B8）：作废这一步——发出去却没有结果的调用如实报告，残缺的一组从上下文拿掉，补充进下一次请求
+        if (this.stepSignal.aborted && !signal.aborted) {
+          this.options.stepInterrupt!.rearm();
+          this.settleStepInterrupt(messages, steps, response, openCalls);
+          continue;
         }
 
         if (stallStopped) {
@@ -1171,6 +1250,14 @@ export class AgentLoop {
       }
     } catch (err: any) {
       if (signal.aborted || err?.name === 'AbortError') {
+        // 取消落在工具执行中途：这些调用发出去就没有下文了 — 报"结果未知"（带能不能重做；起进程的工具：已请求结束、未证实）
+        for (const c of openCalls) {
+          this.emit('tool.outcome_unknown', outcomeUnknownPayload(
+            { callId: c.callId, tool: c.tool, agentId: this.options.agentId, step: c.step },
+            c.effects ?? undefined, 'cancelled',
+          ));
+        }
+        openCalls.length = 0;
         this.checkpoint(steps, messages);
         this.closeTodos('stopped');
         this.emit('loop.cancelled', { step: steps });
@@ -1376,7 +1463,7 @@ export class AgentLoop {
       const result = await resolvedTool.invoke(call.input, makeToolContext({
         runId: this.options.runId,
         agentId: this.options.agentId,
-        signal: this.options.signal,
+        signal: this.stepSignal,
         workspaceDir: this.options.workspaceDir,
         emit: ev => this.emit(ev.type, { tool: call.name, ...ev.payload }),
         // 运行级草稿本（抓取网络状态）+ 工具侧部分存档（完整内容落证据层，上下文只留开头）
@@ -1420,6 +1507,60 @@ export class AgentLoop {
       if (this.options.signal.aborted || err?.name === 'AbortError') throw err; // 取消向上传播
       return { ok: false, error: { code: 'TOOL_CRASHED', message: err?.message ?? String(err), retryable: false } };
     }
+  }
+
+  /**
+   * 步级打断的收尾（B8）：发出去却没有结果的调用如实报"结果未知"（不编造）；这些调用从上下文里拿掉——
+   * 模型那条带工具调用的消息只保留"已经有结果"的调用（请求里不许出现没有结果的调用）。
+   * 已经拿到结果的调用是事实（比如一次被中止的派工），留着：拿掉的话模型不知道发生过，会原样再做一遍。
+   * 留一条说明给模型；排队的补充由下一轮开头的收件带来送达。
+   */
+  private settleStepInterrupt(messages: ChatMessage[], steps: number, response: ChatResponse | null, openCalls: OpenCall[]): void {
+    if (response && response.toolCalls.length > 0) {
+      const ids = new Set(response.toolCalls.map(c => c.id));
+      // 这一步里已经有结果的调用（工具结果在上下文里 ⇔ 调用已经返回）
+      const withResult = new Set<string>();
+      for (const m of messages) if (m.role === 'tool' && ids.has((m as any).toolCallId)) withResult.add((m as any).toolCallId);
+      for (let i = messages.length - 1; i >= 0; i--) {
+        const m = messages[i];
+        if (m.role !== 'assistant' || m.toolCalls !== response.toolCalls) continue;
+        const kept = response.toolCalls.filter(c => withResult.has(c.id));
+        if (kept.length > 0) messages[i] = { ...m, toolCalls: kept };
+        else if (m.content?.trim()) messages[i] = { role: 'assistant', content: m.content };
+        else messages.splice(i, 1);
+        break;
+      }
+    }
+    const aborted = openCalls.map(c => c.tool);
+    for (const c of openCalls) {
+      this.emit('tool.outcome_unknown', outcomeUnknownPayload(
+        { callId: c.callId, tool: c.tool, agentId: this.options.agentId, step: c.step },
+        c.effects ?? undefined, 'step_interrupted',
+      ));
+    }
+    openCalls.length = 0;
+    this.emit('loop.step_interrupted', { step: steps, reason: 'user', unknownCalls: aborted.length });
+    messages.push({
+      role: 'user',
+      content: '[system] Your previous step was interrupted by the user. ' + (aborted.length > 0
+        ? `These tool calls were aborted in flight and their outcome is UNKNOWN (not failed, not done) — verify the real state before redoing them: ${aborted.join(', ')}. `
+        : '') + 'The user\'s new instructions follow; continue from there with the work already done.',
+    });
+  }
+
+  /** 中途换模型（B9）：从这一步起用新客户端；留事件；给新模型一份带预算的交接说明（之后的检查点记新模型） */
+  private applyModelSwitch(sw: ModelSwitch, messages: ChatMessage[], step: number): void {
+    const from = this.options.modelInfo?.model ?? (this.llm as { model?: string }).model ?? 'default';
+    this.llm = sw.llm;
+    this.options.modelInfo = { model: sw.model, ...(sw.profileId ? { profileId: sw.profileId } : {}) };
+    this.emit('run.model_switched', {
+      step,
+      from: { model: from },
+      to: { model: sw.model, ...(sw.profileId ? { profileId: sw.profileId } : {}) },
+    });
+    const digest = buildHandoffDigest(messages, { maxChars: HANDOFF_DIGEST_CHARS });
+    messages.push({ role: 'user', content: digest.text });
+    this.emit('run.handoff_digest', { chars: digest.chars, budgetChars: HANDOFF_DIGEST_CHARS, parts: digest.parts });
   }
 
   /** 预算耗尽的收尾调用：不带工具、注入收尾指令 */
@@ -1615,6 +1756,11 @@ function networkDownWrapNote(health: FetchHealth): string {
 }
 
 /** 服务端拒绝放大后的输出上限（模型 / 端点的输出上限更低）：退回常态值重发即可 */
+/** 是不是"被信号打断"的异常（步级打断要与其他错误分开处理） */
+export function isAbortError(err: unknown): boolean {
+  return Boolean(err) && (err as { name?: string }).name === 'AbortError';
+}
+
 export function isOutputLimitRejection(err: any): boolean {
   const status = typeof err?.status === 'number' ? err.status : typeof err?.statusCode === 'number' ? err.statusCode : undefined;
   if (status !== undefined && status !== 400 && status !== 422 && status !== 500) return false;

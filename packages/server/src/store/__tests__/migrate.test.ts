@@ -100,9 +100,67 @@ describe('旧程序遇到新数据库', () => {
     const old = new Database(':memory:');
     migrate(old, MIGRATIONS.slice(0, 8));
     old.prepare(`INSERT INTO runs (id, goal, mode, status, cost_usd, tokens_in, tokens_out, created_at, updated_at) VALUES ('r_old', 'g', 'free', 'completed', 0, 10, 5, 't', 't')`).run();
-    expect(migrate(old, MIGRATIONS)).toBe(1);                                              // 正好补上 009
+    expect(migrate(old, MIGRATIONS)).toBe(MIGRATIONS.length - 8);                      // 补上 009 及其后的全部迁移
     expect(old.prepare(`SELECT cost_priced FROM runs WHERE id = 'r_old'`).get()).toEqual({ cost_priced: 0 });
     db.close();
+    old.close();
+  });
+});
+
+/**
+ * 010 — 事件序号唯一（E3）。
+ * 真实库里量到：443 个任务有 4 个的事件序号重复（开发第一天的 4 个 graph 任务）——同一任务的事件有两个发号器各数各的，
+ * 写重了没有任何东西拦。事件的序号是回放与断线续传的游标，重了会漏读、乱序。数据库层面加唯一约束，让撞号当场报错。
+ */
+describe('010 · 事件序号唯一', () => {
+  const insertRun = (db: Database.Database, id: string) =>
+    db.prepare(`INSERT INTO runs (id, goal, mode, status, cost_usd, tokens_in, tokens_out, created_at, updated_at) VALUES (?, 'g', 'free', 'completed', 0, 0, 0, 't', 't')`).run(id);
+  const insertEvent = (db: Database.Database, id: string, runId: string, seq: number, type: string) =>
+    db.prepare(`INSERT INTO events (id, run_id, seq, type, payload_json, created_at) VALUES (?, ?, ?, ?, ?, ?)`)
+      .run(id, runId, seq, type, JSON.stringify({ marker: id }), `t-${id}`);
+
+  it('全新库：同一个任务里两条事件不许用同一个序号——数据库层面拦住，而不是悄悄写下两条', () => {
+    const db = createDb(join(tmp, 'seq-unique.db'));
+    insertRun(db, 'r_u');
+    insertEvent(db, 'e1', 'r_u', 1, 'run.created');
+    expect(() => insertEvent(db, 'e2', 'r_u', 1, 'run.started')).toThrow(/UNIQUE/);
+    // 接在最后一个序号后面照常能写
+    insertEvent(db, 'e3', 'r_u', 2, 'run.started');
+    expect(db.prepare(`SELECT id, seq FROM events WHERE run_id = 'r_u' ORDER BY seq`).all()).toEqual([{ id: 'e1', seq: 1 }, { id: 'e3', seq: 2 }]);
+    db.close();
+  });
+
+  it('升级：历史上撞号的任务按写入顺序重排成连续序列；没撞号的任务一个数都不动；外键级联还在', () => {
+    const old = new Database(':memory:');
+    old.pragma('foreign_keys = ON');
+    migrate(old, MIGRATIONS.slice(0, 9));
+    insertRun(old, 'r_dup');
+    insertRun(old, 'r_ok');
+    // 撞号的任务：e1…e5 是写入顺序，序号却有重复
+    insertEvent(old, 'e1', 'r_dup', 1, 'run.created');
+    insertEvent(old, 'e2', 'r_dup', 1, 'graph.started');
+    insertEvent(old, 'e3', 'r_dup', 2, 'run.started');
+    insertEvent(old, 'e4', 'r_dup', 2, 'graph.started');
+    insertEvent(old, 'e5', 'r_dup', 3, 'graph.node_completed');
+    // 没撞号的任务：序号中间有空隙是允许的，不改
+    insertEvent(old, 'k1', 'r_ok', 1, 'run.created');
+    insertEvent(old, 'k2', 'r_ok', 2, 'run.started');
+    insertEvent(old, 'k3', 'r_ok', 5, 'run.completed');
+
+    expect(migrate(old, MIGRATIONS)).toBe(MIGRATIONS.length - 9);                      // 补上 010 及其后的全部迁移
+    const rows = old.prepare(`SELECT id, seq, type, payload_json, created_at FROM events WHERE run_id = 'r_dup' ORDER BY rowid`).all() as any[];
+    expect(rows.map(r => r.seq)).toEqual([1, 2, 3, 4, 5]);
+    expect(rows.map(r => r.type)).toEqual(['run.created', 'graph.started', 'run.started', 'graph.started', 'graph.node_completed']);
+    expect(rows[4]).toMatchObject({ payload_json: JSON.stringify({ marker: 'e5' }), created_at: 't-e5' }); // 只动序号，内容与时间原样
+    expect(old.prepare(`SELECT id, seq FROM events WHERE run_id = 'r_ok' ORDER BY rowid`).all()).toEqual([{ id: 'k1', seq: 1 }, { id: 'k2', seq: 2 }, { id: 'k3', seq: 5 }]);
+    // 约束到位：两个任务再撞号都会被拒
+    expect(() => insertEvent(old, 'e6', 'r_dup', 3, 'x')).toThrow(/UNIQUE/);
+    expect(() => insertEvent(old, 'k4', 'r_ok', 5, 'x')).toThrow(/UNIQUE/);
+    // 表是重建的：外键（删任务级联删事件）必须还在
+    old.prepare(`DELETE FROM runs WHERE id = 'r_dup'`).run();
+    expect(old.prepare(`SELECT COUNT(*) AS n FROM events WHERE run_id = 'r_dup'`).get()).toEqual({ n: 0 });
+    expect(appliedVersions(old)).toContain(10);
+    expect(appliedVersions(old)).toContain(11);
     old.close();
   });
 });

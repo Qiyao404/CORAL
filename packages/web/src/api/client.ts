@@ -6,6 +6,20 @@ export type ExplainNoticeCode =
   | 'PARAM_ADDED' | 'PARAM_REMOVED' | 'PARAM_NOT_READ_BY_SCRIPT' | 'EFFECT_ADDED' | 'EFFECT_REMOVED'
   | 'DESCRIPTION_TOO_LONG' | 'SCRIPT_ENTRY_CHANGED' | 'SCRIPT_MISSING' | 'VERSION_UNCHANGED';
 export interface ExplainNotice { code: ExplainNoticeCode; level: 'info' | 'warn'; params?: Record<string, string> }
+/** 记忆合并的预演报告（服务端只看、不落盘的那份）：ok = 可以落盘；warn = 可以落盘但有要提醒的；reject = 不该落盘 */
+export interface MergePreview {
+  sourceChars: number;
+  mergedChars: number;
+  lengthOk: boolean;
+  coverage: { total: number; kept: number; vanished: number; recall: number };
+  vanished: string[];
+  maxChars: number | null;
+  withinBudget: boolean;
+  overChars: number;
+  verdict: 'ok' | 'warn' | 'reject';
+  problems: string[];
+  warnings: string[];
+}
 /** 技能采纳记录：采纳一份技能提议时填的理由，和采纳后是哪一版（版本号 + 清单哈希）绑在一起 */
 export interface SkillAdoption {
   skillName: string;
@@ -160,8 +174,15 @@ export const api = {
   // 长期记忆多文件合并（LLM 全保留整理，原文件备份进 .history/）
   auditMemory: () =>
     request<{ audited: number; consistent: number; contradictory: number; unverified: number; proposals: number; skipped?: string }>('/memory/audit', { method: 'POST' }),
-  mergeMemory: (names: string[], target?: string) =>
-    request<{ merged: string; mergedChars: number; removed: string[]; backupDir: string }>('/memory/merge', {
+  mergeMemory: (names: string[], target?: string, extra?: { maxChars?: number; merged?: string }) =>
+    request<{ merged: string; mergedChars: number; removed: string[]; backupDir: string; preview: MergePreview }>('/memory/merge', {
+      method: 'POST',
+      body: JSON.stringify({ names, ...(target ? { target } : {}), ...(extra?.maxChars ? { maxChars: extra.maxChars } : {}), ...(extra?.merged ? { merged: extra.merged } : {}) }),
+      timeoutMs: 120_000,
+    }),
+  // 合并预演（只看、不落盘）：真的调模型出合并稿并给出报告；确认后再带着这份稿子去合并
+  previewMemoryMerge: (names: string[], target?: string) =>
+    request<{ merged: string; preview: MergePreview }>('/memory/merge/preview', {
       method: 'POST',
       body: JSON.stringify({ names, ...(target ? { target } : {}) }),
       timeoutMs: 120_000,
@@ -307,7 +328,7 @@ export const api = {
   },
 
   // ─── M1-8：v2 Runs（Free 模式 agent 会话）────────────────
-  createRun: (payload: { goal: string; sessionId?: string; workspaceId?: string; files?: string[]; continueSession?: boolean; extraSystem?: string; budget?: { maxSteps?: number; maxTokens?: number }; followUp?: { runId: string; action: 'continue' | 'revise' } }) =>
+  createRun: (payload: { goal: string; sessionId?: string; workspaceId?: string; files?: string[]; continueSession?: boolean; extraSystem?: string; budget?: { maxSteps?: number; maxTokens?: number }; followUp?: { runId: string; action: 'continue' | 'revise' }; answerMode?: 'quick' | 'detailed' }) =>
     request<any>('/runs', { method: 'POST', body: JSON.stringify(payload) }),
   listRuns: (params?: { sessionId?: string; status?: string; mode?: 'free' | 'graph'; limit?: number; hasSession?: boolean; summary?: boolean; offset?: number }) => {
     const qs = new URLSearchParams();
@@ -342,11 +363,18 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(body),
     }),
-  // 运行中用户补充（立即补充）：进入注入邮箱，下一步边界送达模型
-  injectRunInput: (runId: string, content: string, report = false) =>
-    request<{ ok: boolean; message: string; queued: number }>(`/runs/${runId}/input`, {
+  // 运行中用户补充：默认（inject）进入注入邮箱，下一步边界送达模型；
+  // mode='interrupt'（B8）收下补充并打断当前这一步（在途的模型 / 工具调用作废，任务不结束）
+  injectRunInput: (runId: string, content: string, report = false, mode?: 'interrupt') =>
+    request<{ ok: boolean; message: string; queued: number; interrupted?: boolean }>(`/runs/${runId}/input`, {
       method: 'POST',
-      body: JSON.stringify({ content, ...(report ? { report } : {}) }),
+      body: JSON.stringify({ content, ...(report ? { report } : {}), ...(mode ? { mode } : {}) }),
+    }),
+  // 中途换模型（B9）：下一个步边界起，这个任务的主循环改用指定配置
+  switchRunModel: (runId: string, modelProfileId: string) =>
+    request<{ ok: boolean; model: string; message: string }>(`/runs/${runId}/switch-model`, {
+      method: 'POST',
+      body: JSON.stringify({ modelProfileId }),
     }),
   deleteRun: (runId: string) =>
     request<any>(`/runs/${runId}`, { method: 'DELETE' }),

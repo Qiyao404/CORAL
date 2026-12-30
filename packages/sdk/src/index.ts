@@ -25,10 +25,13 @@ import type {
 // ─── 通用再导出（自定义工具作者直接从 SDK 取类型与工具函数）──────────
 export { AgentLoop } from '@coral/server';
 export { toolOk, toolError, makeToolContext, derivePermission, TOOL_NAME_REGEX } from '@coral/server';
+// 机读的错误 / 拒绝码（A10）：errorCodeMeta(code)?.retryable 决定要不要自动重试
+export { ERROR_CODES, errorCodeMeta, RETRYABLE_ERROR_CODES } from '@coral/server';
 export type {
   AgentLoopOptions, LoopBudget, LoopEvent, LoopLLM, LoopResult, LoopCheckpoint,
   Tool, ToolResult, ToolContext, ToolEffects, ToolPermission, ToolSource,
   ChatRequest, ChatResponse, ChatMessage, ToolDefinition,
+  ErrorCode, ErrorCodeArea, ErrorCodeMeta,
 } from '@coral/server';
 
 // ─── 层 1：无状态单任务 ──────────────────────────────────────────────

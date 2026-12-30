@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { clipToolResults, compressIfNeeded, deterministicCompress, shelveOldToolResults } from '../context-window.js';
+import { clipToolResults, compressIfNeeded, deterministicCompress, shelveOldToolResults, buildHandoffDigest, COMPRESSION_SUMMARY_SYSTEM, COMPRESSION_SUMMARY_OPTIONS } from '../context-window.js';
 import type { ChatMessage } from '../../providers/types.js';
 
 const msg = (role: ChatMessage['role'], content: string, extra: Partial<ChatMessage> = {}): ChatMessage =>
@@ -167,5 +167,50 @@ describe('压缩路标（compression signpost）', () => {
     const long = { role: 'tool' as const, content: 'a'.repeat(50_000) };
     const r = clipToolResults([long]);
     expect(r[0].content).toContain('narrow the query or re-run');
+  });
+});
+
+describe('交接说明 buildHandoffDigest（B9：中途换模型时给新模型的要点，带预算）', () => {
+  const history: ChatMessage[] = [
+    msg('user', '整理这几种牌的规则'),
+    msg('assistant', '我先列个计划', [{ id: 'c1', name: 'todo_write', input: {} }]),
+    msg('tool', JSON.stringify({ todos: [{ text: '读规则', status: 'completed' }, { text: '写对比', status: 'in_progress' }] }), { toolCallId: 'c1', toolName: 'todo_write' }),
+    msg('user', '[system note] 时间提醒：已经跑了 10 分钟'),
+    msg('assistant', '规则读完了，接下来写对比'),
+    msg('user', '补充：也要写上手难度'),
+  ];
+
+  it('预算够：最近的用户要求（跳过系统注记）→ 清单的最新状态 → 最后一条发言，都在', () => {
+    const d = buildHandoffDigest(history, { maxChars: 4000 });
+    expect(d.chars).toBe(d.text.length);
+    expect(d.chars).toBeLessThanOrEqual(4000);
+    expect(d.parts).toEqual(['Latest user instructions', 'Plan / todo state (latest todo_write result)', 'Last assistant message']);
+    expect(d.text).toContain('Handoff digest');
+    expect(d.text).toContain('整理这几种牌的规则');
+    expect(d.text).toContain('补充：也要写上手难度');
+    expect(d.text).not.toContain('时间提醒');
+    expect(d.text).toContain('写对比');
+    expect(d.text).toContain('规则读完了');
+  });
+
+  it('预算很小：按优先级分配——用户要求先留，放不下的整块不要；总量不超过预算', () => {
+    const d = buildHandoffDigest(history, { maxChars: 300 });
+    expect(d.chars).toBeLessThanOrEqual(300);
+    expect(d.parts).toEqual(['Latest user instructions']);
+    expect(d.text).toContain('整理这几种牌的规则');
+  });
+
+  it('预算为 0：只剩说明的头，不崩', () => {
+    const d = buildHandoffDigest(history, { maxChars: 0 });
+    expect(d.chars).toBe(0);
+    expect(d.parts).toEqual([]);
+  });
+});
+
+describe('压缩摘要的指令（C6：真实模型评测量出来的那句不能悄悄没了）', () => {
+  it('写死"只出现一次的具体值原样保留、压缩的是重复本身不是细节"；输出额度仍是 1500', () => {
+    expect(COMPRESSION_SUMMARY_SYSTEM).toMatch(/only once inside otherwise repetitive content/);
+    expect(COMPRESSION_SUMMARY_SYSTEM).toMatch(/never the specifics/);
+    expect(COMPRESSION_SUMMARY_OPTIONS).toEqual({ temperature: 0.2, maxTokens: 1500 });
   });
 });
