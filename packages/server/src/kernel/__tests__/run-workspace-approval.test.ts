@@ -132,7 +132,14 @@ describe('M1-10：工作区 + 审批流（run-engine）', () => {
     expect(reqEvent!.payload.diff).toContain('+内容');
     expect(reqEvent!.payload.tool).toBe('fs_write');
     expect(runStore.get(runId)!.status).toBe('waiting_human');
-    expect(engine.listPendingApprovals(runId)).toHaveLength(1);
+    const pending = engine.listPendingApprovals(runId);
+    expect(pending).toHaveLength(1);
+    expect(pending[0]).not.toHaveProperty('input');
+    expect(pending[0]).not.toHaveProperty('diff');
+    expect(pending[0]).toMatchObject({ file: 'new-report.md' });
+    expect(engine.listPendingApprovals(runId, true)[0]).toMatchObject({
+      approvalId: reqEvent!.payload.approvalId, input: reqEvent!.payload.input, diff: reqEvent!.payload.diff,
+    });
 
     // 批准
     expect(engine.resolveApproval(runId, reqEvent!.payload.approvalId, true)).toBe(true);

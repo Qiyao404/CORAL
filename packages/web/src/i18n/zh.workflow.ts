@@ -1,8 +1,27 @@
 /** workflow 命名空间（zh 权威）*/
 export const zh: Record<string, string> = {
+  'workflow.sampleTitle': '网页摘要',
+  'workflow.sampleUrl': '网页地址',
+  'workflow.urlInvalid': '请输入以 http:// 或 https:// 开头的完整网址。',
+  'workflow.sampleSteps': '读取网页 → 提取摘要和要点',
+  'workflow.editDraft': '打开编辑器',
+  'workflow.execution': '执行过程',
+  'workflow.details': '查看执行记录',
+  'workflow.outputs': '节点结果',
+  'workflow.raw': '查看节点输出',
+  'workflow.files': '交付文件',
+  'workflow.approvalParams': '执行参数（JSON）',
+  'workflow.approvalCount': '还有 {n} 项需要确认',
+  'workflow.skipped': '已跳过',
+  'workflow.waiting': '未执行',
+  'workflow.stop': '停止执行',
+  'workflow.interrupted': '已中断',
+  'workflow.readFailed': '无法读取这次工作流',
+  'workflow.reviewInput': '确认参数后继续，或填写拒绝原因。',
+  'workflow.noFiles': '文件会保存在技能的默认目录。',
   // 使用指引
-  'workflow.guideOpen': '什么是 Graph 模式？怎么用？',
-  'workflow.guideTitle': 'Workflow（Graph 模式）使用指引',
+  'workflow.guideOpen': '如何编排和运行工作流？',
+  'workflow.guideTitle': '工作流使用说明',
   'workflow.collapse': '收起',
   'workflow.guideDiffTitle': '和「对话」模式的区别',
   'workflow.guideDiffA': '：对话里 Agent 自主决定下一步（自由但每次路径可能不同）；Workflow 把步骤',
@@ -26,12 +45,12 @@ export const zh: Record<string, string> = {
   'workflow.guideResumeC': '，只有未完成的继续执行。',
   // 页头 / 中断恢复条
   'workflow.subtitle': 'Graph 模式 — 确定性 DAG · 节点级审批 · 断点恢复',
-  'workflow.resumableDetected': '检测到 {n} 个因服务重启中断的 graph run（已完成节点不会重跑）',
+  'workflow.resumableDetected': '有 {n} 个工作流中断，可从存档恢复。',
   'workflow.resume': '恢复',
   // YAML 编辑器
-  'workflow.yamlTitle': 'Graph YAML（草稿自动保存）',
+  'workflow.yamlTitle': '工作流定义 · YAML 草稿自动保存',
   'workflow.validate': '校验',
-  'workflow.validateOk': '✓ 校验通过 · 拓扑序: {order}',
+  'workflow.validateOk': '校验通过，执行顺序为 {order}',
   'workflow.defaultYaml': `name: my-workflow
 description: 示例：读取网页并总结（替换为你的技能编排）
 max_parallel: 2
@@ -47,27 +66,27 @@ nodes:
     type: skill
     skill: summarize-document
     input:
-      text: "\${{ nodes.read.outputs.text }}"
+      text: "\${{ nodes.read.outputs.content }}"
     retries: 1
 edges:
   - { from: read, to: summarize }
 `,
   // 运行面板
-  'workflow.run': '运行',
-  'workflow.goalPlaceholder': '目标描述（AI 编排必填；运行时可选）',
-  'workflow.runInputPlaceholder': '运行输入 JSON（可选，覆盖 graph 里的 input 默认值），如 {"url": "https://..."}',
-  'workflow.artifactDir': '产物目录',
-  'workflow.wsTemp': '系统临时目录（不保存）',
+  'workflow.run': '运行设置',
+  'workflow.goalPlaceholder': '描述目标，或直接运行左侧工作流',
+  'workflow.runInputPlaceholder': '可选，输入 JSON 对象以覆盖默认参数',
+  'workflow.artifactDir': '文件保存到',
+  'workflow.wsTemp': '技能默认目录',
   'workflow.wsOption': '工作区 · {name}',
-  'workflow.wsHint': '文档等产物将保存到所选工作区文件夹（可在资源管理器中直接打开）',
+  'workflow.wsHint': '本次生成的文件将保存在所选工作区。',
   'workflow.aiCompose': 'AI 编排',
-  'workflow.runGraph': '运行 Graph',
+  'workflow.runGraph': '运行工作流',
   'workflow.cancel': '取消',
   // 运行态
-  'workflow.nodePreview': '节点预览: {nodes}',
+  'workflow.nodePreview': '节点  {nodes}',
   'workflow.noNodes': '（未识别到节点）',
   'workflow.connected': '● 已连接',
-  'workflow.connecting': '○ 连接中…',
+  'workflow.connecting': '正在连接…',
   'workflow.running': '运行中',
   'workflow.runFailedTitle': 'Graph 执行失败：',
   'workflow.nodePrefix': '节点 ',
@@ -78,11 +97,11 @@ edges:
   'workflow.approvalWaiting': ' 等待审批 — 可修改参数后通过（也可到「审批中心」处理）',
   'workflow.approve': '通过并继续',
   'workflow.reject': '拒绝',
-  'workflow.rejectReasonPlaceholder': '拒绝理由（可选）——会告诉模型为什么被拒、该怎么改',
+  'workflow.rejectReasonPlaceholder': '拒绝原因（可选）',
   // 错误提示（页面内错误框）
   'workflow.errGoalRequired': '请先在运行面板填写目标描述',
   'workflow.errCompileFailed': 'AI 编排失败: {msg}',
-  'workflow.errRunInputJson': '运行输入不是合法 JSON',
+  'workflow.errRunInputJson': '运行参数须为 JSON 对象',
   'workflow.errCreateFailed': '创建失败',
-  'workflow.errParamJson': '参数 JSON 不合法',
+  'workflow.errParamJson': '请输入完整的 JSON 对象',
 };

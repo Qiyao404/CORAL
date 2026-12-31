@@ -1,12 +1,17 @@
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
-import { mkdtempSync, rmSync, mkdirSync } from 'fs';
+import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
+import { mkdtempSync, rmSync, mkdirSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
+import { zh } from '../../../../web/src/i18n/zh.workflow';
+import { en } from '../../../../web/src/i18n/en.workflow';
+import { parseAndValidateGraphYaml } from '../../kernel/graph/dsl.js';
 
 const tmp = mkdtempSync(join(tmpdir(), 'coral-grs-'));
 process.env.DATABASE_PATH = join(tmp, 'graph.db');
 
+const { eventBus } = await import('../../event/event-bus.js');
 const { GraphRunService } = await import('../graph-run-service.js');
+const { WorkspaceService } = await import('../workspace-service.js');
 const { RunStore } = await import('../../store/run-store.js');
 const { RunEventStore } = await import('../../store/run-event-store.js');
 const { CheckpointStore } = await import('../../store/checkpoint-store.js');
@@ -78,6 +83,23 @@ async function waitForTerminal(runId: string, timeoutMs = 5000): Promise<string>
 }
 
 describe('GraphRunService — 接线与生命周期（M2-4/M2-5）', () => {
+  it.each([['中文', zh], ['英文', en]] as const)('%s内置网页摘要示例把读取结果传给摘要技能', async (_, messages) => {
+    const parsed = parseAndValidateGraphYaml(messages['workflow.defaultYaml']);
+    expect(parsed.ok).toBe(true);
+    const url = 'https://example.com/brief';
+    const content = '这是测试页面的正文。';
+    const before = stub.calls.length;
+    stub.behaviors.set('web-reader', () => ({ success: true, data: { content } }));
+    try {
+      const { runId } = svc.startGraphRun({ goal: '网页摘要', graph: parsed.graph!, input: { url } });
+      expect(await waitForTerminal(runId)).toBe('completed');
+      const calls = stub.calls.slice(before);
+      expect(calls[0]).toMatchObject({ skill: 'web-reader', input: { url } });
+      expect(calls[1]).toMatchObject({ skill: 'summarize-document', input: { text: content } });
+      expect(eventStore.listByRun(runId).some(e => e.type === 'graph.node_input_missing')).toBe(false);
+    } finally { stub.behaviors.delete('web-reader'); }
+  });
+
   it('完整跑通：run 行 mode=graph + graph_json、事件双写落库、checkpoint 带 graphState、finalContent 摘要', async () => {
     stub.behaviors.set('s1', () => ({ success: true, data: { v: 42 } }));
     stub.behaviors.set('s2', () => ({ success: true, data: { out: 'done' } }));
@@ -138,6 +160,55 @@ describe('GraphRunService — 接线与生命周期（M2-4/M2-5）', () => {
     const events = eventStore.listByRun(runId, 0, 500);
     expect(events.some(e => e.type === 'node.approval_required')).toBe(true);
     expect(events.some(e => e.type === 'node.approval_resolved' && e.payload?.approved === true)).toBe(true);
+  });
+
+  it('同一工作流并行等待两项审批时，第一项通过后仍待处理，第二项通过才执行完', async () => {
+    const graph = {
+      name: 'two-decisions', max_parallel: 2,
+      nodes: ['first', 'second'].map(id => ({ id, type: 'skill' as const, skill: 'approve-' + id, permission: 'approval' as const })),
+      edges: [],
+    };
+    const { runId } = svc.startGraphRun({ goal: '核对两批数据', graph });
+    const pending = () => svc.listAllPendingApprovals().filter(p => p.runId === runId);
+    await vi.waitFor(() => expect(pending()).toHaveLength(2));
+    const [a, b] = pending();
+    expect(svc.resolveApproval(runId, a.approvalId, true)).toBe(true);
+    const midway = runStore.get(runId)?.status;
+    const remaining = pending().map(p => p.approvalId);
+    expect(svc.resolveApproval(runId, b.approvalId, true)).toBe(true);
+    expect(await waitForTerminal(runId)).toBe('completed');
+    expect(remaining).toEqual([b.approvalId]);
+    expect(midway).toBe('waiting_human');
+  });
+
+  it('工作流只登记当前工作区确实存在的文件，按相对路径去重并关联对应节点', async () => {
+    const dir = join(tmp, 'review');
+    mkdirSync(join(dir, 'outputs'), { recursive: true });
+    const ws = new WorkspaceService().create({ name: '复核', dir });
+    const file = join(dir, 'outputs', '报告.md');
+    writeFileSync(file, '本次生成的报告');
+    writeFileSync(join(tmp, 'elsewhere.csv'), '不属于本次交付');
+    stub.behaviors.set('report', () => ({ data: {
+      md_path: file, output_path: file, csv_path: join(tmp, 'elsewhere.csv'), json_path: join(dir, 'missing.json'),
+    } }));
+    const graph = { name: 'deliver', nodes: [{ id: 'final', type: 'skill' as const, skill: 'report' }], edges: [] };
+    const { runId } = svc.startGraphRun({ goal: '制作报告', graph, workspaceId: ws.id });
+    expect(await waitForTerminal(runId)).toBe('completed');
+    const done = eventStore.listByRun(runId, 0, 100).find(e => e.type === 'graph.node_completed');
+    expect(done?.payload.outputs.md_path).toBe(file);
+    const artifacts = eventStore.listArtifacts(runId);
+    expect(artifacts.map(e => e.payload)).toEqual([{ runId, node: 'final', name: '报告.md', rel: 'outputs/报告.md' }]);
+  });
+
+  it('工作流实时通知与历史回放共用落库的事件编号和顺序', async () => {
+    const graph = { name: 'identity', nodes: [{ id: 'single', type: 'skill' as const, skill: 'sample' }], edges: [] };
+    const { runId } = svc.startGraphRun({ goal: '核对通知', graph });
+    expect(await waitForTerminal(runId)).toBe('completed');
+    const live = eventBus.history({ taskId: runId, type: 'graph.node_completed' });
+    const saved = eventStore.listByRun(runId, 0, 100).find(e => e.type === 'graph.node_completed');
+    expect(saved?.payload.node).toBe('single');
+    expect(live).toHaveLength(1);
+    expect(live[0].payload).toMatchObject({ __runEventId: saved!.eventId, __runSeq: saved!.seq });
   });
 
   it('M2-4 审批拒绝：节点 failed → run failed', async () => {

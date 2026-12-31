@@ -1,199 +1,142 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { taskPath } from '../hooks/session-select';
-import { Activity, AlertTriangle, Plus, ArrowRight, Cpu, Sparkles, Workflow } from 'lucide-react';
+import { AlertTriangle, Plus, ArrowRight, Sparkles, MessageSquarePlus, Cpu, FolderOpen } from 'lucide-react';
 import { api } from '../api/client';
-import { Card, Tag, EmptyState, Skeleton } from '../components/ui';
+import { Skeleton } from '../components/ui';
 import { PendingDecisions } from '../components/PendingDecisions';
+import { TaskRow, statusLabels, type TaskSummary } from '../components/TaskRow';
 import { useI18n } from '../i18n';
 
 interface Stats {
   tasks: { total: number; byStatus: Record<string, number>; successRate: number };
   agents: { total: number; byStatus: Record<string, number> };
   skills: { total: number; available: number; domains: string[] };
-  system: { demoMode: boolean; uptime: number };
+  system: { demoMode: boolean; uptime: number; hasApiKey?: boolean };
 }
 
-const statusLabels: Record<string, string> = {
-  paused: 'tasks.statusPaused', created: 'dashboard.statusCreated', planning: 'dashboard.statusPlanning', executing: 'dashboard.statusExecuting',
-  completed: 'dashboard.statusCompleted', failed: 'dashboard.statusFailed', cancelled: 'dashboard.statusCancelled',
-  waiting_human: 'dashboard.statusWaitingHuman', pending: 'dashboard.statusPending', running: 'dashboard.statusRunning', suspended: 'dashboard.statusSuspended',
-};
-
-const statusVariant: Record<string, 'default' | 'success' | 'warn' | 'danger' | 'info' | 'brand'> = {
-  paused: 'warn', created: 'default', planning: 'info', executing: 'info',
-  completed: 'success', failed: 'danger', cancelled: 'default',
-  waiting_human: 'warn', pending: 'default', running: 'info', suspended: 'warn',
-};
-
-function StatCard({ title, value, subtitle, icon, accent }: { title: string; value: string | number; subtitle?: string; icon: React.ReactNode; accent?: string }) {
+function Overview({ stats, configuring }: { stats: Stats; configuring: boolean }) {
+  const { t } = useI18n();
+  const { tasks, skills, agents } = stats;
   return (
-    <Card className="glass-hover">
-      <div className="flex items-start justify-between">
-        <div>
-          <p className="text-sm text-fg-muted mb-1">{title}</p>
-          <p className={`text-3xl font-heading font-bold ${accent || 'text-fg-primary'}`}>{value}</p>
-          {subtitle && <p className="text-xs text-fg-muted mt-1">{subtitle}</p>}
+    <aside className="work-overview">
+      <h2>{t(tasks.total ? 'dashboard.summary' : 'dashboard.setup')}</h2>
+      {!tasks.total && <div className="mt-3">
+        {!configuring && <Link to="/settings?section=models" className="flex items-center gap-2 py-3 text-sm hover:text-brand">
+          <Cpu className="w-4 h-4 text-fg-muted" />{t('settings.llm.title')}<ArrowRight className="ml-auto w-3.5 h-3.5" />
+        </Link>}
+        <Link to="/settings?section=workspaces" className="flex items-center gap-2 py-3 text-sm hover:text-brand">
+          <FolderOpen className="w-4 h-4 text-fg-muted" />{t('settings.section.workspaces')}<ArrowRight className="ml-auto w-3.5 h-3.5" />
+        </Link>
+      </div>}
+      {tasks.total > 0 && <>
+        <div className="flex items-start gap-8 py-5">
+          <Link to="/tasks" className="hover:text-brand">
+            <span className="text-fg-muted text-xs">{t('dashboard.totalTasks')}</span>
+            <strong className="block text-2xl mt-1">{tasks.total}</strong>
+          </Link>
+          <Link to="/tasks?status=completed" className="hover:text-brand">
+            <span className="text-fg-muted text-xs">{t('dashboard.successRate')}</span>
+            <strong className="block text-2xl mt-1">{tasks.successRate}%</strong>
+          </Link>
         </div>
-        <div className="text-fg-muted">{icon}</div>
-      </div>
-    </Card>
+        <div className="pb-4 mb-3 border-b border-glass-border">
+          {Object.entries(tasks.byStatus).map(([status, count]) => (
+            <Link key={status} to={'/tasks?status=' + encodeURIComponent(status)}
+              className="flex items-center gap-3 py-2 text-[13px] text-fg-secondary hover:text-brand">
+              {t(statusLabels[status] || status)}
+              <div className="flex-1 h-1 rounded-full bg-bg-elev overflow-hidden">
+                <div className="h-full rounded-full bg-brand/70" style={{ width: (count / tasks.total) * 100 + '%' }} />
+              </div>
+              {count}
+            </Link>
+          ))}
+        </div>
+      </>}
+      <Link to="/skills" className="flex items-center gap-2 text-sm py-3 hover:text-brand">
+        <Sparkles className="w-4 h-4 text-fg-muted" />
+        {t(tasks.total ? 'dashboard.registeredSkills' : 'dashboard.openSkills')}
+        <span className="ml-auto">{skills.available}</span><ArrowRight className="w-3.5 h-3.5" />
+      </Link>
+      <p className="text-xs text-fg-muted">{t('dashboard.domainCount', { n: skills.domains.length })}</p>
+      {agents.total > 0 && <div className="flex flex-wrap justify-between gap-2 mt-5 text-xs text-fg-muted">
+        <span>{t('dashboard.agentInstances')} {agents.total}</span>
+        <span>{t('dashboard.runningCount', { n: agents.byStatus.running || 0 })}</span>
+      </div>}
+    </aside>
   );
 }
 
 export default function DashboardPage() {
   const { t } = useI18n();
-  const [stats, setStats] = useState<Stats | null>(null);
-  const [recentTasks, setRecentTasks] = useState<any[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState(false);
-
+  const [stats, setStats] = useState<Stats>();
+  const [recent, setRecent] = useState<TaskSummary[]>();
+  const [statsError, setStatsError] = useState(false);
+  const [recentError, setRecentError] = useState(false);
   const sequence = useRef(0);
   const load = () => {
     const request = ++sequence.current;
-    Promise.all([api.stats(), api.listTasks({ limit: 5 })])
-      .then(([next, recent]) => {
-        if (request !== sequence.current) return;
-        setStats(next);
-        setRecentTasks(recent?.items ?? []);
-        setError(false);
-      })
-      .catch(() => { if (request === sequence.current) setError(true); })
-      .finally(() => { if (request === sequence.current) setLoading(false); });
+    api.stats().then(next => {
+      if (request !== sequence.current) return;
+      setStats(next);
+      setStatsError(false);
+    }).catch(() => { if (request === sequence.current) setStatsError(true); });
+    api.listTasks({ limit: 8 }).then(next => {
+      if (request !== sequence.current) return;
+      setRecent(next.items);
+      setRecentError(false);
+    }).catch(() => { if (request === sequence.current) setRecentError(true); });
   };
-
   useEffect(() => {
     load();
-    // 控制台同步：10s 轮询刷新统计与最近任务
     const timer = setInterval(load, 10000);
     return () => { sequence.current++; clearInterval(timer); };
   }, []);
 
-  if (loading) {
-    return (
-      <div className="p-8 max-w-7xl mx-auto">
-        <Skeleton height="h-8" width="w-64" className="mb-2" />
-        <Skeleton height="h-4" width="max-w-96" className="mb-8" />
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4 mb-8">
-          {[1,2,3,4].map(i => <Skeleton key={i} height="h-28" />)}
-        </div>
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-          <Skeleton height="h-64" />
-          <Skeleton height="h-64" />
-        </div>
-      </div>
-    );
-  }
-
+  const start = <Link to="/chat?new=1" className="new-task-link"><Plus className="w-4 h-4" />{t('tasks.newTask')}</Link>;
+  const empty = recent?.length === 0 && !recentError;
+  const configuring = empty && !stats?.system.demoMode && stats?.system.hasApiKey === false;
   return (
-    <div className="p-8 max-w-7xl mx-auto animate-fade-in-up">
-      <div className="mb-6 flex items-center justify-between gap-4">
-        <div>
-        <h1 className="text-2xl font-heading font-bold text-fg-primary">{t('dashboard.title')}</h1>
-        <p className="text-sm text-fg-muted mt-1">{t('dashboard.subtitle')}</p>
-        </div>
-        <Link to="/chat?new=1" className="new-task-link"><Plus className="w-4 h-4" />{t('tasks.newTask')}</Link>
-      </div>
-
-      {error && <div role="alert" className="mb-5 px-4 py-3 bg-status-warn/10 text-status-warn text-sm rounded-xl">
-        {t('tasks.loadFailed')}
-        <button className="ml-3 underline cursor-pointer" onClick={load}>{t('tasks.retry')}</button>
-      </div>}
-      {stats && <>
-      {stats.system.demoMode && (
-        <div className="mb-6 p-4 glass border border-status-warn/30 rounded-xl flex items-start gap-3">
-          <AlertTriangle className="w-5 h-5 text-status-warn mt-0.5" />
-          <p className="text-status-warn text-sm font-medium">
-            {t('dashboard.demoPrefix')}<b>{t('dashboard.demoMode')}</b>{t('dashboard.demoMid')}<code className="font-mono">mock: true</code>{t('dashboard.demoSuffix')}
-          </p>
-        </div>
-      )}
-
-      {/* 等你拍板（2026-12-25）：等你审批 / 等你回答 / 等你裁决 / 触发器失败，列在一处；没事的时候不显示 */}
+    <div className="work-page">
+      <header className="work-heading">
+        <h1>{t('dashboard.title')}</h1>
+        {!empty && start}
+      </header>
+      {stats?.system.demoMode && <p className="flex items-center gap-2 text-status-warn text-sm mb-6">
+        <AlertTriangle className="w-4 h-4 shrink-0" />{t('dashboard.demo')}
+      </p>}
       <PendingDecisions />
-      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4 mb-8">
-        <StatCard title={t('dashboard.totalTasks')} value={stats?.tasks.total || 0} subtitle={t('dashboard.allTasks')} icon={<Workflow className="w-6 h-6" />} />
-        <StatCard
-          title={t('dashboard.successRate')}
-          value={`${stats?.tasks.successRate || 0}%`}
-          accent={stats?.tasks.successRate && stats.tasks.successRate >= 80 ? 'text-status-success' : 'text-status-warn'}
-          icon={<Activity className="w-6 h-6" />}
-        />
-        <StatCard
-          title={t('dashboard.registeredSkills')}
-          value={stats?.skills.available || 0}
-          subtitle={t('dashboard.domainCount', { n: stats?.skills.domains?.length || 0 })}
-          icon={<Sparkles className="w-6 h-6" />}
-        />
-        <StatCard
-          title={t('dashboard.agentInstances')}
-          value={stats?.agents.total || 0}
-          subtitle={t('dashboard.runningCount', { n: stats?.agents.byStatus?.running || 0 })}
-          icon={<Cpu className="w-6 h-6" />}
-        />
-      </div>
-
-      <div className="grid grid-cols-[2fr_3fr] gap-6 items-start">
-        <Card>
-          <h2 className="font-heading font-semibold text-fg-primary mb-4">{t('dashboard.statusDistribution')}</h2>
-          <div className="space-y-3">
-            {Object.entries(stats?.tasks.byStatus || {}).map(([status, count]) => (
-              <Link key={status} to={'/tasks?status=' + encodeURIComponent(status)}
-                className="grid grid-cols-[5rem_1fr_auto_auto] items-center gap-3 p-2 rounded-lg hover:bg-bg-elev/40">
-                <span className="text-sm text-fg-secondary">{t(statusLabels[status] || status)}</span>
-                <div className="h-1.5 rounded-full bg-bg-elev overflow-hidden">
-                  <div className="h-full bg-brand/60 rounded-full" style={{ width: (count / stats.tasks.total) * 100 + '%' }} />
-                </div>
-                <span className="text-sm font-medium text-fg-primary tabular-nums">{count}</span>
-                <ArrowRight className="w-3.5 h-3.5 text-fg-muted" />
+      {(recentError || statsError) && <div role="alert" className="work-error">
+        {statsError && t('dashboard.statsFailed')}
+        {recentError && t(recent ? 'tasks.refreshFailed' : 'tasks.loadFailed')}
+        <button onClick={load}>{t('tasks.retry')}</button>
+      </div>}
+      <div className="overview-grid">
+        <section className="min-w-0">
+          {empty ? (
+            <div className="py-12">
+              {configuring ? <Cpu className="w-7 h-7 text-brand mb-5" /> : <MessageSquarePlus className="w-7 h-7 text-brand mb-5" />}
+              <h2 className="!text-xl">{t(configuring ? 'dashboard.modelTitle' : 'dashboard.emptyTitle')}</h2>
+              <p className="text-sm text-fg-secondary mt-2 mb-6 max-w-lg leading-relaxed">{t(configuring ? 'dashboard.modelHint' : 'dashboard.emptyDesc')}</p>
+              {configuring ? <div className="flex gap-6 items-center">
+                <Link className="new-task-link" to="/settings?section=models">{t('dashboard.setModel')}<ArrowRight className="w-4 h-4" /></Link>
+                <Link to="/chat?new=1" className="text-sm text-fg-secondary hover:text-brand">{t('tasks.newTask')}</Link>
+              </div> : start}
+            </div>
+          ) : <>
+            <div className="flex items-center justify-between mb-4">
+              <h2>{t('dashboard.recentTasks')}</h2>
+              <Link to="/tasks" className="inline-flex items-center gap-2 text-[13px] text-fg-secondary hover:text-brand">
+                {t('dashboard.viewAll')}<ArrowRight className="w-3.5 h-3.5" />
               </Link>
-            ))}
-            {Object.keys(stats?.tasks.byStatus || {}).length === 0 && (
-              <EmptyState title={t('dashboard.noTaskDataTitle')} description={t('dashboard.noTaskDataDesc')} />
-            )}
-          </div>
-        </Card>
-
-        <Card>
-          <div className="flex items-center justify-between mb-4">
-            <h2 className="font-heading font-semibold text-fg-primary">{t('dashboard.recentTasks')}</h2>
-            <Link to="/tasks" className="text-xs text-brand hover:text-brand-hover flex items-center gap-1 cursor-pointer">
-              {t('dashboard.viewAll')} <ArrowRight className="w-3 h-3" />
-            </Link>
-          </div>
-          <div className="space-y-2">
-            {recentTasks.map((task: any) => (
-              <Link
-                key={task.taskId}
-                to={taskPath(task)}
-                className="block p-3 rounded-lg hover:bg-bg-elev/40 transition-colors cursor-pointer"
-              >
-                <div className="flex items-center justify-between gap-3">
-                  <p className="text-sm text-fg-primary truncate flex-1">{task.goal}</p>
-                  <Tag variant={statusVariant[task.status] || 'default'}>
-                    {t(statusLabels[task.status] || task.status)}
-                  </Tag>
-                </div>
-                <p className="text-xs text-fg-muted mt-1">
-                  {new Date(task.createdAt).toLocaleString('zh-CN')}
-                </p>
-              </Link>
-            ))}
-            {recentTasks.length === 0 && (
-              <EmptyState
-                title={t('dashboard.emptyTitle')}
-                description={t('dashboard.emptyDesc')}
-                action={
-                  <Link to="/chat?new=1" className="text-brand hover:text-brand-hover text-sm cursor-pointer underline">
-                    {t('dashboard.goChat')}
-                  </Link>
-                }
-              />
-            )}
-          </div>
-        </Card>
+            </div>
+            <div className="task-list">
+              {!recent && !recentError && [1,2,3].map(i => <Skeleton key={i} height="h-12" className="my-4" />)}
+              {recent?.map(task => <TaskRow key={task.taskId} task={task} />)}
+            </div>
+          </>}
+        </section>
+        {stats && <Overview stats={stats} configuring={configuring} />}
       </div>
-      </>}
     </div>
   );
 }

@@ -15,6 +15,7 @@ import {
   deleteLlmConfig,
   getActiveLlmConfig,
   listLlmConfigs,
+  maskApiKey,
   saveLlmConfig,
 } from '../services/llm-config-service.js';
 
@@ -44,7 +45,7 @@ export function registerSystemRoutes(
       port: platformConfig.port,
       llmBaseUrl: runtime.baseUrl,
       llmModel: runtime.model,
-      llmApiKey: activeConfig.apiKey.replace(/.(?=.{4})/g, '*'),
+      llmApiKey: maskApiKey(activeConfig.apiKey),
       llmProfileId: activeConfig.profileId,
       llmProfileName: activeConfig.name,
       llmProvider: activeConfig.provider ?? 'openai-compat',
@@ -107,6 +108,7 @@ export function registerSystemRoutes(
 
       return {
         success: true,
+        savedProfileId: saved.profileId,
         activeProfileId: getActiveLlmConfig().profileId,
         items: listLlmConfigs(),
       };
@@ -187,6 +189,7 @@ export function registerSystemRoutes(
       },
       system: {
         demoMode: platformConfig.demoMode,
+        ...(total === 0 && includeRuns ? { hasApiKey: Boolean(getActiveLlmConfig().apiKey) } : {}),
         uptime: process.uptime(),
       },
     };

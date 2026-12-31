@@ -7,6 +7,7 @@ import {
   Clock,
   PlayCircle,
   PauseCircle,
+  ArrowRightCircle,
   X,
 } from 'lucide-react';
 
@@ -144,6 +145,9 @@ export function ProgressBar({
 const STATUS_ICONS: Record<string, ReactNode> = {
   pending: <Clock className="w-4 h-4 text-status-pending" />,
   running: <PlayCircle className="w-4 h-4 text-status-info animate-pulse" />,
+  waiting_human: <PauseCircle className="w-4 h-4 text-status-warn" />,
+  skipped: <ArrowRightCircle className="w-4 h-4 text-fg-muted" />,
+  interrupted: <AlertTriangle className="w-4 h-4 text-status-warn" />,
   suspended: <PauseCircle className="w-4 h-4 text-status-warn" />,
   completed: <CheckCircle2 className="w-4 h-4 text-status-success" />,
   failed: <XCircle className="w-4 h-4 text-status-danger" />,

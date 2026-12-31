@@ -25,6 +25,7 @@ import { ErrorBoundary } from './components/ErrorBoundary';
 import { useTheme } from './contexts/ThemeContext';
 import { useI18n } from './i18n';
 import { api } from './api/client';
+import { TaskFinder } from './components/TaskFinder';
 import { ModelPicker } from './components/ModelPicker';
 
 const DashboardPage = lazy(() => import('./pages/DashboardPage'));
@@ -41,16 +42,16 @@ const SkillBuilderPage = lazy(() => import('./pages/SkillBuilderPage'));
 const HooksPage = lazy(() => import('./pages/HooksPage'));
 
 const NAV_KEYS = [
+  { path: '/', key: 'app.nav.dashboard', icon: LayoutDashboard },
   { path: '/chat', key: 'app.nav.chat', icon: MessageSquare },
   { path: '/tasks', key: 'app.nav.tasks', icon: ListChecks },
   { path: '/approvals', key: 'app.nav.approvals', icon: ShieldAlert },
-  { path: '/', key: 'app.nav.dashboard', icon: LayoutDashboard },
   { path: '/skills', key: 'app.nav.skills', icon: Sparkles },
   { path: '/skill-builder', key: 'app.nav.skillBuilder', icon: Wand2 },
-  { path: '/workflows', label: 'Workflow', icon: GitBranch },
+  { path: '/workflows', key: 'app.nav.workflow', icon: GitBranch },
   { path: '/connectors', key: 'app.nav.connectors', icon: Plug },
   { path: '/hooks', key: 'app.nav.hooks', icon: Webhook },
-  { path: '/time-travel', label: 'Time-Travel', icon: History },
+  { path: '/time-travel', key: 'app.nav.timeTravel', icon: History },
   { path: '/settings', key: 'app.nav.settings', icon: SettingsIcon },
 ];
 
@@ -125,10 +126,11 @@ function Sidebar({ wsConnected, runningTasks }: ReturnType<typeof useGlobalStrea
           {rail ? <PanelLeftOpen className="w-4 h-4" /> : <PanelLeftClose className="w-4 h-4" />}
         </button>
       </div>
+      <TaskFinder />
       <nav id="main-nav" aria-label={t('app.mainNav')} className="flex-1 p-2 space-y-1 overflow-y-auto">
         {NAV_KEYS.map(item => {
           const Icon = item.icon;
-          const name = item.label ?? t(item.key!);
+          const name = t(item.key);
           const isActive = item.path === '/'
             ? location.pathname === '/'
             : location.pathname.startsWith(item.path);
@@ -139,7 +141,8 @@ function Sidebar({ wsConnected, runningTasks }: ReturnType<typeof useGlobalStrea
               aria-current={isActive ? 'page' : undefined}
               aria-label={name}
               title={name}
-              className={`relative flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm nav-item cursor-pointer ${
+              data-section={item.path === '/skills' || item.path === '/settings' ? 'start' : undefined}
+              className={`relative flex items-center gap-3 px-3 py-2 rounded-lg text-sm nav-item cursor-pointer ${
                 isActive
                   ? 'bg-brand/10 text-brand font-medium'
                   : 'text-fg-secondary hover:bg-bg-raise hover:text-fg-primary'
@@ -179,7 +182,7 @@ export function Layout() {
       {/* 对话页自己一屏高、内部各自滚动：主区域在对话页上不可滚动，页面整体永远不会被滚走 */}
       <main className={`flex-1 min-w-0 h-dvh ${chat ? 'overflow-hidden' : 'overflow-auto'}`}>
         <ErrorBoundary>
-          <Suspense fallback={<div role="status" className="p-16 text-sm text-fg-muted">{t('chat.loadingEvents')}</div>}>
+          <Suspense fallback={<div role="status" className="p-16 text-sm text-fg-muted">{t('app.loading')}</div>}>
             {(chat || keepChat) && <div hidden={!chat}><ChatPage visible={chat} onRetain={setKeepChat} /></div>}
             {!chat && <Routes>
               <Route path="/" element={<DashboardPage />} />

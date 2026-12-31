@@ -13,22 +13,29 @@ export function ModelPicker() {
   const [profiles, setProfiles] = useState<Configs>();
   const [switching, setSwitching] = useState(false);
   useEffect(() => {
-    let active = true;
+    let cancelled = false;
+    const changed = (e: Event) => {
+      cancelled = true;
+      setProfiles((e as CustomEvent<Configs>).detail);
+    };
+    window.addEventListener('coral:models-changed', changed);
     const load = async () => {
       try {
         const result = await api.listLlmConfigs();
-        if (active) setProfiles(result);
+        if (!cancelled) setProfiles(result);
       } catch { /* 网络不可用时不显示过期配置 */ }
     };
     void load();
-    return () => { active = false; };
+    return () => { cancelled = true; window.removeEventListener('coral:models-changed', changed); };
   }, []);
 
   const switchTo = async (id: string) => {
     if (switching) return;
     setSwitching(true);
-    try { setProfiles(await api.activateLlmConfig(id)); }
-    catch (err: any) { alert(t('app.model.switchFailed') + ' · ' + err.message); }
+    try {
+      const detail = await api.activateLlmConfig(id);
+      window.dispatchEvent(new CustomEvent('coral:models-changed', { detail }));
+    } catch (err: any) { alert(t('app.model.switchFailed') + ' · ' + err.message); }
     finally { setSwitching(false); }
   };
 

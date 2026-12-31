@@ -45,7 +45,12 @@ const engine = new RunEngine({
   checkpointStore: new CheckpointStore(),
 });
 const app = Fastify();
-registerRunRoutes(app, engine);
+const { GraphRunService } = await import('../../services/graph-run-service.js');
+const graphs = new GraphRunService({
+  skillExecutor: new SkillExecutor(skillRegistry), skillRegistry, runStore: engine.store,
+  eventStore: engine.events, checkpointStore: new CheckpointStore(),
+});
+registerRunRoutes(app, engine, graphs);
 registerTaskRoutes(app, {} as any, {} as any, engine);
 registerSystemRoutes(app, skillRegistry);
 await app.ready();
@@ -76,6 +81,73 @@ afterAll(async () => {
   await app.close();
   closeDb();
   rmSync(tmp, { recursive: true, force: true });
+});
+
+describe('启动任务 · 同一次发送可以重试', () => {
+  const send = (key: string | undefined, payload: Record<string, unknown>) => app.inject({
+    method: 'POST', url: '/api/runs', payload, headers: key ? { 'idempotency-key': key } : {},
+  });
+  const payload = { sessionId: 'retry', goal: '生成清单' };
+
+  it('重复投递只创建一条记录；重新连接也能找回；换请求内容拒绝；删除后不残留', async () => {
+    const key = 'send-again-a';
+    const results = await Promise.all([send(key, payload), send(key, payload)]);
+    try {
+      const first = results.find(r => r.statusCode === 201)!;
+      expect(first.json().sessionId).toBe('retry');
+      const runId = first.json().runId;
+      expect(results.map(r => r.statusCode).sort()).toEqual([200, 201]);
+      expect(results.map(r => r.json().runId)).toEqual([runId, runId]);
+      await Promise.all((engine as any).executions.values());
+      expect(engine.store.list({ sessionId: 'retry' }).total).toBe(1);
+      const reopened = Fastify();
+      registerRunRoutes(reopened, engine);
+      try {
+        const replay = await reopened.inject({ method: 'POST', url: '/api/runs',
+          headers: { 'idempotency-key': key }, payload: { goal: payload.goal, sessionId: 'retry' } });
+        expect(replay.statusCode).toBe(200);
+        expect(replay.json()).toMatchObject({ runId, status: 'completed', sessionId: 'retry' });
+      } finally { await reopened.close(); }
+      const conflict = await send(key, { ...payload, answerMode: 'quick' });
+      expect(conflict.statusCode).toBe(409);
+      expect(engine.store.list({ sessionId: 'retry' }).total).toBe(1);
+      expect(engine.store.delete(runId)).toBe(true);
+      const fresh = await send(key, payload);
+      expect(fresh.statusCode).toBe(201);
+      expect(fresh.json().runId).not.toBe(runId);
+    } finally {
+      await Promise.all((engine as any).executions.values());
+      engine.store.deleteSession('retry');
+    }
+  });
+
+  it('无编号的旧调用仍可连发，不同编号不合并，非法编号不启动，校验未通过不占号', async () => {
+    try {
+      expect((await send('bad request', payload)).statusCode).toBe(400);
+      expect((await send('valid-1', { ...payload, workspaceId: 'missing' })).statusCode).toBe(400);
+      expect(engine.store.list({ sessionId: 'retry' }).total).toBe(0);
+      for (const key of [undefined, undefined, 'valid-1', 'valid-2']) {
+        expect((await send(key, payload)).statusCode).toBe(201);
+      }
+      expect(engine.store.list({ sessionId: 'retry' }).total).toBe(4);
+    } finally {
+      await Promise.all((engine as any).executions.values());
+      engine.store.deleteSession('retry');
+    }
+  });
+
+  it('工作流也按发送编号去重，换成对话不能拿走同一编号', async () => {
+    const body = { ...payload, mode: 'graph', graph: 'name: test\nnodes:\n  - { id: first, type: skill, skill: missing }\nedges: []' };
+    try {
+      const start = await send('graph-request', body);
+      expect(start.statusCode).toBe(201);
+      const retry = await send('graph-request', body);
+      expect(retry.statusCode).toBe(200);
+      expect(retry.json()).toMatchObject({ mode: 'graph', runId: start.json().runId });
+      expect((await send('graph-request', payload)).statusCode).toBe(409);
+      expect(engine.store.list({ sessionId: 'retry' }).total).toBe(1);
+    } finally { engine.store.deleteSession('retry'); }
+  });
 });
 
 describe('运行列表 · 自动化会话标记', () => {
@@ -128,6 +200,24 @@ describe('运行列表 · 自动化会话标记', () => {
     taskStore.delete('legacy');
   });
 
+  it('任务搜索在筛选和分页前按标题匹配，大小写无关，百分号和下划线按原文查找', async () => {
+    const url = '/api/tasks?includeRuns=true';
+    for (const [id, goal] of [['a', 'QA_100% 报告'], ['b', 'qa_100% 图表'], ['c', 'QA-1000 总表']]) {
+      store.insert({ id, goal, mode: 'graph' });
+      store.update(id, { status: id === 'b' ? 'failed' : 'completed' });
+    }
+    try {
+      expect(await collect(url)).toHaveLength(4);
+      const q = '&q=' + encodeURIComponent(' qa_100% ');
+      const res = await app.inject(url + q + '&limit=1&offset=1');
+      expect(res.statusCode).toBe(200);
+      expect(res.json()).toMatchObject({ total: 2, items: [{ taskId: 'a' }] });
+      expect((await collect(url + q + '&status=failed')).map(t => t.taskId)).toEqual(['b']);
+      expect(await collect(url + '&q=' + encodeURIComponent('评测'))).toEqual([]);
+      expect(await collect(url + '&q=' + encodeURIComponent('自己的对话'))).toMatchObject([{ taskId: started[3].runId }]);
+    } finally { for (const id of ['a', 'b', 'c']) store.delete(id); }
+  });
+
   it('状态订阅只收到任务状态通知，完整订阅保留正文与事件信息', async () => {
     const { wsMessage } = await import('../../event/event-bus.js');
     const event = { type: 'loop.delta' as const, eventId: 'e', taskId: started[3].runId,
@@ -156,6 +246,60 @@ describe('运行列表 · 自动化会话标记', () => {
       const res = await app.inject('/api/sessions/' + sessionId + '/artifacts');
       expect(res.json()).toEqual({ byRun: { [runId]: [file] }, filesByRun: { [runId]: files } });
     } finally { store.delete(runId); }
+  });
+
+  it('回溯新要求只出现一次，旧上下文由存档继承，不作为提问的一部分', async () => {
+    const source = started[3].runId;
+    const previous = store.get(source).goal;
+    const instruction = '仅列出决定，不改原文件';
+    const attached = await collect('/api/runs/' + source + '/checkpoints');
+    expect(attached.length).toBeGreaterThan(0);
+    const fromSeq = attached.at(-1).seq;
+    const response = await app.inject({ method: 'POST', url: '/api/runs/' + source + '/fork', payload: { fromSeq, instruction } });
+    expect(response.statusCode).toBe(201);
+    const { runId, sessionId } = response.json();
+    try {
+      await Promise.all((engine as any).executions.values());
+      const fork = store.get(runId);
+      expect(sessionId).not.toBe('sess_normal');
+      expect(fork.parent_run_id).toBe(source);
+      expect(fork.fork_from_seq).toBe(fromSeq);
+      expect(fork.status).toBe('completed');
+      const saved = (await collect('/api/runs/' + runId + '/checkpoints')).at(-1);
+      const questions: string[] = saved.preview.filter((m: any) => m.role === 'user').map((m: any) => m.contentPreview);
+      expect(questions).toContain(previous);
+      expect(questions.filter(q => q.includes(instruction))).toEqual([instruction]);
+      expect(fork.goal).toBe(instruction);
+      expect(store.get(source).goal).toBe(previous);
+    } finally { store.delete(runId); }
+  });
+
+  it('回溯响应带上提问与返回对话所需的标识，不能夹带完整回答', async () => {
+    const id = started[3].runId;
+    const response = (await app.inject('/api/runs/' + id + '/checkpoints')).json();
+    expect(response.source).toEqual({ id, goal: store.get(id).goal, session_id: 'sess_normal', parent_run_id: null });
+  });
+
+  it('会话跨页时仍给出最初的标题和准确的轮数，并能拿到最早的附件和交付文件', async () => {
+    const sessionId = 'history-page';
+    const ids = Array.from({ length: 203 }, (_, i) => 'history-' + i);
+    try {
+      for (const [i, id] of ids.entries()) store.insert({ id, goal: i ? '后续' : '最初的标题', mode: 'free', sessionId });
+      store.insert({ id: 'history-graph', goal: '不属于对话', mode: 'graph', sessionId });
+      const first = ids[0];
+      const file = { name: '初稿.md', rel: '资料/初稿.md' };
+      engine.events.insert({ runId: first, seq: 1, type: 'run.created', payload: { files: ['记录.txt'] } });
+      engine.events.insert({ runId: first, seq: 2, type: 'artifact', payload: file });
+      engine.events.insert({ runId: first, seq: 3, type: 'artifact', payload: file });
+      engine.events.insert({ runId: first, seq: 4, type: 'loop.delta', payload: { files: ['不要显示'] } });
+      const page = (await app.inject('/api/runs?hasSession=true&mode=free&summary=true')).json();
+      expect(page.items).toHaveLength(200);
+      expect(page.items.some((r: any) => r.id === first)).toBe(false);
+      expect(page.sessions?.[sessionId]).toEqual({ title: '最初的标题', count: 203 });
+      const res = (await app.inject('/api/sessions/' + sessionId + '/artifacts')).json();
+      expect(res.filesByRun).toEqual({ [first]: ['记录.txt'] });
+      expect(res.byRun).toEqual({ [first]: [file] });
+    } finally { for (const id of [...ids, 'history-graph']) store.delete(id); }
   });
 
   it('会话筛选先于分页，摘要不传答案，历史正文仍可单独拉取', async () => {

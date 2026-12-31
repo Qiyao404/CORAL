@@ -139,6 +139,21 @@ describe('接口：回显与校验', () => {
   const post = (payload: Record<string, unknown>) => app.inject({ method: 'POST', url: '/api/llm/configs', payload: payload as any });
   const items = async () => (await app.inject({ method: 'GET', url: '/api/llm/configs' })).json().items as Array<Record<string, any>>;
 
+  it('平台摘要与模型列表一致地隐藏短密钥，另存为备用配置时返回保存的编号', async () => {
+    const current = await post({ name: '短值校验', ...BASE, setActive: true, apiKey: 'ab12' });
+    expect(current.statusCode).toBe(200);
+    const masked = current.json().items.find((i: any) => i.isActive);
+    expect(masked.hasApiKey).toBe(true);
+    expect(masked.apiKeyMasked).toBe('****');
+    const config = (await app.inject('/api/config')).json();
+    expect(config.llmProfileId).toBe(masked.profileId);
+    expect(config.llmApiKey).toBe(masked.apiKeyMasked);
+    const spare = await post({ name: '备用配置', ...BASE, setActive: false });
+    const saved = spare.json().items.find((i: any) => i.name === '备用配置');
+    expect(spare.json().activeProfileId).toBe(masked.profileId);
+    expect(spare.json().savedProfileId).toBe(saved.profileId);
+  });
+
   it('新建后列表里能看到证书与额外字段；明文密钥不出现在响应里（照旧脱敏）', async () => {
     const res = await post({ name: '接口建的自建端点', ...BASE, caCert: TEST_CERT_PEM, extraBody: EXTRA });
     expect(res.statusCode).toBe(200);

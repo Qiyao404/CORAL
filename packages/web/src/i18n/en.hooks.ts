@@ -1,5 +1,6 @@
 /** hooks namespace (en): hooks management page */
 export const en: Record<string, string> = {
+  'hooks.confirmDelete': 'Remove this command from {event}?',
   'hooks.title': 'Hooks (External Command Guards)',
   'hooks.subtitle': 'Invoke your own external commands at 8 lifecycle points: veto tool calls, rewrite inputs, escalate to approval, bounce final answers, inject context — the runtime discipline becomes your open interface',
   'hooks.loading': 'Loading…',

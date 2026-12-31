@@ -232,8 +232,9 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ goal, constraints }),
     }),
-  listTasks: (params?: { status?: string; limit?: number; offset?: number }) => {
+  listTasks: (params?: { status?: string; limit?: number; offset?: number; q?: string }) => {
     const qs = new URLSearchParams({ includeRuns: 'true' });
+    if (params?.q) qs.set('q', params.q);
     if (params?.offset) qs.set('offset', String(params.offset));
     if (params?.status) qs.set('status', params.status);
     if (params?.limit) qs.set('limit', String(params.limit));
@@ -328,8 +329,11 @@ export const api = {
   },
 
   // ─── M1-8：v2 Runs（Free 模式 agent 会话）────────────────
-  createRun: (payload: { goal: string; sessionId?: string; workspaceId?: string; files?: string[]; continueSession?: boolean; extraSystem?: string; budget?: { maxSteps?: number; maxTokens?: number }; followUp?: { runId: string; action: 'continue' | 'revise' }; answerMode?: 'quick' | 'detailed' }) =>
-    request<any>('/runs', { method: 'POST', body: JSON.stringify(payload) }),
+  createRun: ({ requestKey, ...payload }: { requestKey?: string; goal: string; sessionId?: string; workspaceId?: string; files?: string[]; continueSession?: boolean; extraSystem?: string; budget?: { maxSteps?: number; maxTokens?: number }; followUp?: { runId: string; action: 'continue' | 'revise' }; answerMode?: 'quick' | 'detailed' }) =>
+    request<any>('/runs', {
+      method: 'POST', body: JSON.stringify(payload),
+      headers: requestKey ? { 'Idempotency-Key': requestKey } : undefined,
+    }),
   listRuns: (params?: { sessionId?: string; status?: string; mode?: 'free' | 'graph'; limit?: number; hasSession?: boolean; summary?: boolean; offset?: number }) => {
     const qs = new URLSearchParams();
     if (params?.sessionId) qs.set('sessionId', params.sessionId);
@@ -388,9 +392,10 @@ export const api = {
     }),
 
   // ─── M2：Graph 模式 ───────────────────────────────────────
-  createGraphRun: (payload: { goal: string; graph: string; input?: Record<string, any>; workspaceId?: string }) =>
+  createGraphRun: ({ requestKey, ...payload }: { requestKey?: string; goal: string; graph: string; input?: Record<string, any>; workspaceId?: string }) =>
     request<any>('/runs', {
       method: 'POST',
+      headers: requestKey ? { 'Idempotency-Key': requestKey } : undefined,
       body: JSON.stringify({ ...payload, mode: 'graph' }),
     }),
   validateGraph: (graph: string) =>
@@ -399,7 +404,7 @@ export const api = {
     request<any>('/graphs/compile', { method: 'POST', body: JSON.stringify({ goal }), timeoutMs: 180_000 }), // AI 编排含自愈重试
   listResumable: () => request<any>('/runs/graph/resumable'),
   resumeRun: (runId: string) => request<any>(`/runs/${runId}/resume`, { method: 'POST' }),
-  listPendingApprovals: () => request<any>('/approvals/pending'),
+  listPendingApprovals: (details = false) => request<any>('/approvals/pending' + (details ? '?details=true' : '')),
   /** 跨任务的待回答问题（控制台"等你拍板"）：只列"等你处理"的任务里还没答的 */
   listPendingQuestions: () => request<{ items: Array<{ runId: string; goal: string; sessionId: string | null; questionId: string; question: string; options: unknown[]; allowMultiple: boolean }> }>('/questions/pending'),
   // ─── 上下文用量 ────────────────────────────────────────────

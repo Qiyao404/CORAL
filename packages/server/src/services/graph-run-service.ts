@@ -1,6 +1,9 @@
+import { statSync } from 'node:fs';
+import { basename, relative, sep } from 'node:path';
+import { resolveWorkspacePath } from '../tools/workspace-path.js';
 import { GraphEngine, type GraphRunState, type GraphNodeDefinition } from '../kernel/graph/graph-engine.js';
 import { validateGraph, type GraphDefinition } from '../kernel/graph/dsl.js';
-import { RunStore, newRunId, type Run } from '../store/run-store.js';
+import { RunStore, newRunId, type Run, type RunRequest } from '../store/run-store.js';
 import { RunEventStore } from '../store/run-event-store.js';
 import { CheckpointStore } from '../store/checkpoint-store.js';
 import { eventBus } from '../event/event-bus.js';
@@ -96,7 +99,7 @@ export class GraphRunService {
 
   // ─── 启动 / 恢复 ─────────────────────────────────────────
 
-  startGraphRun(input: StartGraphRunInput): { runId: string; sessionId?: string } {
+  startGraphRun(input: StartGraphRunInput, request?: RunRequest): { runId: string; sessionId?: string } {
     // ESTOP 哨兵：拉闸期间拒绝一切新工作（在跑的不杀）
     if (isEstopped()) {
       throw new Error(`平台已暂停（ESTOP）：${estopReason()}。解除：coral resume 或删除 data/ESTOP 文件。`);
@@ -122,7 +125,7 @@ export class GraphRunService {
       sessionId,
       graph: graphWithInput,
       ...(workspace ? { workspaceId: workspace.id } : {}),
-    });
+    }, request);
     this.emitRunEvent(runId, 'run.created', {
       goal,
       sessionId,
@@ -299,6 +302,23 @@ export class GraphRunService {
                 ...(workspace ? { outputDir: workspace.dir } : {}),
               },
             });
+            if (workspace && r.success && r.data) {
+              // 技能返回的路径可能是绝对路径。只登记当前工作区里可下载的文件。
+              const seen = new Set<string>();
+              for (const key of ['md_path', 'csv_path', 'json_path', 'output_path']) {
+                const value = r.data[key];
+                if (typeof value !== 'string' || !value) continue;
+                const file = resolveWorkspacePath(workspace.dir, value);
+                if (!file.ok || seen.has(file.absPath)) continue;
+                try {
+                  if (!statSync(file.absPath).isFile()) continue;
+                } catch { continue; }
+                seen.add(file.absPath);
+                this.emitRunEvent(runId, 'artifact', {
+                  node: def.id, name: basename(file.absPath), rel: relative(workspace.dir, file.absPath).split(sep).join('/'),
+                });
+              }
+            }
             return {
               ok: r.success,
               outputs: r.data,
@@ -378,7 +398,7 @@ export class GraphRunService {
         goal: run?.goal ?? '',
         resolve: v => {
           const run = this.deps.runStore.get(runId);
-          if (run?.status === 'waiting_human') {
+          if (run?.status === 'waiting_human' && ![...this.pendingApprovals.values()].some(p => p.runId === runId)) {
             this.deps.runStore.update(runId, { status: 'running' });
           }
           this.emitRunEvent(runId, 'node.approval_resolved', {
@@ -428,7 +448,7 @@ export class GraphRunService {
       payload: { runId, ...payload },
     });
     try {
-      eventBus.emit(type as any, { taskId: runId, runId, ...payload });
+      eventBus.emit(type as any, { taskId: runId, runId, ...payload, __runEventId: stored.eventId, __runSeq: stored.seq });
     } catch { /* 总线异常不影响执行 */ }
   }
 

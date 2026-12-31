@@ -76,9 +76,10 @@ export function registerTaskRoutes(
 
   // 任务列表
   app.get('/api/tasks', async (request) => {
-    const { status, limit, offset, includeRuns } = request.query as any;
+    const { status, limit, offset, includeRuns, q } = request.query as any;
     if (includeRuns === 'true') {
-      return taskOverview(status, Math.max(1, Math.min(200, parseInt(limit) || 50)), Math.max(0, parseInt(offset) || 0));
+      return taskOverview(status, Math.max(1, Math.min(200, parseInt(limit) || 50)), Math.max(0, parseInt(offset) || 0),
+        typeof q === 'string' ? q.trim() : '');
     }
     let tasks = taskStore.getAll();
 

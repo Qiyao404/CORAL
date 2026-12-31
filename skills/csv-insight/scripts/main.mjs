@@ -3,7 +3,8 @@
  * M4-2 csv-insight：本地 CSV 数据画像（行列/类型/数值范围/缺失值/极值行），零依赖解析。
  */
 import { readFileSync, mkdirSync, writeFileSync } from 'node:fs';
-import { join, dirname } from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { basename, dirname, extname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { emitProgress, emitLog, emitArtifact } from '../../_lib/coral-progress.mjs';
 
@@ -22,7 +23,7 @@ if (!csvPath) {
 
 emitProgress('read', '读取 CSV', { percent: 10 });
 const base = process.env.CORAL_OUTPUT_DIR || join(dirname(fileURLToPath(import.meta.url)), '..', 'output');
-const abs = /^[a-zA-Z]:[\/]/.test(csvPath) || csvPath.startsWith('/') ? csvPath : join(base, csvPath);
+const abs = /^[a-zA-Z]:[\\/]/.test(csvPath) || csvPath.startsWith('/') ? csvPath : join(base, csvPath);
 let raw;
 try {
   raw = readFileSync(abs, 'utf-8');
@@ -85,17 +86,20 @@ const columns = header.map((name, col) => {
 
 emitProgress('write', '生成报告', { percent: 95 });
 mkdirSync(base, { recursive: true });
-const outPath = join(base, `csv-insight_${header.length}cols.md`);
+const stem = basename(csvPath, extname(csvPath)).replace(/[^\p{L}\p{N}._-]+/gu, '_').slice(0, 48) || 'csv';
+const name = `${stem}_画像_${randomUUID().slice(0, 8)}.md`;
+const outPath = join(base, name);
+const cell = s => s.replaceAll('\\', '\\\\').replaceAll('|', '\\|').replace(/[\r\n]+/g, ' ');
 writeFileSync(outPath, [
-  `# CSV 画像：${csvPath}`,
+  `# CSV 画像：${cell(basename(csvPath))}`,
   '',
   `- 数据行: ${dataRows.length} | 列数: ${header.length}`,
   '',
-  '| 列 | 类型 | 缺失 | 唯一值 | 数值范围/高频值 |',
+  '| 列 | 类型 | 缺失 | 唯一值 | 数值范围/示例值 |',
   '|---|---|---|---|---|',
-  ...columns.map(c => `| ${c.name} | ${c.type} | ${c.missing} | ${c.unique} | ${c.stats ? `${c.stats.min} ~ ${c.stats.max}（均 ${c.stats.avg}）` : c.topValues.join(' / ')} |`),
-].join('\n'), 'utf-8');
-emitArtifact(outPath.split(/[\/]/).pop(), outPath, 'markdown', { preview: `${dataRows.length} 行 × ${header.length} 列` });
+  ...columns.map(c => `| ${cell(c.name)} | ${c.type} | ${c.missing} | ${c.unique} | ${c.stats ? `${c.stats.min} ~ ${c.stats.max}（均 ${c.stats.avg}）` : cell(c.topValues.join(' / '))} |`),
+].join('\n'), { encoding: 'utf-8', flag: 'wx' });
+emitArtifact(name, outPath, 'markdown', { preview: `${dataRows.length} 行 × ${header.length} 列` });
 emitProgress('done', '完成', { percent: 100 });
 
 console.log(JSON.stringify({ ok: true, md_path: outPath, rows: dataRows.length, columns: header.length, columnStats: columns }, null, 2));

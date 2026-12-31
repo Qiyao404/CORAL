@@ -1,5 +1,6 @@
 /** hooks 命名空间（zh 权威）：钩子管理页 */
 export const zh: Record<string, string> = {
+  'hooks.confirmDelete': '确定移除 {event} 的这条命令吗？',
   'hooks.title': '钩子（外部命令守卫）',
   'hooks.subtitle': '在 8 个生命周期点调用你的外部命令：可否决工具调用、改写入参、升级审批、打回最终回答、注入上下文——把运行时纪律变成你自己的开放接口',
   'hooks.loading': '加载中…',

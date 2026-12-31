@@ -25,6 +25,6 @@ CSV 数据画像：行列/类型推断/数值范围/缺失值统计，生成 Mar
 ## 使用
 - 对话模式：直接让 agent 调用 skill_csv-insight
 - Graph 模式：节点引用 skill: csv-insight，输入按 schema 传
-- 产物落 CORAL_OUTPUT_DIR（绑工作区时即工作区目录）
+- 每次生成独立报告，保存在 CORAL_OUTPUT_DIR（绑工作区时即工作区目录）。`md_path` 为完整路径。
 
 （M4-2 内置示范技能 — 展示 @coral/progress 协议与零依赖 Node 脚本范式）

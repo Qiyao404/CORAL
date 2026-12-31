@@ -114,6 +114,14 @@ export class RunEventStore {
     return rows.map(r => this.fromRow(r));
   }
 
+  /** 直接按会话读附件与交付记录，避免分页截断和每轮两次查询。 */
+  listSessionFiles(sessionId: string): RunEvent[] {
+    const rows = this.stmt(`SELECT e.* FROM runs r JOIN events e ON e.run_id = r.id
+      WHERE r.session_id = ? AND e.type IN ('artifact', 'run.created')
+      ORDER BY e.run_id, e.seq`).all(sessionId) as RunEventRow[];
+    return rows.map(r => this.fromRow(r));
+  }
+
   /** 暂停交接只读主代理对外的文字，独立于 UI 的事件窗口。 */
   progress(runId: string): string[] {
     const rows = this.stmt(

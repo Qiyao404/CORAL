@@ -1,8 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { Inbox } from 'lucide-react';
+import { Inbox, ArrowRight } from 'lucide-react';
 import { api } from '../api/client';
-import { Card, Tag } from './ui';
 import { useI18n } from '../i18n';
 
 /**
@@ -82,31 +81,35 @@ export function PendingDecisions() {
 
   if (!data) return null;
   const sections: Array<{ source: Source; rows: Row[]; to: string | ((row: Row) => string); text: (row: Row) => string }> = [
-    { source: 'approvals', rows: data.approvals, to: '/approvals', text: p => (p.kind === 'node' ? t('dashboard.pending.node') : String(p.tool ?? p.kind ?? '')) },
+    { source: 'approvals', rows: data.approvals,
+      to: p => p.approvalId && p.goal ? '/approvals?' + new URLSearchParams({ approval: p.approvalId }) : '/approvals',
+      text: p => [p.file || (p.kind === 'node' ? t('dashboard.pending.node') : p.tool ?? p.kind), p.goal].filter(Boolean).join(' · ') },
     { source: 'questions', rows: data.questions, to: row => questionTarget({ runId: row.runId, sessionId: row.sessionId ?? null }), text: q => `${q.question}（${q.goal ?? ''}）` },
     { source: 'proposals', rows: data.proposals, to: row => proposalTarget(row.kind), text: p => `${t(p.kind === 'skill_revision' ? 'evo.kindRevision' : p.kind === 'skill_new' ? 'evo.kindNew' : p.kind === 'memory_rewrite' ? 'evo.kindMemory' : 'evo.kindProfile')}${p.skillName ? ` · ${p.skillName}` : ''}` },
-    { source: 'failures', rows: data.failures, to: '/connectors', text: e => `${e.triggerName ?? e.scheduleId}${e.detail ? `：${String(e.detail).slice(0, 120)}` : ''}` },
+    { source: 'failures', rows: data.failures, to: '/connectors?tab=triggers', text: e => `${e.triggerName ?? e.scheduleId}${e.detail ? `：${String(e.detail).slice(0, 120)}` : ''}` },
   ];
   const total = sections.reduce((n, s) => n + s.rows.length, 0);
   if (total === 0 && data.failed.length === 0) return null;
 
   return (
-    <div data-testid="pending-decisions">
-    <Card className="mb-8 border-brand/30">
-      <h2 className="font-heading font-semibold text-fg-primary mb-3 flex items-center gap-2">
+    <section className="pending-panel" data-testid="pending-decisions">
+      <h2 className="flex items-center gap-2">
         <Inbox className="w-4 h-4 text-brand" /> {t('dashboard.pending.title')}
-        {total > 0 && <Tag variant="brand">{total}</Tag>}
+        {total > 0 && <span className="text-fg-muted text-sm font-normal">{total}</span>}
       </h2>
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+      <div className="pending-list">
         {sections.filter(s => s.rows.length > 0).map(s => (
           <div key={s.source} data-testid={`pending-${s.source}`}>
-            <p className="text-xs text-fg-muted mb-1.5">{t(`dashboard.pending.${s.source}`)}<span className="ml-1">({s.rows.length})</span></p>
-            <ul className="space-y-1">
+            <p className="text-xs text-fg-muted pt-2.5">{t(`dashboard.pending.${s.source}`)}</p>
+            <ul className="min-w-0">
               {s.rows.slice(0, SHOW_PER_SECTION).map((row, i) => {
                 const to = typeof s.to === 'function' ? s.to(row) : s.to;
                 return (
                   <li key={row.approvalId ?? row.questionId ?? row.id ?? i}>
-                    <Link to={to} className="text-xs text-fg-secondary hover:text-brand cursor-pointer break-words">{s.text(row)}</Link>
+                    <Link to={to} className="flex items-center gap-3 py-2 text-sm hover:text-brand">
+                      <span className="flex-1 truncate" title={s.text(row)}>{s.text(row)}</span>
+                      <ArrowRight className="w-3.5 h-3.5 text-fg-muted" />
+                    </Link>
                   </li>
                 );
               })}
@@ -120,7 +123,6 @@ export function PendingDecisions() {
           {t('dashboard.pending.partial', { which: data.failed.map(f => t(`dashboard.pending.${f}`)).join('、') })}
         </p>
       )}
-    </Card>
-    </div>
+    </section>
   );
 }

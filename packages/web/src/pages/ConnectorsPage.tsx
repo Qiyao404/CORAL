@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import {
-  Plug, Plus, RefreshCw, Trash2, ToggleLeft, ToggleRight, Clock, Webhook,
+  Plus, RefreshCw, Trash2, ToggleLeft, ToggleRight, Clock, Webhook,
   Loader2, CheckCircle2, XCircle, AlertTriangle, Copy, HelpCircle,
 } from 'lucide-react';
 import { api } from '../api/client';
@@ -31,7 +32,7 @@ interface TriggerItem {
 /** 使用指引（用户实测反馈"看不懂怎么操作"） */
 function GuidePanel({ tab }: { tab: 'mcp' | 'triggers' }) {
   const { t } = useI18n();
-  const [open, setOpen] = useState(() => localStorage.getItem('coral.conn.guide') !== '1');
+  const [open, setOpen] = useState(false);
   if (!open) {
     return (
       <button onClick={() => setOpen(true)} className="text-xs text-fg-muted flex items-center gap-1 cursor-pointer hover:text-brand">
@@ -45,7 +46,7 @@ function GuidePanel({ tab }: { tab: 'mcp' | 'triggers' }) {
         <HelpCircle className="w-4 h-4 text-brand" />
         <span className="font-medium text-fg-primary">{tab === 'mcp' ? t('connectors.guideMcpTitle') : t('connectors.guideTriggerTitle')}</span>
         <span className="flex-1" />
-        <button onClick={() => { setOpen(false); localStorage.setItem('coral.conn.guide', '1'); }}
+        <button onClick={() => { setOpen(false); }}
           className="text-fg-muted hover:text-fg-primary cursor-pointer">{t('connectors.collapse')}</button>
       </div>
       {tab === 'mcp' ? (
@@ -68,7 +69,11 @@ function GuidePanel({ tab }: { tab: 'mcp' | 'triggers' }) {
 
 export default function ConnectorsPage() {
   const { t } = useI18n();
-  const [tab, setTab] = useState<'mcp' | 'triggers'>(localStorage.getItem('coral.connectors.tab') as any ?? 'mcp');
+  const [params, setParams] = useSearchParams();
+  const tab = (params.get('tab') ?? localStorage.getItem('coral.connectors.tab')) === 'triggers' ? 'triggers' : 'mcp';
+  const [failed, setFailed] = useState({ mcp: false, triggers: false });
+  const [ready, setReady] = useState(false);
+  const request = useRef(0);
   const [servers, setServers] = useState<McpServerItem[]>([]);
   const [triggers, setTriggers] = useState<TriggerItem[]>([]);
   const [busy, setBusy] = useState(false);
@@ -80,46 +85,45 @@ export default function ConnectorsPage() {
   useEffect(() => { localStorage.setItem('coral.connectors.tab', tab); }, [tab]);
 
   const refresh = useCallback(async () => {
-    try {
-      const [m, t] = await Promise.all([api.listMcpServers(), api.listTriggers()]);
-      setServers(m.items ?? []);
-      setTriggers(t.items ?? []);
-    } catch { /* ignore */ }
+    const seq = ++request.current;
+    const [m, tr] = await Promise.allSettled([api.listMcpServers(), api.listTriggers()]);
+    if (seq !== request.current) return;
+    if (m.status === 'fulfilled') setServers(m.value.items ?? []);
+    if (tr.status === 'fulfilled') setTriggers(tr.value.items ?? []);
+    setFailed({ mcp: m.status === 'rejected', triggers: tr.status === 'rejected' });
+    setReady(true);
   }, []);
   useEffect(() => { refresh(); }, [refresh]);
 
   const act = async (fn: () => Promise<any>) => {
+    if (busy) return false;
     setBusy(true);
+    setMsg(null);
     try {
       const r = await fn();
       if (r?.message) setMsg(r.message);
       await refresh();
+      return true;
     } catch (err: any) {
       setMsg(err.message || t('connectors.operationFailed'));
+      return false;
     } finally { setBusy(false); }
   };
 
   return (
-    <div className="p-6 max-w-4xl mx-auto space-y-4">
-      <div className="flex items-center gap-3">
-        <div className="w-10 h-10 bg-brand-soft rounded-xl flex items-center justify-center border border-brand/30">
-          <Plug className="w-5 h-5 text-brand" />
-        </div>
-        <div>
-          <h1 className="text-xl font-heading font-medium text-fg-primary">{t('connectors.title')}</h1>
-          <p className="text-xs text-fg-muted">{t('connectors.subtitle')}</p>
-        </div>
-      </div>
-
-      <div className="flex gap-2">
+    <div className="work-page tool-page">
+      <header className="work-heading"><h1>{t('connectors.title')}</h1></header>
+      <div className="task-filters !mb-0">
         {([['mcp', 'connectors.tabMcp'], ['triggers', 'connectors.tabTriggers']] as const).map(([k, label]) => (
-          <button key={k} onClick={() => setTab(k)}
-            className={`px-3 py-1.5 rounded-lg text-xs cursor-pointer border ${tab === k ? 'bg-brand text-white border-brand' : 'glass border-glass-border text-fg-secondary hover:border-brand/40'}`}>
+          <button key={k} aria-pressed={tab === k} onClick={() => { setMsg(null); setParams({ tab: k }); }}>
             {t(label)}
           </button>
         ))}
       </div>
-      {msg && <div className="text-xs text-fg-secondary glass border border-glass-border rounded-lg px-3 py-2">{msg}</div>}
+      {msg && <div role="status" className="text-sm text-fg-secondary">{msg}</div>}
+      {failed[tab] && <div role="alert" className="work-error">
+        {t('connectors.loadFailed')}<button onClick={refresh}>{t('tasks.retry')}</button>
+      </div>}
       <GuidePanel tab={tab} />
 
       {tab === 'mcp' && (
@@ -136,9 +140,11 @@ export default function ConnectorsPage() {
           {mcpClientConfig && (
             <pre className="glass border border-glass-border rounded-xl p-3 text-xs text-fg-secondary overflow-x-auto">{mcpClientConfig}</pre>
           )}
-          {showAdd && <AddMcpForm onAdd={payload => act(() => api.addMcpServer(payload)).then(() => setShowAdd(false))} />}
+          {showAdd && <fieldset disabled={busy}><AddMcpForm onAdd={async payload => {
+            if (await act(() => api.addMcpServer(payload))) setShowAdd(false);
+          }} /></fieldset>}
 
-          {servers.length === 0 && (
+          {ready && !failed.mcp && servers.length === 0 && (
             <div className="glass rounded-xl border border-glass-border p-6 text-center text-xs text-fg-muted">
               {t('connectors.mcpEmpty')}
             </div>
@@ -191,9 +197,11 @@ export default function ConnectorsPage() {
           <button onClick={() => setShowTriggerAdd(a => !a)} className="px-3 py-1.5 rounded-lg bg-brand text-white text-xs flex items-center gap-1.5 cursor-pointer hover:bg-brand-hover">
             <Plus className="w-3.5 h-3.5" /> {t('connectors.newTrigger')}
           </button>
-          {showTriggerAdd && <AddTriggerForm onAdd={payload => act(() => api.createTrigger(payload)).then(() => setShowTriggerAdd(false))} />}
+          {showTriggerAdd && <fieldset disabled={busy}><AddTriggerForm onAdd={async payload => {
+            if (await act(() => api.createTrigger(payload))) setShowTriggerAdd(false);
+          }} /></fieldset>}
 
-          {triggers.length === 0 && (
+          {ready && !failed.triggers && triggers.length === 0 && (
             <div className="glass rounded-xl border border-glass-border p-6 text-center text-xs text-fg-muted">
               {t('connectors.triggersEmpty')}
             </div>

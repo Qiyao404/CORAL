@@ -1,5 +1,12 @@
 /** tasks namespace (en) */
 export const en: Record<string, string> = {
+  'tasks.loading': 'Loading tasks…',
+  'tasks.search': 'Search task titles',
+  'tasks.reset': 'Clear filters',
+  'tasks.noMatches': 'No matching tasks',
+  'tasks.refreshFailed': 'Could not refresh. Showing previous results.',
+  'tasks.moreStatus': 'More statuses',
+  'tasks.clearQuery': 'Clear search',
   'tasks.title': 'Tasks',
   'tasks.subtitle': 'Review progress, respond to requests, or return to a conversation.',
   'tasks.newTask': 'New Task',

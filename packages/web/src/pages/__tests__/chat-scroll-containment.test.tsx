@@ -54,6 +54,32 @@ it('对话滚动区自己就是定位参照：里面的绝对定位元素归它�
   expect(viewport.classList.contains('relative')).toBe(true);
 });
 
+it('任务定位等到历史轮次出现，定位后再来新内容不抢位置', async () => {
+  const show = (ready: boolean) => act(async () => root.render(
+    <ConversationScroll runId="now" targetRunId="early">
+      {ready && <div data-turn="early">要找的段落</div>}
+      <div>当前回复</div>
+    </ConversationScroll>,
+  ));
+  await show(false);
+  const viewport = mount.querySelector<HTMLElement>('.chat-scroll')!;
+  expect(viewport.querySelector('[data-turn]')).toBeNull();
+  Object.defineProperties(viewport, { scrollHeight: { value: 1800 }, clientHeight: { value: 700 } });
+  const positions = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+    return new DOMRect(0, this.dataset.turn ? 360 : 40, 400, 60);
+  });
+  try {
+    await show(true);
+    expect(viewport.textContent).toContain('要找的段落');
+    expect(viewport.scrollTop).toBe(300);
+    viewport.scrollTop = 128;
+    await act(async () => { viewport.dispatchEvent(new Event('scroll')); });
+    await show(true);
+    expect(viewport.scrollTop).toBe(128);
+    expect(mount.textContent).toContain('chat.latest');
+  } finally { positions.mockRestore(); }
+});
+
 /** 页面都是按需加载的：渲染后等它加载完再断言 */
 async function renderAt(path: string, ready: string) {
   await act(async () => root.render(<MemoryRouter initialEntries={[path]}><ThemeProvider><Layout /></ThemeProvider></MemoryRouter>));

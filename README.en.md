@@ -225,9 +225,9 @@ Open the Chat page, describe a goal in one sentence, and the agent works autonom
 - **Self-evolution**: post-run distillation drafts skill revisions from failures, new skills from complex tasks, profile additions from conversations — all human-reviewed; version history + diff + one-click rollback; revisions, import-overwrites, accepted proposals and rollbacks may never drop a manifest's effect declarations (a revision that drops them does not land)
 - **Long-term memory**: four-layer governance (admission gate → auto-filing → consolidation → automation isolation) keeps the library small and valuable; memory is plain editable Markdown
 - **Scheduled tasks**: cron / interval / webhook triggers; with a session ID, recurring tasks land on the same conversation line forming a continuous record
-- **Task center**: chats, workflows and scheduled/triggered tasks in one paginated list — handle pending confirmations or return to the original conversation; paused runs show as "paused"
+- **Task center** lets you search titles, filter by status and handle pending decisions. Press `Ctrl+K` or `⌘K` to find a task, then Enter to open the matching turn or workflow run.
 - **Attachments**: reference files of the current workspace with `@` when starting a run; the run record keeps the list of referenced files
-- **Skill ecosystem**: 42 built-in skills + conversational creation + `coral install` npm/git packages + evolution proposals for continuous improvement
+- **Skills** include 42 bundled skills. Type `/` to find one by purpose or ID, then edit the request before sending. You can also create a skill in chat or install one from npm or Git with `coral install`.
 - **SDK embedding**: `@coral/sdk` `runAgent()` runs the kernel loop without a server; `createRuntime()` brings full persistence
 - **Interface language**: one-click Chinese/English switching (sidebar and settings; preference persisted)
 
@@ -329,19 +329,23 @@ The same setting can live in more than one place. The table gives the priority �
 | Persistence | SQLite (better-sqlite3, WAL mode, versioned schema migrations) |
 | Skills | YAML frontmatter (gray-matter) + chokidar hot reload |
 | Progress protocol | in-house `[CORAL_PROGRESS]` single-line stderr JSON protocol (Python + Node SDKs, see [docs/AUTHORING_PROGRESS.md](./docs/AUTHORING_PROGRESS.md)) |
-| Quality | Vitest (1725 cases + 263 web) + GitHub Actions (ubuntu / windows / macos × Node 22, plus ubuntu × Node 20; plus a job that starts the real server for a smoke test) + docs reconcile & public-content check |
+| Quality | Vitest (1741 cases + 331 web) + GitHub Actions (ubuntu / windows / macos × Node 22, plus ubuntu × Node 20; plus a job that starts the real server for a smoke test) + docs reconcile & public-content check |
 
 ---
 
 ## Tests & Benchmarks
 
-- **Tests**: 1725 cases (Vitest, server) + 263 (web) covering the kernel loop / gates / context management / persistence / MCP / skill runtime / external guards / team collaboration; CI passes on three operating systems (ubuntu / windows / macos × Node 22, plus ubuntu × Node 20).
+- **Tests** cover the kernel loop, gates, context management, persistence, MCP, skill execution and team collaboration. The local Vitest run passed 1741 cases (server) + 331 (web) and 4 progress protocol tests. See the [verification record](./docs/VERIFICATION.md).
 - **Reconcile & hygiene**: a dedicated CI step, `npx tsx scripts/reconcile.mts`, checks version numbers, the built-in tool list, the skill count, the test counts, the module dependency direction and the zh/en document structure against the source, and scans the files that would be committed (secret shapes, private local paths, words that must not appear, paths that must not be committed). Tests keep the zh/en UI dictionaries aligned in keys and placeholders. Working rules for contributors and agents live in [AGENTS.md](./AGENTS.md); the contributing flow and the pre-commit checklist are in [CONTRIBUTING.md](./CONTRIBUTING.md).
 - **Real-entry smoke test**: a separate CI job starts the real built server in demo mode (temporary data directory, no real model, no quota) and walks the first-run path — home page and assets, creating a workspace, running a task, the event sequence, the write-request guard. It is the only step that catches "all unit tests green, yet the server does not come up". Script: `node scripts/smoke.mjs`.
 - **GAIA benchmark**: [docs/GAIA.md](./docs/GAIA.md) — official GAIA benchmark validation split, **87.1%** (85 questions, all counted in the denominator with timeouts as incorrect; deterministic exact match). L1 90.2% / L2 96.2% / L3 66.7%. Per-question verdicts (task id / level / completion status / correct or not) are published with the report; question text, model predictions and gold answers are not published.
 - **Performance**: [docs/BENCHMARK.md](./docs/BENCHMARK.md) — context-compression gains (1.2MB history → 169KB, −86%), SQLite WAL and JSONL persistence throughput. Script: `npx tsx scripts/benchmark.mts`.
 
 ---
+
+## Starting and retrying a run
+
+For retries, pass an `Idempotency-Key` header to `POST /api/runs`. Reuse the same key and payload when the response is lost. While the run exists, CORAL returns its ID and status with HTTP 200. Using that key with a different payload returns HTTP 409. Use a new key for an intentional rerun.
 
 ## Model Routing
 
@@ -413,7 +417,7 @@ Data stays local (`data/personalization/`); one-click wipe.
 | Skill | Mode | Description |
 |-------|:--:|------|
 | `data-transform` | llm_only | Data format conversion and structuring |
-| `csv-insight` | llm_only | CSV data analysis |
+| `csv-insight` | script | Report column types, ranges and missing values in a separate Markdown file for each run |
 | `code-exec` | script | Python inside a restricted interpreter (audit hooks intercept file/process/network actions, self-check before each run; standard-library compute modules) |
 | `chart-maker` | llm_only | Data visualization (SVG bar/line/pie) |
 | `excel-writer` | llm_only | Excel generation (openpyxl or CSV) |

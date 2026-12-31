@@ -26,6 +26,17 @@ afterEach(async () => {
   vi.useRealTimers();
 });
 
+it('从任务中心打开工作流按任务编号回到当次执行，旧任务仍打开详情页', async () => {
+  listTasks.mockResolvedValue({ total: 2, items: [
+    { taskId: 'r_flow', mode: 'graph', status: 'completed', goal: '本周报表' },
+    { taskId: 't_old', status: 'completed', goal: '历史任务' },
+  ] });
+  await act(async () => root.render(<MemoryRouter><TasksPage /></MemoryRouter>));
+  expect(listTasks).toHaveBeenCalledOnce();
+  expect(el.querySelector('a[href="/workflows?run=r_flow"]')?.textContent).toContain('本周报表');
+  expect(el.querySelector('a[href="/tasks/t_old"]')?.textContent).toContain('历史任务');
+});
+
 it('任务中心的旧筛选失败不会抹掉新结果，链接回到对应会话轮次', async () => {
   let reject!: (e: Error) => void;
   listTasks.mockReturnValueOnce(new Promise((_, fail) => { reject = fail; }));
@@ -55,6 +66,68 @@ it('控制台状态可直达筛选结果，刷新失败时保留已加载的任�
   await act(async () => { await vi.advanceTimersByTimeAsync(10000); });
   expect(el.textContent).toContain('已保存的任务');
   expect(el.querySelector('[role="alert"]')?.textContent).toContain('tasks.retry');
+});
+
+it('从搜索结果进入任务中心，换状态保留搜索、重置分页，无结果可清空条件', async () => {
+  listTasks.mockResolvedValue({ items: [], total: 0 });
+  await act(async () => root.render(<MemoryRouter initialEntries={['/tasks?q=QA&page=3']}><TasksPage /></MemoryRouter>));
+  expect(listTasks).toHaveBeenCalledWith(expect.objectContaining({ offset: 60, q: 'QA' }));
+  expect(el.querySelector<HTMLInputElement>('input[type=search]')?.value).toBe('QA');
+  await act(async () => Array.from(el.querySelectorAll('button')).find(b => b.textContent === 'tasks.statusPaused')!.click());
+  expect(listTasks).toHaveBeenLastCalledWith(expect.objectContaining({ q: 'QA', status: 'paused', offset: 0 }));
+  expect(el.textContent).toContain('tasks.noMatches');
+  await act(async () => Array.from(el.querySelectorAll('button')).find(b => b.textContent === 'tasks.reset')!.click());
+  expect(listTasks).toHaveBeenLastCalledWith(expect.objectContaining({ q: undefined, status: undefined, offset: 0 }));
+  expect(el.textContent).toContain('tasks.emptyTitle');
+});
+
+it('任务列表自动刷新失败保留上次结果，显式重试能恢复', async () => {
+  listTasks.mockResolvedValueOnce({ items: [{ taskId: 'keep', goal: '上次的结果', status: 'completed' }], total: 1 });
+  const render = (revision: number) => act(async () => root.render(<MemoryRouter><TasksPage revision={revision} /></MemoryRouter>));
+  await render(0);
+  expect(el.textContent).toContain('上次的结果');
+  listTasks.mockRejectedValueOnce(new Error('offline'));
+  await render(1);
+  expect(el.querySelector('[role=alert]')?.textContent).toContain('tasks.retry');
+  expect(el.textContent).toContain('上次的结果');
+  listTasks.mockResolvedValueOnce({ items: [], total: 0 });
+  await act(async () => el.querySelector<HTMLButtonElement>('[role=alert] button')!.click());
+  expect(el.querySelector('[role=alert]')).toBeNull();
+  expect(el.textContent).not.toContain('上次的结果');
+});
+
+it('空白工作台发现模型未填密钥时引导设置，仍能给免密服务新建任务', async () => {
+  stats.mockResolvedValue({ tasks: { total: 0, byStatus: {}, successRate: 0 }, agents: { total: 0, byStatus: {} }, skills: { available: 1, domains: [] }, system: { demoMode: false, hasApiKey: false } });
+  listTasks.mockResolvedValue({ items: [], total: 0 });
+  await act(async () => root.render(<MemoryRouter><DashboardPage /></MemoryRouter>));
+  expect(stats).toHaveBeenCalledOnce();
+  expect(el.querySelector('.new-task-link')?.getAttribute('href')).toBe('/settings?section=models');
+  expect(el.textContent).toContain('dashboard.modelHint');
+  expect(el.querySelectorAll('a[href="/settings?section=models"]')).toHaveLength(1);
+  expect(el.querySelectorAll('a[href="/chat?new=1"]')).toHaveLength(1);
+});
+
+it('控制台首次使用只给一个新建入口，不给空任务计算完成占比', async () => {
+  stats.mockResolvedValue({ tasks: { total: 0, byStatus: {}, successRate: 0 }, agents: { total: 0, byStatus: {} }, skills: { available: 1, domains: [] }, system: { demoMode: false } });
+  listTasks.mockResolvedValue({ items: [], total: 0 });
+  await act(async () => root.render(<MemoryRouter><DashboardPage /></MemoryRouter>));
+  expect(stats).toHaveBeenCalledOnce();
+  expect(el.querySelectorAll('a[href="/chat?new=1"]')).toHaveLength(1);
+  expect(el.textContent).toContain('dashboard.emptyTitle');
+  expect(el.querySelector('a[href="/settings?section=models"]')).toBeTruthy();
+  expect(el.querySelector('a[href="/settings?section=workspaces"]')).toBeTruthy();
+  expect(el.textContent).not.toContain('dashboard.successRate');
+  expect(el.querySelector('a[href="/skills"]')).toBeTruthy();
+});
+
+it('统计不可用时仍能打开最近任务，待办仍然独立取数', async () => {
+  stats.mockRejectedValue(new Error('stats offline'));
+  listTasks.mockResolvedValue({ items: [{ taskId: 'r', sessionId: 's', mode: 'free', goal: '访谈摘要', status: 'completed' }] });
+  await act(async () => root.render(<MemoryRouter><DashboardPage /></MemoryRouter>));
+  expect(stats).toHaveBeenCalledOnce();
+  expect(el.querySelector('[role=alert]')?.textContent).toContain('tasks.retry');
+  expect(el.querySelector('a[href*="run=r"]')?.textContent).toContain('访谈摘要');
+  expect(el.querySelector('[data-testid="pending-partial"]')).toBeTruthy();
 });
 
 it('侧栏按执行中的任务数统计，重连后忽略旧连接的关闭和迟到响应', async () => {

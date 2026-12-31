@@ -8,8 +8,10 @@ export function ConversationScroll({ runId, targetRunId, children }: { runId: st
   const { t } = useI18n();
   const viewport = useRef<HTMLDivElement>(null);
   const follow = useRef(true);
+  const seek = useRef<string | null>(null);
   const [away, setAway] = useState(false);
   const jump = () => {
+    seek.current = null;
     follow.current = true;
     setAway(false);
     const el = viewport.current!;
@@ -17,12 +19,8 @@ export function ConversationScroll({ runId, targetRunId, children }: { runId: st
   };
   useLayoutEffect(() => {
     const el = viewport.current!;
-    const turn = targetRunId && Array.from(el.querySelectorAll<HTMLElement>('[data-turn]')).find(t => t.dataset.turn === targetRunId);
-    if (turn) {
-      follow.current = false;
-      el.scrollTop += turn.getBoundingClientRect().top - el.getBoundingClientRect().top - 20;
-      setAway(el.scrollHeight - el.clientHeight - el.scrollTop > 24);
-    } else jump();
+    jump();
+    seek.current = targetRunId ?? null;
     const observer = new ResizeObserver(() => {
       if (follow.current) el.scrollTop = el.scrollHeight;
     });
@@ -30,6 +28,18 @@ export function ConversationScroll({ runId, targetRunId, children }: { runId: st
     observer.observe(el.firstElementChild!);
     return () => observer.disconnect();
   }, [runId, targetRunId]);
+
+  // 线程可能在首屏之后才返回。只定位一次，随后的流式更新尊重读者的位置。
+  useLayoutEffect(() => {
+    if (!seek.current) return;
+    const el = viewport.current!;
+    const turn = Array.from(el.querySelectorAll<HTMLElement>('[data-turn]')).find(t => t.dataset.turn === seek.current);
+    if (!turn) return;
+    seek.current = null;
+    follow.current = false;
+    el.scrollTop += turn.getBoundingClientRect().top - el.getBoundingClientRect().top - 20;
+    setAway(el.scrollHeight - el.clientHeight - el.scrollTop > 24);
+  });
   return (
     <div className="relative flex-1 min-h-0">
       {/* relative：让滚动区自己成为定位参照。回复里的绝对定位元素（如读屏文字）才会被它裁剪，

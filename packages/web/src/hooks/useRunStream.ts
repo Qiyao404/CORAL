@@ -33,12 +33,16 @@ export function useRunStream(runId?: string, onTransient?: (ev: any) => void) {
   const [deltas, setDeltas] = useState<RunEventItem[]>([]);
   const [connected, setConnected] = useState(false);
 
-  const [snapshot, setSnapshot] = useState<{ id: string; status: string; final_content?: string }>();
+  const [loadError, setLoadError] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+  const [snapshot, setSnapshot] = useState<{ id: string; status: string; end_reason?: string | null; goal?: string; workspace_id?: string | null; final_content?: string;
+    graph?: { nodes: { id: string; skill: string }[]; edges: { from: string; to: string }[] } }>();
   // 回调放 ref：调用方每次渲染传新的闭包也不会让 SSE 重新订阅
   const transientRef = useRef(onTransient);
   transientRef.current = onTransient;
 
   useEffect(() => {
+    setLoadError(false);
     setSnapshot(undefined);
     setEvents([]);
     setDeltas([]);
@@ -82,7 +86,7 @@ export function useRunStream(runId?: string, onTransient?: (ev: any) => void) {
         receive(detail.events ?? []);
         setSnapshot(detail.run);
         if (['completed', 'failed', 'cancelled'].includes(detail.run?.status)) return;
-      } catch { /* 详情暂不可用时从实时流回放 */ }
+      } catch { if (!disposed) setLoadError(true); }
       if (disposed) return;
       let opened = false;
       es = new EventSource(`/api/runs/${runId}/stream${cursor ? '?afterSeq=' + cursor : ''}`);
@@ -98,8 +102,8 @@ export function useRunStream(runId?: string, onTransient?: (ev: any) => void) {
         let item: RunEventItem;
         try { item = JSON.parse(e.data); } catch { return; }
         if (TRANSIENT_EVENT_TYPES.has(item?.type)) transientRef.current?.(item);
-        else receive([{ ...item, runId: item.runId ?? runId, seq: item.seq ?? cursor + 1 }], true);
-        if (item.type === 'run.completed' || item.type === 'run.failed') {
+        else receive([{ ...item, runId: item.runId ?? runId, seq: item.seq ?? cursor }], true);
+        if (item.type === 'run.completed' || item.type === 'run.failed' || item.type === 'run.cancelled') {
           es?.close();
           setConnected(false);
         }
@@ -110,9 +114,9 @@ export function useRunStream(runId?: string, onTransient?: (ev: any) => void) {
       disposed = true;
       es?.close();
     };
-  }, [runId]);
+  }, [runId, attempt]);
 
-  return { events, connected, deltas, snapshot: snapshot?.id === runId ? snapshot : undefined };
+  return { events, connected, deltas, loadError, reload: () => setAttempt(n => n + 1), snapshot: snapshot?.id === runId ? snapshot : undefined };
 }
 
 /** 抓取类工具：它们的失败可能让结论不完整（回答旁的提示按它们计数） */
@@ -178,14 +182,14 @@ export function classifyRunError(error: string | null | undefined): RunErrorClas
 }
 
 /** 从事件流派生 UI 状态（工具卡时间线 / todo 清单 / 待审批 / 终态） */
-export function deriveRunView(events: RunEventItem[]) {
+export function deriveRunView(events: RunEventItem[], snapshot?: { status: string; end_reason?: string | null }) {
   const todos: Array<{ content: string; status: string }> = [];
   const toolCards: Array<{
     callId: string;
     tool: string;
     agentId: string;
     /** unknown = 发出去却没有下文（取消 / 打断 / 进程中断）：既不是失败也不是完成（tool.outcome_unknown） */
-    status: 'running' | 'ok' | 'failed' | 'unknown';
+    status: 'running' | 'waiting_human' | 'ok' | 'failed' | 'unknown';
     /** 结果未知时：能不能直接重做（safe / verify_first / unknown） */
     redo?: string;
     inputPreview?: string;
@@ -195,10 +199,11 @@ export function deriveRunView(events: RunEventItem[]) {
     evidence?: { id: string; chars: number };
   }> = [];
   /** alwaysConfirm = 必须人工确认的审批（每次都要用户本人批准，不吃"总是允许"） */
-  const pendingApprovals: Array<{ approvalId: string; tool: string; diff: string | null; input: any; alwaysConfirm?: boolean }> = [];
+  const pendingApprovals: Array<{ approvalId: string; callId?: string; tool: string; diff: string | null; input: any; alwaysConfirm?: boolean }> = [];
   let finalContent: string | null = null;
-  let runStatus: string | null = null;
-  let endReason: string | null = null;
+  // 归档后可能只剩运行记录；有终态事件时仍由下方的事件覆盖。
+  let runStatus: string | null = snapshot && ['completed', 'failed', 'cancelled'].includes(snapshot.status) ? snapshot.status : null;
+  let endReason: string | null = runStatus ? snapshot?.end_reason ?? null : null;
   let runError: string | null = null;
   /** 回答模式：run.created 带 answerMode: 'quick' 的是快速模式（缺省 = 详细） */
   let answerMode: 'quick' | 'detailed' | null = null;
@@ -255,7 +260,7 @@ export function deriveRunView(events: RunEventItem[]) {
         break;
       }
       case 'tool.approval_required':
-        pendingApprovals.push({ approvalId: p.approvalId, tool: p.tool, diff: p.diff ?? null, input: p.input, ...(p.alwaysConfirm ? { alwaysConfirm: true } : {}) });
+        pendingApprovals.push({ approvalId: p.approvalId, ...(p.callId ? { callId: p.callId } : {}), tool: p.tool, diff: p.diff ?? null, input: p.input, ...(p.alwaysConfirm ? { alwaysConfirm: true } : {}) });
         break;
       case 'tool.approval_resolved': {
         const idx = pendingApprovals.findIndex(a => a.approvalId === p.approvalId);
@@ -291,6 +296,10 @@ export function deriveRunView(events: RunEventItem[]) {
   if (runStatus === 'failed' && events.some(e => e.type === 'run.stalled')) endReason = 'stalled';
   // 任务已终态：还"挂着"的审批必然是残留（如服务重启被中断的任务，事件流里没有 resolved 事件）— 不再等人操作
   if (runStatus && ['completed', 'failed', 'cancelled'].includes(runStatus)) pendingApprovals.length = 0;
+  for (const approval of pendingApprovals) {
+    const card = toolCards.find(c => c.callId === approval.callId && c.status === 'running');
+    if (card) card.status = 'waiting_human';
+  }
   return { todos, toolCards, pendingApprovals, finalContent, runStatus, endReason, runError, fetchFailures, answerMode };
 }
 

@@ -1,29 +1,32 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { useNavigate, useSearchParams } from 'react-router-dom';
+import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import {
-  Bot, ArrowUp, FolderOpen, CheckCircle2, XCircle, Loader2, ChevronDown, ChevronRight,
+  X, ArrowUp, FolderOpen, CheckCircle2, XCircle, Loader2, ChevronDown, ChevronRight,
   Pause, Wrench, ShieldAlert, ListTodo, Paperclip, Type, Trash2,
   Search, PanelLeft, SquarePen, AtSign, Slash, Pin, PinOff, ChevronsDownUp,
   FolderPlus, Activity, ChevronDown as ChevronDownIcon, GitBranch, Database, Coins, FileText, Download, Wand2, Zap, Inbox, HelpCircle, PenLine, ShieldCheck, Square,
 } from 'lucide-react';
+import { ComposerChoices, findChoices, useComposerChoices } from '../components/ComposerChoices';
 import { DiffWithComments } from '../components/DiffWithComments';
 import { EvidencePreview } from '../components/EvidencePreview';
 import { mergeReason, reasonRoom, type LineComment } from '../components/diff-comments';
 import { collectionActivity, groupCollections, readStoredSessionPrefs, writeSessionPrefs, togglePinned, setCollapsed as setSessionCollapsed, AUTO_COLLAPSE_CHOICES, type SessionPrefs } from './session-groups';
 import { api } from '../api/client';
 import { Button, Card, Select, EmptyState, Modal, Input, Fold } from '../components/ui';
-import { ExecutionLogView } from '../components/ExecutionLog';
+import { describeAction, ExecutionLogView } from '../components/ExecutionLog';
 import { Markdown } from '../components/Markdown';
 import { ModelPicker } from '../components/ModelPicker';
 import { RunModelSwitch } from '../components/RunModelSwitch';
 import { AnswerModePicker, type AnswerMode } from '../components/AnswerModePicker';
 import { PaneHandle, ReplyActions } from '../components/ChatControls';
+import { useSessionIndex } from '../hooks/useSessionIndex';
 import { ConversationScroll, ProgressNote, PromptBubble } from '../components/ChatTurns';
 import {
   useRunStream, deriveRunView, deriveThinking, deriveRateLimitNotice, deriveCostUsage, deriveUndeliveredInputs, deriveMidRunInputs, deriveEvolutionNotes, formatCostUsd, appendReasoning, classifyRunError,
   FETCH_FAILURE_WARN_AT, type RateLimitNotice, type ReasoningLive, type RunEventItem,
 } from '../hooks/useRunStream';
-import { pickAutoSession, sessionForNewMessage } from '../hooks/session-select';
+import { newClientId, useRunSubmit } from '../hooks/useRunSubmit';
+import { pickAutoSession, promptText, sessionForNewMessage } from '../hooks/session-select';
 import { useI18n } from '../i18n';
 
 /**
@@ -34,10 +37,74 @@ import { useI18n } from '../i18n';
  */
 
 interface SessionItem {
+  title?: string;
+  count?: number;
   sessionId: string | null;
   /** 自动化会话（评测 / 基准）：由服务端标记，打开页面时不自动选中 */
   automation?: boolean;
   runs: Array<{ id: string; workspaceId?: string | null; goal: string; status: string; createdAt: string; parentId?: string | null }>;
+}
+
+function groupSessions(index: ReturnType<typeof useSessionIndex>['index']) {
+  const allRuns = index.items;
+  const bySession = new Map<string, SessionItem>();
+  const runSession = new Map<string, string | null>(allRuns.map(r => [r.id, r.session_id]));
+  for (const run of allRuns) {
+    const key = run.session_id ?? '(未分组)';
+    if (!bySession.has(key)) bySession.set(key, { sessionId: run.session_id, runs: [], ...index.sessions[key], automation: Boolean(run.automation_session) });
+    bySession.get(key)!.runs.push({ id: run.id, workspaceId: run.workspace_id, goal: run.goal, status: run.status, createdAt: run.created_at, parentId: run.parent_run_id });
+  }
+  // 血缘求根：会话内任一 run 的 parent 指向别的会话 → 根 = 那个会话的根
+  const rootOf = (sid: string | null, seen = new Set<string>()): string => {
+    const key = sid ?? '(未分组)';
+    if (!sid || seen.has(key)) return key;
+    seen.add(key);
+    const s = bySession.get(key);
+    const forkRun = s?.runs.find(r => r.parentId && runSession.get(r.parentId) !== sid);
+    if (forkRun) {
+      const ps = runSession.get(forkRun.parentId!);
+      if (ps && ps !== sid) return rootOf(ps, seen);
+    }
+    return key;
+  };
+  const byRoot = new Map<string, SessionItem[]>();
+  for (const [sid, s] of bySession) {
+    const root = rootOf(sid);
+    if (!byRoot.has(root)) byRoot.set(root, []);
+    byRoot.get(root)!.push(s);
+  }
+  const cols = [...byRoot].map(([root, sessions]) => {
+    // 组内以源对话为首，组间按最近活动排序。追加新一轮不应改变组的身份。
+    sessions.sort((a, b) => a.sessionId === root ? -1 : b.sessionId === root ? 1
+      : (a.runs.at(-1)?.createdAt ?? '').localeCompare(b.runs.at(-1)?.createdAt ?? ''));
+    const topic = sessions[0].title || sessions[0].runs.at(-1)?.goal || '';
+    return { root, sessions, topic, activity: collectionActivity({ root, sessions }) };
+  }).sort((a, b) => b.activity.lastAt.localeCompare(a.activity.lastAt));
+  return { sessions: [...bySession.values()], collections: cols };
+}
+
+interface Branch {
+  parent_run_id?: string | null;
+  fork_from_seq?: number | null;
+  parentSession?: string;
+  inherited?: string[];
+}
+
+function BranchSource({ run }: { run?: Branch }) {
+  const { t } = useI18n();
+  if (!run?.parent_run_id || run.fork_from_seq == null) return null;
+  const to = '/chat?' + new URLSearchParams({ ...(run.parentSession && { session: run.parentSession }), run: run.parent_run_id });
+  return (
+    <div className="flex flex-wrap gap-x-4 gap-y-2 items-start text-xs text-fg-muted">
+      <Link to={to} className="inline-flex items-center gap-1.5 hover:text-brand">
+        <GitBranch className="w-3.5 h-3.5" />{t('chat.branchLine', { seq: run.fork_from_seq })}
+      </Link>
+      {!!run.inherited?.length && <details className="min-w-0 flex-1">
+        <summary className="cursor-pointer hover:text-brand">{t('chat.inheritedReadonly')}</summary>
+        {run.inherited.map((text, i) => <p key={i} className="mt-2 leading-relaxed break-words">{text}</p>)}
+      </details>}
+    </div>
+  );
 }
 
 interface Workspace {
@@ -48,6 +115,10 @@ interface Workspace {
 
 interface Draft {
   text: string;
+  skill?: string;
+  sendError?: string;
+  retrySession?: string;
+  retry?: ChatMessageDraft;
   files: string[];
   workspaceId?: string;
 }
@@ -80,21 +151,27 @@ function WaitForRun({ runId, visibleEvents, onFinish }: {
 
 export default function ChatPage({ visible = true, onRetain }: { visible?: boolean; onRetain?: (keep: boolean) => void }) {
   const navigate = useNavigate();
-  const { t } = useI18n();
+  const { t, lang } = useI18n();
   const [params] = useSearchParams();
+  const { key: locationKey } = useLocation();
   const composer = useRef<HTMLTextAreaElement>(null);
   const filePicker = useRef<HTMLInputElement>(null);
   const focusComposer = () => requestAnimationFrame(() => composer.current?.focus({ preventScroll: true }));
   const [submitting, setSubmitting] = useState(false);
+  const submitRun = useRunSubmit(api.createRun);
   const [collapsed, setCollapsed] = useState(false);
   const [search, setSearch] = useState('');
-  const [activeRunId, setActiveRunId] = useState<string | null>(null);
+  const runParam = params.get('run');
+  const selectedRun = runParam && /^[\w-]+$/.test(runParam) ? runParam : null;
+  const standalone = !params.has('session') && !params.has('new') ? selectedRun : null;
+  const [activeRunId, setActiveRunId] = useState<string | null>(standalone);
   const [currentSessionId, setCurrentSessionId] = useState<string | null>(() =>
-    params.has('new') ? `sess_${Date.now().toString(36)}` : params.get('session'));
+    params.has('new') ? 'sess_' + newClientId() : params.get('session'));
   const selection = useRef({ sessionId: currentSessionId, runId: activeRunId, visible });
   selection.current = { sessionId: currentSessionId, runId: activeRunId, visible };
-  const [sessions, setSessions] = useState<SessionItem[]>([]);
-  const [supportsFollowUp, setSupportsFollowUp] = useState(false);
+  const { index, refresh: loadSessions, error: historyFailed, more, hasMore, loading: loadingSessions } = useSessionIndex();
+  const { supportsFollowUp } = index;
+  const { sessions, collections } = useMemo(() => groupSessions(index), [index]);
   const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
   const [wsModal, setWsModal] = useState<{ open: boolean; name: string; dir: string; permission: string; error: string }>({ open: false, name: '', dir: '', permission: 'ask', error: '' });
   // 附件暂存（staging）语义：uploadedFiles 只代表"将随下一条消息发送"的文件 —
@@ -102,16 +179,32 @@ export default function ChatPage({ visible = true, onRetain }: { visible?: boole
   const [runAttachments, setRunAttachments] = useState<Record<string, string[]>>({});
   // 上下文用量（用量指示器）
   const [ctxUsage, setCtxUsage] = useState<{ contextChars: number; contextMax: number; messageCount: number; sessionContext: { fileCount: number; keyPointCount: number; totalChars: number } | null } | null>(null);
-  // 会话线程：当前会话全部 run（时间升序，含 final_content）— ChatGPT 式连续对话视图
-  const [sessionRuns, setSessionRuns] = useState<Array<{ id: string; goal: string; workspace_id?: string | null; automation_session?: boolean; final_content?: string | null; status: string; created_at: string; parent_run_id?: string | null; fork_from_seq?: number | null; inherited?: Array<{ goal: string; answer: string }> }>>([]);
+  // 首屏只取近期问答。搜索定位的旧轮不计入分页偏移。
+  const [turnCount, setTurnCount] = useState(0);
+  const [earlier, setEarlier] = useState<'idle' | 'loading' | 'failed'>('idle');
+  const [sessionRuns, setSessionRuns] = useState<Array<Branch & {
+    id: string; goal: string; older?: boolean; workspace_id?: string | null;
+    automation_session?: boolean; final_content?: string | null; status: string; created_at: string;
+  }>>([]);
 
   const session = sessions.find(s => s.sessionId === currentSessionId);
   const activeRun = sessionRuns.find(r => r.id === activeRunId);
   const activeSummary = session?.runs.find(r => r.id === activeRunId);
   const automation = session?.automation ?? activeRun?.automation_session ?? false;
-  const sourceWorkspace = activeRun?.workspace_id !== undefined ? activeRun.workspace_id : activeSummary?.workspaceId;
+  const [reasoning, setReasoning] = useState<ReasoningLive | null>(null);
+  const onTransient = useCallback((ev: any) => {
+    if (ev?.type === 'loop.reasoning') setReasoning(cur => appendReasoning(cur, ev));
+  }, []);
+  const { events: rawEvents, connected, deltas, snapshot, loadError, reload } = useRunStream(activeRunId ?? undefined, onTransient);
+  const sourceWorkspace = activeRun?.workspace_id !== undefined ? activeRun.workspace_id
+    : activeSummary?.workspaceId !== undefined ? activeSummary.workspaceId : snapshot?.workspace_id;
   // 草稿只驻留在当前页面。异步操作通过创建请求时的会话键更新，切走也不会写进别的对话。
-  const [drafts, setDrafts] = useState(() => new Map<string | null, Draft>());
+  const [drafts, setDrafts] = useState(() => {
+    const initial = new Map<string | null, Draft>();
+    const skill = params.get('skill');
+    if (params.has('new') && skill) initial.set(currentSessionId, { text: '', files: [], skill });
+    return initial;
+  });
   const draft = drafts.get(currentSessionId);
   const goal = draft?.text ?? '';
   const uploadedFiles = draft?.files ?? [];
@@ -124,9 +217,9 @@ export default function ChatPage({ visible = true, onRetain }: { visible?: boole
     next.set(sid, edit(prev.get(sid) ?? { text: '', files: [] }));
     return next;
   });
-  const setGoal = (text: string) => updateDraft(d => ({ ...d, text }));
+  const setGoal = (text: string) => updateDraft(d => ({ ...d, text, skill: undefined, sendError: undefined, retry: undefined }));
   const setWorkspaceId = (id: string) => {
-    updateDraft(d => ({ ...d, workspaceId: id }));
+    updateDraft(d => ({ ...d, workspaceId: id, sendError: undefined, retry: undefined }));
     if (id) localStorage.setItem('coral.workspaceId', id);
     else localStorage.removeItem('coral.workspaceId');
   };
@@ -137,32 +230,29 @@ export default function ChatPage({ visible = true, onRetain }: { visible?: boole
     el.style.height = el.scrollHeight + 'px';
   }, [goal, visible]);
 
-  // 斜杠命令弹窗：输入以 "/" 开头（命令词阶段，未空格）时展示匹配命令，
-  // 输入即过滤；↑↓ 选择、Tab/Enter 补全、Esc 关闭（改动后重开）
-  const [slashCommands, setSlashCommands] = useState<Array<{ name: string; description: string; argumentHint?: string }>>([]);
+  const { commands, skills } = useComposerChoices(visible);
   const [slashIndex, setSlashIndex] = useState(0);
   const [slashDismissed, setSlashDismissed] = useState(false);
-  useEffect(() => {
-    api.commands().then(r => setSlashCommands(r.items ?? [])).catch(() => {});
-  }, []);
   const [commandPicker, setCommandPicker] = useState(false);
-  const slashQuery = commandPicker ? '' : goal.startsWith('/') && !goal.includes(' ') ? goal.slice(1).toLowerCase() : null;
-  const slashMatches = useMemo(() => {
-    if (slashQuery === null || slashDismissed) return [];
-    const q = slashQuery;
-    return slashCommands
-      .filter(c => !q || c.name.startsWith(q) || c.name.includes(q) || c.description.toLowerCase().includes(q))
-      .slice(0, 6);
-  }, [slashQuery, slashCommands, slashDismissed]);
-  const slashOpen = slashMatches.length > 0 && slashQuery !== null;
+  const slashQuery = commandPicker ? '' : /^\/[^\s/]*$/.test(goal) ? goal.slice(1).toLowerCase() : null;
+  const slashMatches = useMemo(() => slashQuery === null || slashDismissed ? []
+    : findChoices([...commands, ...skills], slashQuery, t), [slashQuery, commands, skills, slashDismissed, t]);
+  const slashOpen = slashMatches.length > 0;
+  const highlighted = Math.min(slashIndex, slashMatches.length - 1);
   useEffect(() => { setSlashIndex(0); }, [slashQuery]);
-  const pickSlash = (name: string) => {
-    setGoal(`/${name} ${commandPicker ? goal : ''}`);
+  const pickSlash = (choice: typeof slashMatches[number]) => {
+    const prefix = choice.command ? `/${choice.name} ` : t('chat.skillPrompt', { skill: choice.name });
+    setGoal(prefix + (commandPicker ? goal : ''));
     setCommandPicker(false);
     setSlashDismissed(false);
-    // 焦点回输入框（点击选择后继续打参数）
     focusComposer();
   };
+  useEffect(() => {
+    if (visible && draft?.skill && skills.some(s => s.name === draft.skill)) {
+      setGoal(t('chat.skillPrompt', { skill: draft.skill }));
+      focusComposer();
+    }
+  }, [visible, draft?.skill, skills]);
 
   // @ 文件引用：输入出现 "@词"（未空格）时弹工作区文件选择器
   const [wsFiles, setWsFiles] = useState<Array<{ name: string; rel: string; size: number }>>([]);
@@ -178,18 +268,34 @@ export default function ChatPage({ visible = true, onRetain }: { visible?: boole
   // 光标前最后一个 @ 触发词（@ 之后到光标/空格为止）
   const atQuery = useMemo(() => {
     if (atDismissed || wsFiles.length === 0 || !workspaceId) return null;
-    const m = goal.match(/@([^\s@]{0,60})$/);
+    const m = goal.match(/(?<![\w.])@([^\s@]{0,60})$/);
     return m ? m[1].toLowerCase() : null;
   }, [goal, wsFiles, atDismissed, workspaceId]);
   const atMatches = useMemo(() => {
     if (atQuery === null) return [];
     const q = atQuery;
-    return wsFiles
-      .filter(f => !q || f.rel.toLowerCase().includes(q) || f.name.toLowerCase().includes(q))
-      .slice(0, 7);
+    return wsFiles.filter(f => !q || f.rel.toLowerCase().includes(q) || f.name.toLowerCase().includes(q));
   }, [atQuery, wsFiles]);
   const atOpen = atMatches.length > 0 && atQuery !== null;
+  const fileIndex = Math.min(atIndex, atMatches.length - 1);
+  const choicesAnchor = useRef<HTMLDivElement>(null);
   useEffect(() => { setAtIndex(0); }, [atQuery]);
+  useLayoutEffect(() => {
+    const anchor = choicesAnchor.current;
+    if (!anchor || !(atOpen || slashOpen)) return;
+    const fit = () => {
+      const space = anchor.getBoundingClientRect().top - 24;
+      anchor.style.setProperty('--choice-height', Math.max(80, space) + 'px');
+    };
+    fit();
+    const observer = new ResizeObserver(fit);
+    observer.observe(anchor);
+    window.addEventListener('resize', fit);
+    return () => { observer.disconnect(); window.removeEventListener('resize', fit); };
+  }, [atOpen, slashOpen, visible]);
+  useEffect(() => {
+    if (atOpen) document.getElementById('file-choice-' + fileIndex)?.scrollIntoView?.({ block: 'nearest' });
+  }, [atOpen, fileIndex]);
   const pickAt = (rel: string) => {
     const token = /[\s@，。,]/.test(rel) ? JSON.stringify(rel) : rel;
     setGoal(goal.replace(/@([^\s@]*)$/, () => `@${token} `));
@@ -212,14 +318,9 @@ export default function ChatPage({ visible = true, onRetain }: { visible?: boole
     }
   };
 
-  // 思考过程直播：只直播不落库的 loop.reasoning 事件走旁路累积（只收主循环、按步重置）
-  const [reasoning, setReasoning] = useState<ReasoningLive | null>(null);
-  const onTransient = useCallback((ev: any) => {
-    if (ev?.type === 'loop.reasoning') setReasoning(cur => appendReasoning(cur, ev));
-  }, []);
-  const { events: rawEvents, connected, deltas, snapshot } = useRunStream(activeRunId ?? undefined, onTransient);
   const events = useMemo(() => rawEvents.filter(e => e.runId === activeRunId), [rawEvents, activeRunId]);
-  const view = useMemo(() => deriveRunView(events), [events]);
+  const unreadable = loadError && !events.length;
+  const view = useMemo(() => deriveRunView(events, snapshot ?? (unreadable ? activeRun : undefined)), [events, snapshot, unreadable, activeRun]);
   // 模型调用是否在途（"模型思考中 · N 秒"的依据）：只看主循环的最后一条事件
   const thinking = useMemo(() => deriveThinking(events, view.runStatus), [events, view.runStatus]);
   // 模型限流（2026-12-23）：主循环正卡在 429 重试上时，说明"在等什么、还要等多久"
@@ -228,12 +329,15 @@ export default function ChatPage({ visible = true, onRetain }: { visible?: boole
     if (!activeRunId || view.runStatus) setReasoning(null);
   }, [activeRunId, view.runStatus]);
 
-  // token 预算实时消耗（loop.step_started 携带累计值与预算；终态后保留末值）
+  // 主循环每步开始时记录的是上一步的累计数，最后一步结束后以结算事件为准。
   const tokenUsage = useMemo(() => {
-    const steps = events.filter(e => e.type === 'loop.step_started');
-    const last = steps[steps.length - 1]?.payload as { tokensIn?: number; tokensOut?: number; tokenBudget?: number } | undefined;
-    if (!last?.tokenBudget) return null;
-    return { used: (last.tokensIn ?? 0) + (last.tokensOut ?? 0), budget: last.tokenBudget };
+    const main = events.filter(e => (e.agentId ?? 'main') === 'main');
+    const step = main.filter(e => e.type === 'loop.step_started').at(-1)?.payload;
+    const total = main.filter(e => e.type === 'run.usage').at(-1)?.payload ?? step;
+    if (!total) return null;
+    const used = (total.tokensIn ?? 0) + (total.tokensOut ?? 0);
+    const budget = step?.tokenBudget ?? 0;
+    return { used, budget, percent: budget > 0 ? Math.round(used * 100 / budget) : 0 };
   }, [events]);
 
   // 估算费用（2026-12-23）：任务收尾后按 run.usage 里的数显示；没填单价就写"未设单价"
@@ -336,8 +440,6 @@ export default function ChatPage({ visible = true, onRetain }: { visible?: boole
     }
   };
 
-  // 会话集：fork 出的新会话经 parent_run_id 血缘归入源会话的集合（主题相同 = 一个合集）
-  const [collections, setCollections] = useState<Array<{ root: string; sessions: SessionItem[]; topic: string }>>([]);
   const [expandedSets, setExpandedSets] = useState<Set<string>>(new Set()); // 对话集折叠状态
   // 会话分组与固定（2026-12-25）：偏好存在浏览器本地；本地存储不可用时这次打开期间照样生效
   const [sessionPrefs, setSessionPrefs] = useState<SessionPrefs>(() => readStoredSessionPrefs());
@@ -346,59 +448,8 @@ export default function ChatPage({ visible = true, onRetain }: { visible?: boole
     setSessionPrefs(next);
     try { writeSessionPrefs(next); } catch { /* 本地存储不可用（隐私模式等） */ }
   };
-  const listSeq = useRef(0);
   const threadSeq = useRef(0);
   const [threadFailed, setThreadFailed] = useState(false);
-  const loadSessions = useCallback(async (): Promise<SessionItem[]> => {
-    try {
-      // 只拉有 session_id 的 run（评测等一次性 run 不属于任何会话，不该挤占对话列表——
-      // 用户实测：GAIA 评测 107 条 run 把用户全部对话挤出 limit=100 窗口）
-      const seq = ++listSeq.current;
-      const res = await api.listRuns({ limit: 200, hasSession: true, mode: 'free', summary: true });
-      if (seq !== listSeq.current) return [];
-      setSupportsFollowUp(res.supportsFollowUp === true);
-      const allRuns = (res.items ?? []).filter((r: any) => r.mode !== 'graph' && r.session_id);
-      const bySession = new Map<string, SessionItem>();
-      const runSession = new Map<string, string | null>(allRuns.map((r: any) => [r.id, r.session_id]));
-      for (const run of allRuns) {
-        const key = run.session_id ?? '(未分组)';
-        if (!bySession.has(key)) bySession.set(key, { sessionId: run.session_id, runs: [], automation: Boolean(run.automation_session) });
-        bySession.get(key)!.runs.push({ id: run.id, workspaceId: run.workspace_id, goal: run.goal, status: run.status, createdAt: run.created_at, parentId: run.parent_run_id });
-      }
-      // 血缘求根：会话内任一 run 的 parent 指向别的会话 → 根 = 那个会话的根
-      const rootOf = (sid: string | null, seen = new Set<string>()): string => {
-        const key = sid ?? '(未分组)';
-        if (!sid || seen.has(key)) return key;
-        seen.add(key);
-        const s = bySession.get(key);
-        const forkRun = s?.runs.find(r => r.parentId && runSession.get(r.parentId) !== sid);
-        if (forkRun) {
-          const ps = runSession.get(forkRun.parentId!);
-          if (ps && ps !== sid) return rootOf(ps, seen);
-        }
-        return key;
-      };
-      const byRoot = new Map<string, SessionItem[]>();
-      for (const [sid, s] of bySession) {
-        const root = rootOf(sid);
-        if (!byRoot.has(root)) byRoot.set(root, []);
-        byRoot.get(root)!.push(s);
-      }
-      const cols = [...byRoot.values()]
-        .map(group => {
-          // 集合内会话线按首 run 时间排序（源对话在上，分支对话在下）
-          group.sort((a, b) => (a.runs[0]?.createdAt ?? '').localeCompare(b.runs[0]?.createdAt ?? ''));
-          // 集合头主题取最新会话的首 goal（最接近当前话题）
-          const latest = group[group.length - 1];
-          return { root: group[0].sessionId ?? '(未分组)', sessions: group, topic: latest.runs[0]?.goal ?? '' };
-        })
-        .sort((a, b) => (b.sessions.at(-1)?.runs[0]?.createdAt ?? '').localeCompare(a.sessions.at(-1)?.runs[0]?.createdAt ?? ''));
-      setCollections(cols);
-      const list = [...bySession.values()];
-      setSessions(list);
-      return list;
-    } catch { return []; }
-  }, []);
 
   const loadWorkspaces = useCallback(async () => {
     try {
@@ -416,46 +467,71 @@ export default function ChatPage({ visible = true, onRetain }: { visible?: boole
     loadWorkspaces();
   }, [loadSessions, loadWorkspaces, visible]);
 
-  const loadSessionThread = useCallback(async (sid: string | null) => {
+  const [targetUnavailable, setTargetUnavailable] = useState(false);
+  const target = visible && params.get('session') === currentSessionId ? selectedRun : null;
+  const loadSessionThread = useCallback(async (sid: string | null, offset = 0) => {
     const seq = ++threadSeq.current;
-    setThreadFailed(false);
-    if (!sid) { setSessionRuns([]); return; }
+    setEarlier(offset ? 'loading' : 'idle');
+    if (!offset) {
+      setThreadFailed(false);
+      setTargetUnavailable(false);
+    }
+    if (!sid) { setSessionRuns([]); setTurnCount(0); return; }
     try {
-      const res = await api.listRuns({ sessionId: sid, mode: 'free', limit: 200 });
-      const items = (res.items ?? []).filter((r: any) => r.mode !== 'graph')
-        .map((r: any) => ({ id: r.id, goal: r.goal, workspace_id: r.workspace_id, automation_session: r.automation_session, final_content: r.final_content, status: r.status, created_at: r.created_at, parent_run_id: r.parent_run_id, fork_from_seq: r.fork_from_seq }))
-        .sort((a: any, b: any) => (a.created_at || '').localeCompare(b.created_at || ''));
-      // 用户实测语义：分支线要显示"继承的气泡问答"（父 run 被修改那轮之前的完整问答）
-      const { api: apiLocal } = await import('../api/client');
+      const res = await api.listRuns({ sessionId: sid, mode: 'free', limit: 24, offset });
+      const rows = (res.items ?? []).filter((r: any) => r.mode !== 'graph');
+      // 搜索可命中最近一页之前的任务。只补目标轮，并核对归属，保持订阅最新轮。
+      let missing = false;
+      let older: string | undefined;
+      if (!offset && target && !rows.some((r: any) => r.id === target)) {
+        const detail = await api.getRun(target).catch(() => null);
+        const r = detail?.run;
+        if (r && r.id === target && r.session_id === sid && r.mode === 'free') {
+          rows.push(r);
+          older = r.id;
+        } else missing = true;
+      }
+      const items = rows
+        .map((r: any) => ({ id: r.id, goal: promptText(r.goal), older: r.id === older, workspace_id: r.workspace_id, automation_session: r.automation_session, final_content: r.final_content, status: r.status, created_at: r.created_at, parent_run_id: r.parent_run_id, fork_from_seq: r.fork_from_seq }))
+        .reverse();
+      // 将来源与提问分开，编辑只会带入这一轮的新要求。
       const enriched = await Promise.all(items.map(async (r: any) => {
-        if (!r.parent_run_id || !r.fork_from_seq) return r;
+        if (!r.parent_run_id || r.fork_from_seq == null) return r;
         let cp: any = null;
         for (let attempt = 0; attempt < 3 && !cp; attempt++) {
-          try { cp = await apiLocal.getRunCheckpoints(r.parent_run_id); }
+          try { cp = await api.getRunCheckpoints(r.parent_run_id); }
           catch { await new Promise(res => setTimeout(res, 300 * (attempt + 1))); }
         }
-        if (!cp) return r;
-        try {
-          const target = (cp.items ?? []).find((c: any) => c.seq === r.fork_from_seq) ?? (cp.items ?? [])[0];
-          if (!target) return r;
-          const bubbles: Array<{ goal: string; answer: string }> = [];
-          // 用户语义修正：只显示继承的【提问】气泡（新线的回答就是对这些提问的覆盖，
-          // 不再重复显示旧回答）
-          for (const m of target.preview ?? []) {
-            if (m.role === 'user' && !String(m.contentPreview).startsWith('[system]')) {
-              bubbles.push({ goal: String(m.contentPreview), answer: '' });
-            }
-          }
-          return { ...r, inherited: bubbles };
-        } catch { return r; }
+        if (cp?.source && cp.source.id !== r.parent_run_id) return r;
+        const step = cp?.items?.find((c: any) => c.seq === r.fork_from_seq);
+        const inherited: string[] = [];
+        for (const m of step?.preview ?? []) {
+          if (m.role === 'user' && m.contentPreview && !m.contentPreview.startsWith('[system]')) inherited.push(m.contentPreview);
+        }
+        return { ...r, parentSession: cp?.source?.session_id, inherited };
       }));
       // Fix3：保留已有 inherited（防止 view.runStatus 触发的重载覆盖掉之前加载的继承气泡）
       if (seq !== threadSeq.current || selection.current.sessionId !== sid) return;
-      setSessionRuns(prev => enriched.map(item => {
-        if (item.inherited?.length) return item;
-        const old = prev.find(p => p.id === item.id);
-        return old?.inherited?.length ? { ...item, inherited: old.inherited } : item;
-      }));
+      setEarlier('idle');
+      setTurnCount(res.total ?? 0);
+      if (!offset) setTargetUnavailable(missing);
+      setSessionRuns(prev => {
+        const next = new Map(prev.map(r => [r.id, r]));
+        if (!offset) {
+          // 刷新近况时，保留读者向前翻出的记录，不保留上个搜索目标。
+          const first = enriched.find(r => !r.older);
+          for (const r of prev) {
+            if (r.older || !first || r.created_at >= first.created_at) next.delete(r.id);
+          }
+        }
+        for (const item of enriched) {
+          if (item.older && next.has(item.id)) continue;
+          const old = prev.find(p => p.id === item.id);
+          next.set(item.id, item.inherited?.length || !old?.inherited?.length ? item : { ...item, inherited: old.inherited, parentSession: old.parentSession });
+        }
+        return [...next.values()].sort((a, b) => (a.created_at || '').localeCompare(b.created_at || ''));
+      });
+      if (offset) return;
 
       // 自动订阅正在运行的 run（评测等外部创建的 run 不经 submit 流程，没有 activeRunId——
       // 用户点开会话后应自动看到实时过程，不需要手动刷新）
@@ -463,9 +539,11 @@ export default function ChatPage({ visible = true, onRetain }: { visible?: boole
       const current = running ?? items.at(-1);
       if (current && !selection.current.runId) setActiveRunId(current.id);
     } catch {
-      if (seq === threadSeq.current && selection.current.sessionId === sid) setThreadFailed(true);
+      if (seq !== threadSeq.current || selection.current.sessionId !== sid) return;
+      if (offset) setEarlier('failed');
+      else setThreadFailed(true);
     }
-  }, []);
+  }, [target]);
 
   useEffect(() => { loadSessionThread(currentSessionId); }, [currentSessionId, loadSessionThread]);
 
@@ -572,12 +650,13 @@ export default function ChatPage({ visible = true, onRetain }: { visible?: boole
   const [queue, setQueue] = useState<ChatMessageDraft[]>([]);
   const [sendingQueued, setSendingQueued] = useState(0);
   const [injectNote, setInjectNote] = useState<string | null>(null);
+  const [reportRequest, setReportRequest] = useState<{ previous?: string; sent: boolean } | null>(null);
   // 回答模式（2026-12-30）：默认详细；切到快速后，之后发出的任务带 answerMode: 'quick'。不写浏览器存储——重开页面回到详细，
   // 免得忘了自己切过、之后的问题都被答得很短
   const [answerMode, setAnswerMode] = useState<AnswerMode>('detailed');
   const pendingSend = pending && pending.runId === activeRunId && pending.request.sessionId === currentSessionId ? pending : null;
   const queuedFollowUp = queue.find(m => m.runId === activeRunId);
-  const runExecuting = Boolean(activeRunId) && !view.runStatus;
+  const runExecuting = Boolean(activeRunId) && !view.runStatus && !unreadable;
   const unsent = [...drafts].filter(([, d]) => d.text.trim() || d.files.length);
   const keep = Boolean(unsent.length || queue.length || sendingQueued || submitting || uploading);
   // 仅有未发内容或在途操作时保留页面。草稿不写入浏览器存储。
@@ -587,6 +666,7 @@ export default function ChatPage({ visible = true, onRetain }: { visible?: boole
     setOptimizer(null);
     setPending(null);
     setInjectNote(null);
+    setReportRequest(null);
     setPreview(null);
     setPromotedLines(new Set());
     setShowChecks(null);
@@ -606,6 +686,7 @@ export default function ChatPage({ visible = true, onRetain }: { visible?: boole
   const openThread = (sid: string | null, run: string | null, fromLink = false) => {
     if (sid !== currentSessionId) {
       setSessionRuns([]);
+      setTurnCount(0);
       setArtifactsByRun({});
       setCtxUsage(null);
     }
@@ -625,25 +706,25 @@ export default function ChatPage({ visible = true, onRetain }: { visible?: boole
     }
   };
 
-  const newThread = () => {
-    const sid = `sess_${Date.now().toString(36)}`;
-    updateDraft(() => ({ text: '', files: [], workspaceId }), sid);
+  const newThread = (skill?: string) => {
+    const sid = 'sess_' + newClientId();
+    updateDraft(() => ({ text: '', files: [], workspaceId, skill }), sid);
     openThread(sid, null);
     focusComposer();
   };
 
-  const wasVisible = useRef(visible);
+  const lastRoute = useRef(locationKey);
   useLayoutEffect(() => {
-    const returning = visible && !wasVisible.current;
-    wasVisible.current = visible;
-    if (!returning) return;
+    if (!visible || lastRoute.current === locationKey) return;
+    lastRoute.current = locationKey;
     const sid = params.get('session');
-    if (params.has('new')) newThread();
+    if (params.has('new')) newThread(params.get('skill') ?? undefined);
+    else if (standalone) openThread(null, standalone, true);
     else if (sid && sid !== currentSessionId) openThread(sid, null, true);
-  }, [visible, params]);
+  }, [visible, locationKey, params]);
 
   const prepareMessage = (rawText: string): ChatMessageDraft => {
-    const sid = sessionForNewMessage(automation ? null : currentSessionId, sessions, () => `sess_${Date.now().toString(36)}`);
+    const sid = sessionForNewMessage(automation ? null : currentSessionId, sessions, () => draft?.retrySession ?? 'sess_' + newClientId());
     const text = rawText.trim();
     const files = new Set(uploadedFiles);
     for (const match of text.matchAll(/(?<![\w.])@(?:"([^"\r\n]+)"|([^\s@，。,]+))/g)) {
@@ -664,7 +745,7 @@ export default function ChatPage({ visible = true, onRetain }: { visible?: boole
 
   const consumeDraft = (message: ChatMessageDraft) => {
     updateDraft(d => ({
-      ...d, text: d.text.trim() === message.text ? '' : d.text,
+      ...d, sendError: undefined, retrySession: undefined, retry: undefined, text: d.text.trim() === message.text ? '' : d.text,
       files: d.files.filter(f => !message.attachments.includes(f)),
     }));
   };
@@ -682,7 +763,7 @@ export default function ChatPage({ visible = true, onRetain }: { visible?: boole
     if (queued) setSendingQueued(n => n + 1);
     else setSubmitting(true);
     try {
-      const res = await api.createRun(request);
+      const res = await submitRun(request, request.sessionId);
       const files = request.files;
       if (files?.length) setRunAttachments(prev => ({ ...prev, [res.runId]: files }));
       if (!queued) consumeDraft(message);
@@ -694,7 +775,9 @@ export default function ChatPage({ visible = true, onRetain }: { visible?: boole
       void loadSessions();
     } catch (err: any) {
       if (queued) restoreQueued(message);
-      alert(t('chat.createRunFailed', { message: err.message }));
+      const reason = err instanceof TypeError ? t('chat.retryOriginal') : err.message || t('chat.retryOriginal');
+      updateDraft(d => ({ ...d, retrySession: request.sessionId, sendError: reason, retry: message }),
+        queued ? request.sessionId : currentSessionId);
     } finally {
       if (queued) setSendingQueued(n => n - 1);
       else setSubmitting(false);
@@ -702,7 +785,7 @@ export default function ChatPage({ visible = true, onRetain }: { visible?: boole
   };
 
   const submit = () => {
-    if (!goal.trim() || submitting || uploading) return;
+    if (!goal.trim() || submitting || uploading || unreadable) return;
     if (!automation && view.runStatus === 'cancelled' && /^(继续|继续任务|继续执行|resume|continue(?: task)?)[。！!]?$/i.test(goal.trim()) && !uploadedFiles.length) {
       void continueRun(true);
       return;
@@ -761,11 +844,7 @@ export default function ChatPage({ visible = true, onRetain }: { visible?: boole
   // 拒绝时可以留一句说明：模型据此改做法，而不是硬失败或放弃
   const decide = async (approvalId: string, approved: boolean, reason?: string) => {
     if (!activeRunId) return;
-    try {
-      await api.resolveApproval(activeRunId, approvalId, approved, undefined, reason);
-    } catch (err: any) {
-      alert(t('chat.approvalFailed', { message: err.message }));
-    }
+    await api.resolveApproval(activeRunId, approvalId, approved, undefined, reason);
   };
 
   const handleDeleteRun = async (runId: string) => {
@@ -794,9 +873,10 @@ export default function ChatPage({ visible = true, onRetain }: { visible?: boole
     if (!currentSessionId || submitting) return;
     setSubmitting(true);
     try {
-      const result = await api.createRun(supportsFollowUp
+      const result = await submitRun(supportsFollowUp
         ? { sessionId: currentSessionId, goal: text, followUp: { runId, action } }
-        : { sessionId: currentSessionId, goal: t('chat.resumeLegacy'), continueSession: true, workspaceId: workspaceId || undefined });
+        : { sessionId: currentSessionId, goal: t('chat.resumeLegacy'), continueSession: true, workspaceId: workspaceId || undefined },
+        action + ':' + runId);
       const sid = result.sessionId ?? currentSessionId;
       setQueue(prev => prev.map(m => m.runId === runId
         ? { ...m, runId: result.runId, request: { ...m.request, sessionId: sid } } : m));
@@ -816,13 +896,29 @@ export default function ChatPage({ visible = true, onRetain }: { visible?: boole
     } catch (err: any) { alert(t('chat.continueFailed', { message: err.message })); }
   };
 
+  // 阶段汇报可能先于 HTTP 回执到达。已显示的汇报不应被旧回执重新标为等待中。
+  const latestReport = useMemo(() => {
+    for (let i = events.length - 1; i >= 0; i--) {
+      const e = events[i];
+      if (e.type === 'loop.progress_report' || e.type === 'run.report_requested') return e;
+    }
+  }, [events]);
+  const requested = latestReport?.type === 'run.report_requested';
+  const pendingReport = runExecuting && (requested || Boolean(reportRequest && reportRequest.previous === latestReport?.eventId));
+  const notice = pendingReport && (requested || reportRequest?.sent) ? t('chat.reportNowSent') : injectNote;
+
   const reportNow = async () => {
-    if (!activeRunId) return;
+    if (!activeRunId || pendingReport) return;
+    const request = { previous: latestReport?.eventId, sent: false };
+    setReportRequest(request);
+    setInjectNote(null);
     try {
       await api.injectRunInput(activeRunId, supportsFollowUp ? '' : t('chat.reportLegacy'), supportsFollowUp);
-      if (selection.current.runId !== activeRunId) return;
-      setInjectNote(t('chat.reportNowSent'));
-    } catch { alert(t('chat.reportFailed')); }
+      setReportRequest(r => r === request ? { ...r, sent: true } : r);
+    } catch {
+      setReportRequest(r => r === request ? null : r);
+      if (selection.current.runId === activeRunId) alert(t('chat.reportFailed'));
+    }
   };
 
   const cancel = async () => {
@@ -832,22 +928,37 @@ export default function ChatPage({ visible = true, onRetain }: { visible?: boole
   };
 
   const checking = view.pendingApprovals.length > 0 || Boolean(activeQ);
-  const pendingReport = events.slice().reverse().find(e => e.type === 'loop.progress_report' || e.type === 'run.report_requested')?.type === 'run.report_requested';
+
   const query = search.trim().toLowerCase();
   const visibleCollections = useMemo(() => !query ? collections : collections.map(c => ({
-    ...c, sessions: c.sessions.filter(s => s.runs.some(r => r.goal.toLowerCase().includes(query))),
+    ...c, sessions: c.sessions.filter(s => s.title?.toLowerCase().includes(query) || s.runs.some(r => r.goal.toLowerCase().includes(query))),
   })).filter(c => c.sessions.length), [collections, query]);
   // 不搜索时按"已固定 / 进行中 / 等你处理 / 今天 / 更早 / 已收起"分组；搜索时照旧平铺
   const groupedCollections = useMemo(() => (query ? [] : groupCollections(
-    collections.map(col => ({ col, ...collectionActivity(col) })),
+    collections.map(col => ({ col, ...col.activity })),
     sessionPrefs,
   )), [collections, query, sessionPrefs]);
   const newDrafts = unsent.filter(([id, d]) => !sessions.some(s => s.sessionId === id)
     && (!query || d.text.toLowerCase().includes(query)));
   const workspaceLocked = uploading || uploadedFiles.length > 0 || Boolean(queuedFollowUp);
-  const activeGoal = activeRun?.goal ?? activeSummary?.goal ?? '';
-  const heading = session?.runs.at(-1)?.goal ?? sessionRuns[0]?.goal ?? activeGoal;
-  const selectedRun = params.get('run');
+  const activeGoal = promptText(activeRun?.goal ?? activeSummary?.goal ?? snapshot?.goal ?? '');
+  const activeGroup = collections.find(c => c.sessions.length > 1 && c.sessions.some(s => s.sessionId === currentSessionId))?.root;
+  useEffect(() => {
+    if (activeGroup) setExpandedSets(prev => new Set(prev).add(activeGroup));
+  }, [activeGroup, currentSessionId]);
+  const pin = sessionRuns.find(r => r.older);
+  const loaded = sessionRuns.length - (pin ? 1 : 0);
+  const earlierButton = loaded > 0 && loaded < turnCount && (
+    <div className="text-center py-2 text-xs text-fg-muted">
+      {earlier === 'failed' && <p role="alert">{t('chat.earlierFailed')}</p>}
+      <button className="inline-flex items-center gap-1.5 text-brand py-2 px-3 cursor-pointer"
+        aria-label={t('chat.loadEarlier')} disabled={earlier === 'loading'} onClick={() => loadSessionThread(currentSessionId, loaded)}>
+        {earlier === 'loading' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <ArrowUp className="w-3.5 h-3.5" />}
+        {t('chat.loadEarlier')} · {loaded} / {turnCount}
+      </button>
+    </div>
+  );
+  const heading = sessionRuns.find(r => r.id === target)?.goal ?? session?.title ?? session?.runs.at(-1)?.goal ?? sessionRuns[0]?.goal ?? activeGoal;
 
   useEffect(() => {
     if (!visible || !preview) return;
@@ -890,25 +1001,32 @@ export default function ChatPage({ visible = true, onRetain }: { visible?: boole
     const isSession = Boolean(s.sessionId);
     const active = isSession ? currentSessionId === s.sessionId : activeRunId === s.runs[0]?.id;
     const status = (s.runs[0]?.id === activeRunId && view.runStatus) || s.runs[0]?.status || '';
-    const title = (query && s.runs.find(r => r.goal.toLowerCase().includes(query))?.goal) || s.runs.at(-1)?.goal || t('chat.conversation');
+    const match = query ? s.runs.find(r => r.goal.toLowerCase().includes(query)) : undefined;
+    const turns = s.count ?? s.runs.length;
+    const title = match?.goal || s.title || s.runs.at(-1)?.goal || t('chat.conversation');
     return (
       <div
         key={s.sessionId ?? `ungrouped-${s.runs[0]?.id}`}
         data-testid="session-item"
         data-session={s.sessionId ?? ''}
-        className={`group flex items-center w-full rounded-xl pr-1 ${nested ? 'pl-2' : ''} ${active ? 'bg-bg-elev' : 'hover:bg-bg-raise'}`}
+        className={`group session-row flex items-center w-full rounded-lg ${nested ? 'pl-2' : ''} ${active ? 'bg-bg-elev' : 'hover:bg-bg-raise'}`}
       >
         <button className="flex-1 min-w-0 text-left py-2.5 pl-3 cursor-pointer rounded-xl" title={title}
-          aria-current={active ? 'true' : undefined} onClick={() => openThread(s.sessionId, s.runs[0]?.id ?? null)}>
+          aria-current={active ? 'true' : undefined} onClick={() => {
+            if (match && s.sessionId) navigate('/chat?' + new URLSearchParams({ session: s.sessionId, run: match.id }));
+            else openThread(s.sessionId, s.runs[0]?.id ?? null);
+          }}>
           <p className={`truncate text-[13px] ${active ? 'text-fg-primary font-medium' : 'text-fg-secondary'}`}>{title}</p>
           <p className="flex items-center gap-1.5 mt-1 text-[11px] text-fg-muted">
             <span className={`status-dot ${status}`} />
             {unsent.some(([id]) => id === s.sessionId) && <span className="text-brand">{t('chat.draft')}</span>}
             {t(statusLabel(status))}
-            {s.runs.length > 1 && <span>· {t('chat.turns', { count: s.runs.length })}</span>}
-            <span className="ml-auto">{new Date(s.runs[0]?.createdAt ?? 0).toLocaleDateString(undefined, { month: 'numeric', day: 'numeric' })}</span>
+            {turns > 1 && <span>· {t('chat.turns', { count: turns })}</span>}
+            <span className="session-date ml-auto">{new Date(s.runs[0]?.createdAt ?? 0).toLocaleDateString(undefined, { month: 'numeric', day: 'numeric' })}</span>
           </p>
         </button>
+        <div className="session-actions">
+        {col && !nested && collectionActions(col)}
         <button
           onClick={() => {
             if (isSession) handleDeleteSession(s.sessionId);
@@ -919,7 +1037,7 @@ export default function ChatPage({ visible = true, onRetain }: { visible?: boole
         >
           <Trash2 className="w-3.5 h-3.5" />
         </button>
-        {col && !nested && collectionActions(col)}
+        </div>
       </div>
     );
   };
@@ -928,25 +1046,30 @@ export default function ChatPage({ visible = true, onRetain }: { visible?: boole
   const renderCollection = (col: { root: string; sessions: SessionItem[]; topic: string }) => {
     if (col.sessions.length <= 1) return renderSessionItem(col.sessions[0], false, col);
     const expanded = Boolean(query) || expandedSets.has(col.root);
-    const totalRuns = col.sessions.reduce((n, s) => n + s.runs.length, 0);
+    const totalRuns = col.sessions.reduce((n, s) => n + (s.count ?? s.runs.length), 0);
     return (
       <div key={col.root} className="rounded-lg border border-glass-border/60 overflow-hidden">
-        <div className="group flex items-center bg-bg-elev/40 hover:bg-bg-elev/60">
+        <div className="group session-row flex items-center bg-bg-elev/40 hover:bg-bg-elev/60">
           <button
+            title={col.topic}
             aria-expanded={expanded}
             onClick={() => setExpandedSets(prev => {
               const next = new Set(prev);
               next.has(col.root) ? next.delete(col.root) : next.add(col.root);
               return next;
             })}
-            className="flex-1 min-w-0 px-2.5 py-1.5 text-[11px] text-fg-secondary flex items-center gap-1.5 cursor-pointer text-left"
+            className="flex-1 min-w-0 pl-2.5 py-2 text-fg-secondary flex items-center gap-1.5 cursor-pointer text-left"
           >
             {expanded ? <ChevronDown className="w-3 h-3 shrink-0" /> : <ChevronRight className="w-3 h-3 shrink-0" />}
-            <GitBranch className="w-3 h-3 text-brand shrink-0" />
-            <span className="truncate flex-1 font-medium">{col.topic.slice(0, 22)}…</span>
-            <span className="text-fg-muted shrink-0">{t('chat.threadsRuns', { threads: col.sessions.length, runs: totalRuns })}</span>
+            <span className="min-w-0">
+              <span className="block truncate text-[13px] font-medium">{col.topic}</span>
+              <span className="mt-1 flex items-center gap-1.5 text-[11px] text-fg-muted">
+                <GitBranch className="w-3 h-3 text-brand shrink-0" />
+                {t('chat.threadsRuns', { threads: col.sessions.length, runs: totalRuns })}
+              </span>
+            </span>
           </button>
-          <span className="pr-1 flex items-center">{collectionActions(col)}</span>
+          <span className="session-actions">{collectionActions(col)}</span>
         </div>
         <Fold open={expanded}>
           <div className="pb-1">
@@ -974,7 +1097,7 @@ export default function ChatPage({ visible = true, onRetain }: { visible?: boole
           <button className="chat-icon" title={t('chat.hideHistory')} aria-label={t('chat.hideHistory')} onClick={() => setCollapsed(true)}><PanelLeft className="w-4 h-4" /></button>
         </div>
         <div className="px-3 space-y-2 pb-3">
-          <button onClick={newThread} className="w-full flex items-center gap-2 py-2.5 px-3 rounded-xl bg-brand-soft text-brand hover:bg-brand/15 text-sm font-medium" title={t('chat.startNewSession')}>
+          <button onClick={() => newThread()} className="w-full flex items-center gap-2 py-2.5 px-3 rounded-xl bg-brand-soft text-brand hover:bg-brand/15 text-sm font-medium" title={t('chat.startNewSession')}>
             <SquarePen className="w-4 h-4" />{t('chat.new')}
           </button>
           <label className="relative flex items-center">
@@ -1005,7 +1128,11 @@ export default function ChatPage({ visible = true, onRetain }: { visible?: boole
               <span className="text-brand text-[11px]">{t('chat.draft')}</span>
             </button>
           ))}
-          {!newDrafts.length && visibleCollections.length === 0 && <p className="text-xs text-fg-muted p-2">{t(query ? 'chat.noMatch' : 'chat.noHistory')}</p>}
+          {historyFailed && <p role="alert" className="text-xs text-status-warn px-3 py-2">
+            {t('chat.historyFailed')} <button className="underline" onClick={() => void loadSessions()}>{t('tasks.retry')}</button>
+          </p>}
+          {query && <Link to={'/tasks?' + new URLSearchParams({ q: search.trim() })} className="block text-xs text-brand px-3 py-2">{t('chat.browseAll')}</Link>}
+          {!historyFailed && !newDrafts.length && visibleCollections.length === 0 && <p className="text-xs text-fg-muted p-2">{t(query ? 'chat.noMatch' : 'chat.noHistory')}</p>}
           {query
             ? visibleCollections.map(col => renderCollection(col))
             : groupedCollections.map(g => (
@@ -1040,6 +1167,7 @@ export default function ChatPage({ visible = true, onRetain }: { visible?: boole
                 )}
               </div>
             ))}
+          {hasMore && <button disabled={loadingSessions} onClick={more} className="block w-full py-3 text-xs text-brand">{t('chat.moreSessions')}</button>}
         </div>
       </aside>
 
@@ -1051,46 +1179,39 @@ export default function ChatPage({ visible = true, onRetain }: { visible?: boole
           </button>}
           <div className="min-w-0 flex-1">
             <h1 className="text-sm font-semibold text-fg-primary truncate" title={heading}>{heading || t('chat.title')}</h1>
-            <div className="flex items-center gap-2 text-[11px] text-fg-muted truncate">
-              {activeRunId && <span className="shrink-0" title={connected ? t('chat.liveConnected') : undefined}>{t(statusLabel(view.runStatus || (checking ? 'waiting_human' : activeSummary?.status || 'running')))}</span>}
-              {activeRunId && ctxUsage && ctxUsage.contextMax > 0 && ctxUsage.contextChars > 0 && (() => {
-                const pct = Math.min(100, Math.round((ctxUsage.contextChars / ctxUsage.contextMax) * 100));
-                const kb = Math.round(ctxUsage.contextChars / 1024);
-                const maxKb = Math.round(ctxUsage.contextMax / 1024);
-                const color = pct > 85 ? 'text-status-danger' : pct > 60 ? 'text-status-warn' : 'text-fg-muted';
-                return (
-                  <span className={`ml-2 inline-flex items-center gap-1 ${color}`} title={t('chat.contextUsageTooltip', { messages: ctxUsage.messageCount, files: ctxUsage.sessionContext?.fileCount ?? 0 })}>
-                    <Database className="w-3 h-3" />
-                    {kb}/{maxKb}KB ({pct}%)
-                  </span>
-                );
-              })()}
-              {tokenUsage && (() => {
-                const pct = Math.min(100, Math.round((tokenUsage.used / tokenUsage.budget) * 100));
-                const wan = (n: number) => (n >= 10000 ? `${(n / 10000).toFixed(1)}${t('chat.wanUnit')}` : String(n));
-                const color = pct > 85 ? 'text-status-danger' : pct > 60 ? 'text-status-warn' : 'text-fg-muted';
-                return (
-                  <span className={`ml-2 inline-flex items-center gap-1 ${color}`} title={t('chat.tokenUsageTooltip')}>
-                    <Coins className="w-3 h-3" />
-                    {wan(tokenUsage.used)}/{wan(tokenUsage.budget)} ({pct}%)
-                  </span>
-                );
-              })()}
+            <div className="flex items-center gap-2 text-xs text-fg-muted mt-0.5">
+              {activeRunId && !unreadable && <span className="shrink-0" title={connected ? t('chat.liveConnected') : undefined}>{t(statusLabel(view.runStatus || (checking ? 'waiting_human' : activeSummary?.status || 'running')))}</span>}
               {view.answerMode === 'quick' && (
                 <span className="ml-2 inline-flex items-center gap-1 text-brand" data-testid="answer-mode-badge" title={t('chat.answerMode.tip')}>
                   <Zap className="w-3 h-3" />
                   {t('chat.answerMode.badge')}
                 </span>
               )}
-              {cost && cost.costUsd !== null && (
-                <span className="ml-2 inline-flex items-center gap-1 text-fg-muted" data-testid="cost-estimate" title={t('chat.costTooltip')}>
-                  {t('chat.costEstimate', { cost: formatCostUsd(cost.costUsd) })}
-                </span>
-              )}
-              {cost && cost.costUsd === null && (
-                <span className="ml-2 inline-flex items-center gap-1 text-fg-muted" data-testid="cost-unpriced" title={t('chat.costTooltip')}>
-                  {t('chat.costNone')}
-                </span>
+              {activeRunId && events.length > 0 && (
+                <details key={activeRunId} className="run-usage"
+                  onBlur={e => { if (!e.currentTarget.contains(e.relatedTarget)) e.currentTarget.open = false; }}
+                  onKeyDown={e => { if (e.key === 'Escape') e.currentTarget.open = false; }}>
+                  <summary className="inline-flex items-center gap-1 hover:text-brand cursor-pointer">
+                    {t('chat.usage')}
+                    {tokenUsage && tokenUsage.percent >= 85 && <span className="text-status-warn">{tokenUsage.percent}%</span>}
+                    <ChevronDown className="w-3 h-3" />
+                  </summary>
+                  <div className="run-usage-panel">
+                    {tokenUsage && <p title={t('chat.tokenUsageTooltip')}>
+                      <Coins className="w-3.5 h-3.5" /> Tokens
+                      <span className="ml-auto">{tokenUsage.used.toLocaleString(lang)}
+                        {tokenUsage.budget > 0 && ' / ' + tokenUsage.budget.toLocaleString(lang)}</span>
+                    </p>}
+                    {ctxUsage && ctxUsage.contextMax > 0 && <p title={t('chat.contextUsageTooltip', { messages: ctxUsage.messageCount, files: ctxUsage.sessionContext?.fileCount ?? 0 })}>
+                      <Database className="w-3.5 h-3.5" />{t('chat.contextChars')}
+                      <span className="ml-auto">{ctxUsage.contextChars.toLocaleString(lang)} / {ctxUsage.contextMax.toLocaleString(lang)}</span>
+                    </p>}
+                    {cost && <p data-testid={cost.costUsd === null ? 'cost-unpriced' : 'cost-estimate'} title={t('chat.costTooltip')}>
+                      {cost.costUsd === null ? t('chat.costNone') : t('chat.costEstimate', { cost: formatCostUsd(cost.costUsd) })}
+                    </p>}
+                    <p>{t('chat.eventCount', { count: events.length })} · {t('chat.toolCallsCount', { count: view.toolCards.length })}</p>
+                  </div>
+                </details>
               )}
             </div>
           </div>
@@ -1136,47 +1257,35 @@ export default function ChatPage({ visible = true, onRetain }: { visible?: boole
               <FolderPlus className="w-4 h-4" />
             </button>
           </div>
-          {collapsed && <button className="chat-icon" onClick={newThread} title={t('chat.new')} aria-label={t('chat.new')}><SquarePen className="w-4 h-4" /></button>}
+          {collapsed && <button className="chat-icon" onClick={() => newThread()} title={t('chat.new')} aria-label={t('chat.new')}><SquarePen className="w-4 h-4" /></button>}
         </div>
 
         {/* 运行视图 */}
         <ConversationScroll runId={activeRunId} targetRunId={selectedRun}>
-          {!activeRunId && !threadFailed && (
-            <div className="text-center py-2">
-              <div className="w-14 h-14 bg-brand-soft rounded-2xl flex items-center justify-center mx-auto mb-3 border border-brand/30">
-                <Bot className="w-7 h-7 text-brand" />
-              </div>
-              <h2 className="text-2xl font-heading font-semibold text-fg-primary mb-2">{t('chat.emptyGoalTitle')}</h2>
-              <p className="text-fg-muted text-sm mb-5">{t('chat.emptyGoalDesc')}</p>
-              <div className="flex flex-wrap justify-center gap-2 max-w-xl mx-auto">
+          {targetUnavailable && <div className="work-error" role="alert">
+            {t('chat.targetUnavailable')}<button onClick={() => loadSessionThread(currentSessionId)}>{t('tasks.retry')}</button>
+          </div>}
+          {!activeRunId && !threadFailed && !targetUnavailable && (
+            <div className="chat-welcome">
+              <h2>{t('chat.emptyGoalTitle')}</h2>
+              {!goal && <div className="welcome-actions">
                 {[t('chat.exampleSummarize'), t('chat.exampleWorkspaceFiles'), t('chat.exampleNotesToTable')].map(ex => (
-                  <button key={ex} onClick={() => { setGoal(ex); focusComposer(); }}
-                    className="px-4 py-2 bg-bg-panel rounded-full text-sm text-fg-secondary hover:bg-bg-raise hover:text-brand cursor-pointer">
-                    {ex}
-                  </button>
+                  <button key={ex} onClick={() => { setGoal(ex); focusComposer(); }}>{ex}</button>
                 ))}
-              </div>
+                <Link to="/skills">{t('chat.openSkills')}<ChevronRight className="w-3.5 h-3.5" /></Link>
+              </div>}
             </div>
           )}
 
           {/* 会话线程：此前的轮次（静态问答气泡）— 多轮对话连续视图 */}
+          {!pin && earlierButton}
           {sessionRuns
             .filter(r => r.id !== activeRunId)
             .map(r => (
               <div key={r.id} data-turn={r.id} className={`space-y-3 msg-enter ${r.fork_from_seq != null ? 'ml-8 border-l-2 border-brand/30 pl-3' : ''}`}>
                 {r.id === selectedRun && <p className="text-xs text-brand font-medium">{t('chat.taskTarget')}</p>}
-                {r.parent_run_id && r.fork_from_seq != null && (
-                  <div className="text-[11px] text-brand/80 flex items-center gap-1">
-                    <GitBranch className="w-3 h-3" /> {t('chat.branchLine', { seq: r.fork_from_seq ?? '?' })}
-                    {r.inherited && r.inherited.length > 0 && <span className="text-fg-muted">{t('chat.inheritedReadonly')}</span>}
-                  </div>
-                )}
-                {r.inherited?.map((b, i) => (
-                  <div key={`inh-${i}`} className="opacity-60 flex justify-end">
-                    <div className="max-w-[80%] bg-bg-raise text-fg-secondary rounded-3xl px-4 py-2 text-xs whitespace-pre-wrap break-words border border-glass-border/40 opacity-70">{b.goal}</div>
-                  </div>
-                ))}
-                <PromptBubble goal={r.goal.split('\n\n（本对话继承自')[0]}
+                <BranchSource run={r} />
+                <PromptBubble goal={r.goal}
                   save={!supportsFollowUp || automation ? undefined : value => followUp(r.id, 'revise', value)} />
                 <SentAttachments names={runAttachments[r.id]} preview={name => openPreview(name, r.workspace_id)} />
                 <ProcessSection runId={r.id} defaultOpen={false} />
@@ -1213,15 +1322,19 @@ export default function ChatPage({ visible = true, onRetain }: { visible?: boole
                     </div>
                   );
                 })()}
+                {r.older && earlierButton}
               </div>
             ))}
-          {activeRunId && <RunLiveView key={activeRunId} runId={activeRunId}
-            onEdit={!supportsFollowUp || automation ? undefined : value => followUp(activeRunId, 'revise', value)}
-            goal={activeGoal.split('\n\n（本对话继承从')[0]} attachments={runAttachments[activeRunId]} inherited={activeRun?.inherited}
+          {unreadable && <div className="work-error" role="alert">
+            {t('chat.runUnavailable')}<button onClick={reload}>{t('tasks.retry')}</button>
+          </div>}
+          {activeRunId && (!unreadable || view.runStatus) && <RunLiveView key={activeRunId} runId={activeRunId}
+            onEdit={!currentSessionId || !supportsFollowUp || automation ? undefined : value => followUp(activeRunId, 'revise', value)}
+            goal={activeGoal} attachments={runAttachments[activeRunId]} branch={activeRun}
             preview={name => openPreview(name, sourceWorkspace)}
             view={view} events={events} streamingText={streamingText} replay={!deltas.at(-1)?.receivedAt} fullFinal={fullFinal} thinking={thinking} rateLimit={rateLimit}
             reasoning={thinking && reasoning && reasoning.step === thinking.step ? reasoning : null}
-            onDecide={decide} onContinue={automation ? undefined : () => continueRun()}
+            onDecide={decide} onContinue={automation || !currentSessionId ? undefined : () => continueRun()}
             onRestoreInput={automation ? undefined : text => {
               // 没送达的补充放回输入框：已有草稿就接在后面另起一行，不覆盖
               updateDraft(d => ({ ...d, text: d.text.trim() ? `${d.text}\n${text}` : text }));
@@ -1327,6 +1440,14 @@ export default function ChatPage({ visible = true, onRetain }: { visible?: boole
 
         {/* 输入区 */}
         <div className="composer-area">
+          {draft?.sendError && <div role="alert" className="chat-column flex gap-2 text-sm text-status-warn items-center mb-2">
+            <span className="flex-1 min-w-0 break-words">{t('chat.unsentError')} · {draft.sendError}</span>
+            {draft.retry && <button className="underline shrink-0" disabled={submitting || uploading}
+              onClick={() => void sendGoal(draft.retry!)}>{t('tasks.retry')}</button>}
+            <button className="chat-icon" onClick={() => updateDraft(d => ({ ...d, sendError: undefined, retry: undefined }))} aria-label={t('chat.dismissError')}>
+              <X className="w-4 h-4" />
+            </button>
+          </div>}
           {threadFailed && <div className="chat-column mb-2 flex items-center gap-3 text-sm text-status-warn" role="alert">
             {t('chat.threadFailed')}
             <button className="underline" onClick={() => loadSessionThread(currentSessionId)}>{t('tasks.retry')}</button>
@@ -1354,47 +1475,22 @@ export default function ChatPage({ visible = true, onRetain }: { visible?: boole
               <span className="text-[11px] text-fg-muted ml-1">{t('chat.attachmentStagingHint')}</span>
             </div>
           )}
-          <div className="chat-column relative">
-            {/* 斜杠命令弹窗（输入 "/" 触发；实时过滤 + 键盘选择） */}
-            {slashOpen && (
-              <div className="absolute bottom-full left-0 right-0 mb-2 bg-bg-panel rounded-xl shadow-xl max-h-[40dvh] overflow-y-auto z-20 expand-anim">
-                <div className="px-3 py-1.5 text-[10px] text-fg-muted border-b border-glass-border/60 bg-bg-elev/40">
-                  {t('chat.slashHint')}
-                </div>
-                {slashMatches.map((c, i) => (
-                  <button
-                    key={c.name}
-                    className={`w-full text-left px-3 py-2 flex items-start gap-2 cursor-pointer transition-colors ${i === slashIndex ? 'bg-brand-soft/60' : 'hover:bg-bg-elev/40'}`}
-                    onMouseEnter={() => setSlashIndex(i)}
-                    onClick={() => pickSlash(c.name)}
-                  >
-                    <span className={`font-mono text-xs mt-0.5 ${i === slashIndex ? 'text-brand' : 'text-fg-primary'}`}>/{c.name}</span>
-                    <span className="min-w-0">
-                      <span className="block text-xs text-fg-secondary truncate">{c.description}</span>
-                      {c.argumentHint && <span className="block text-[10px] text-fg-muted font-mono truncate">{c.argumentHint}</span>}
-                    </span>
-                  </button>
-                ))}
-              </div>
-            )}
+          <div ref={choicesAnchor} className="chat-column relative">
+            {slashOpen && <ComposerChoices items={slashMatches} index={highlighted} onPick={pickSlash} />}
             {/* @ 文件引用弹窗（引用工作区文件作为上下文） */}
             {atOpen && (
-              <div className="absolute bottom-full left-0 right-0 mb-2 bg-bg-panel rounded-xl shadow-xl max-h-[40dvh] overflow-y-auto z-20 expand-anim">
-                <div className="px-3 py-1.5 text-[10px] text-fg-muted border-b border-glass-border/60 bg-bg-elev/40">
-                  {t('chat.atFileHint')}
+              <div className="composer-choices file-choices">
+                <div className="px-3 py-2 text-xs text-fg-muted">{t('chat.atFileHint')}</div>
+                <div role="listbox" id="file-choices" aria-label={t('chat.reference')} className="overflow-y-auto">
+                  {atMatches.map((f, i) => (
+                    <button key={f.rel} role="option" tabIndex={-1} id={'file-choice-' + i} title={f.rel}
+                      aria-selected={i === fileIndex} onMouseDown={e => e.preventDefault()} onClick={() => pickAt(f.rel)}>
+                      <FileText className="w-3.5 h-3.5" />
+                      <span className="text-left truncate">{f.rel}</span>
+                      <span className="text-xs text-fg-muted">{(f.size / 1024).toFixed(1)} KB</span>
+                    </button>
+                  ))}
                 </div>
-                {atMatches.map((f, i) => (
-                  <button
-                    key={f.rel}
-                    className={`w-full text-left px-3 py-2 flex items-center gap-2 cursor-pointer transition-colors ${i === atIndex ? 'bg-brand-soft/60' : 'hover:bg-bg-elev/40'}`}
-                    onMouseEnter={() => setAtIndex(i)}
-                    onClick={() => pickAt(f.rel)}
-                  >
-                    <FileText className={`w-3.5 h-3.5 shrink-0 ${i === atIndex ? 'text-brand' : 'text-fg-muted'}`} />
-                    <span className="font-mono text-xs text-fg-primary truncate">{f.rel}</span>
-                    <span className="ml-auto text-[10px] text-fg-muted shrink-0">{(f.size / 1024).toFixed(1)}KB</span>
-                  </button>
-                ))}
               </div>
             )}
             {/* 提示词优化弹层（✨ 结果预览：采用 / 放弃） */}
@@ -1538,12 +1634,22 @@ export default function ChatPage({ visible = true, onRetain }: { visible?: boole
                 }}>{t('chat.withdraw')}</button>
               </div>
             )}
-            {injectNote && <p role="status" className="mb-2 text-xs text-fg-secondary">{injectNote}</p>}
+            {notice && <p role="status" className="mb-2 text-xs text-fg-secondary">{notice}</p>}
             </div>
             <div className="composer-box">
             <textarea
               ref={composer}
               aria-label={t('chat.compose')}
+              aria-controls={slashOpen ? 'composer-choices' : atOpen ? 'file-choices' : undefined}
+              aria-activedescendant={slashOpen ? 'choice-' + highlighted : atOpen ? 'file-choice-' + fileIndex : undefined}
+              aria-autocomplete="list"
+              onBlur={e => {
+                if (atOpen && !e.relatedTarget?.closest('#file-choices')) setAtDismissed(true);
+                if (!e.relatedTarget?.closest('[aria-controls="composer-choices"], #composer-choices') && slashOpen) {
+                  setSlashDismissed(true);
+                  setCommandPicker(false);
+                }
+              }}
               value={goal}
               onChange={e => {
                 setGoal(e.target.value);
@@ -1558,14 +1664,14 @@ export default function ChatPage({ visible = true, onRetain }: { visible?: boole
                 if (atOpen && !e.nativeEvent.isComposing) {
                   if (e.key === 'ArrowDown') { e.preventDefault(); setAtIndex(i => (i + 1) % atMatches.length); return; }
                   if (e.key === 'ArrowUp') { e.preventDefault(); setAtIndex(i => (i - 1 + atMatches.length) % atMatches.length); return; }
-                  if (e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey)) { e.preventDefault(); pickAt(atMatches[atIndex].rel); return; }
+                  if (e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey)) { e.preventDefault(); pickAt(atMatches[fileIndex].rel); return; }
                   if (e.key === 'Escape') { e.preventDefault(); setAtDismissed(true); return; }
                 }
                 // 斜杠弹窗激活时的键盘交互（IME 组合态不拦截）
                 if (slashOpen && !e.nativeEvent.isComposing) {
                   if (e.key === 'ArrowDown') { e.preventDefault(); setSlashIndex(i => (i + 1) % slashMatches.length); return; }
                   if (e.key === 'ArrowUp') { e.preventDefault(); setSlashIndex(i => (i - 1 + slashMatches.length) % slashMatches.length); return; }
-                  if (e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey)) { e.preventDefault(); pickSlash(slashMatches[slashIndex].name); return; }
+                  if (e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey)) { e.preventDefault(); pickSlash(slashMatches[highlighted]); return; }
                   if (e.key === 'Escape') { e.preventDefault(); setCommandPicker(false); setSlashDismissed(true); return; }
                 }
                 if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); submit(); }
@@ -1580,7 +1686,7 @@ export default function ChatPage({ visible = true, onRetain }: { visible?: boole
                 title={t(uploading ? 'chat.uploading' : workspaceId ? 'chat.uploadToWorkspace' : 'chat.uploadNeedWorkspaceFirst')}>
                 {uploading ? <Loader2 className="w-[18px] h-[18px] animate-spin" /> : <Paperclip className="w-[18px] h-[18px]" />}
               </button>
-              {slashCommands.length > 0 && <button className="chat-icon" title={t('chat.commands')} aria-label={t('chat.commands')} aria-expanded={slashOpen} onClick={() => {
+              {commands.length + skills.length > 0 && <button className="chat-icon" aria-controls="composer-choices" title={t('chat.commands')} aria-label={t('chat.commands')} aria-expanded={slashOpen} onClick={() => {
                 setCommandPicker(!slashOpen); setSlashDismissed(slashOpen); setAtDismissed(true); setOptimizer(null); focusComposer();
               }}><Slash className="w-4 h-4" /></button>}
               {workspaceId && wsFiles.length > 0 && <button className="chat-icon" title={t('chat.reference')} aria-label={t('chat.reference')} onClick={() => {
@@ -1597,7 +1703,7 @@ export default function ChatPage({ visible = true, onRetain }: { visible?: boole
               {/* 中途换模型（B9）：任务执行中，从下一个步边界起改用另一份模型配置 */}
               {runExecuting && activeRunId && <RunModelSwitch runId={activeRunId} onNote={setInjectNote} />}
               {runExecuting && <button onClick={cancel} title={t('chat.pause')} aria-label={t('chat.pause')} className="pause-button"><Pause className="w-4 h-4" fill="currentColor" /></button>}
-              <button onClick={submit} title={t('chat.send')} aria-label={t('chat.send')} disabled={!goal.trim() || submitting || uploading} className="send-button">
+              <button onClick={submit} title={t('chat.send')} aria-label={t('chat.send')} disabled={!goal.trim() || submitting || uploading || unreadable} className="send-button">
                 {submitting ? <Loader2 className="w-4 h-4 animate-spin" /> : <ArrowUp className="w-5 h-5" strokeWidth={2.4} />}
               </button>
             </div>
@@ -1658,6 +1764,8 @@ function ProcessSection({
 }) {
   const [open, setOpen] = useState(defaultOpen);
   const [loaded, setLoaded] = useState<RunEventItem[] | null>(null);
+  const [eventError, setEventError] = useState(false);
+  const [retry, setRetry] = useState(0);
   /** 正在看全文的那条证据（结果太长、全文存在证据库里的那次工具调用） */
   const [evidence, setEvidence] = useState<{ id: string; chars: number } | null>(null);
   const { t } = useI18n();
@@ -1665,11 +1773,12 @@ function ProcessSection({
   useEffect(() => {
     if (!open || liveView || loaded || !runId) return;
     let cancelled = false;
+    setEventError(false);
     api.getRun(runId).then((d: any) => {
       if (!cancelled) setLoaded(d.events ?? []);
-    }).catch(() => {});
+    }).catch(() => { if (!cancelled) setEventError(true); });
     return () => { cancelled = true; };
-  }, [open, runId, liveView, loaded]);
+  }, [open, runId, liveView, loaded, retry]);
 
   const isTerminal = Boolean(liveView?.runStatus && ['completed', 'failed', 'cancelled'].includes(liveView.runStatus));
   const prevTerminal = useRef(false);
@@ -1680,7 +1789,7 @@ function ProcessSection({
 
   const v = useMemo(() => liveView ?? (loaded && deriveRunView(loaded)), [liveView, loaded]);
   const toolCount = v?.toolCards.length ?? 0;
-  const running = Boolean(liveView) && !liveView!.runStatus;
+  const running = Boolean(liveView && !liveView.runStatus && !liveView.pendingApprovals.length);
 
   return (
     <div className="glass rounded-xl border border-glass-border overflow-hidden">
@@ -1694,9 +1803,11 @@ function ProcessSection({
           ? <Loader2 className="w-3.5 h-3.5 text-status-info animate-spin shrink-0" />
           : <Activity className="w-3.5 h-3.5 text-fg-muted shrink-0" />}
         <span className="text-fg-secondary font-medium">{running ? t('chat.executing') : t('chat.executionProcess')}</span>
-        {v && (
+        {v && (toolCount > 0 || v.todos.length > 0) && (
           <span className="text-fg-muted">
-            {t('chat.toolCallsCount', { count: toolCount })}{v.todos.length > 0 ? ' · ' + t('chat.todosProgress', { done: v.todos.filter(td => td.status === 'completed').length, total: v.todos.length }) : ''}
+            {[toolCount > 0 && t('chat.toolCallsCount', { count: toolCount }),
+              v.todos.length > 0 && t('chat.todosProgress', { done: v.todos.filter(td => td.status === 'completed').length, total: v.todos.length }),
+            ].filter(Boolean).join(' · ')}
           </span>
         )}
         <span className="flex-1" />
@@ -1705,8 +1816,13 @@ function ProcessSection({
       </div>
       <Fold open={open}>
         <div className="px-3 pb-3 space-y-2 max-h-[min(45dvh,480px)] overflow-y-auto">
-          {!v && <p className="text-xs text-fg-muted py-2">{t('chat.loadingEvents')}</p>}
-          {v && <ExecutionLogView todos={v.todos} toolCards={v.toolCards} running={running} onOpenEvidence={runId ? e => setEvidence({ id: e.evidenceId, chars: e.chars }) : undefined} />}
+          {eventError && <div role="alert" className="work-error">{t('chat.eventsFailed')}<button onClick={() => setRetry(n => n + 1)}>{t('tasks.retry')}</button></div>}
+          {!v && !eventError && <p className="text-xs text-fg-muted py-2">{t('chat.loadingEvents')}</p>}
+          {runId && (!liveView || isTerminal) && <Link className="inline-flex items-center gap-1.5 text-xs text-brand hover:underline"
+            to={'/time-travel?' + new URLSearchParams({ run: runId })}>
+            <GitBranch className="w-3.5 h-3.5" />{t('chat.openTimeline')}
+          </Link>}
+          {v && <ExecutionLogView todos={v.todos} toolCards={v.toolCards} onOpenEvidence={runId ? e => setEvidence({ id: e.evidenceId, chars: e.chars }) : undefined} />}
           {loaded?.filter(e => e.type === 'loop.progress_report' && e.payload.text).map(e =>
             <ProgressNote key={e.eventId} label={t('chat.interim')} text={e.payload.text} />)}
         </div>
@@ -1804,16 +1920,31 @@ function statusLabel(s: string): string {
 /** 待审批卡片：拒绝时可以留一句说明——模型据此改做法，而不是硬失败或放弃（"拒绝并说明"） */
 function PendingApprovalCard({ a, onDecide }: {
   a: { approvalId: string; tool: string; input: unknown; diff?: string | null; alwaysConfirm?: boolean };
-  onDecide: (approvalId: string, approved: boolean, reason?: string) => void;
+  onDecide: (approvalId: string, approved: boolean, reason?: string) => Promise<void>;
 }) {
   const { t } = useI18n();
   const [reason, setReason] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+  const [failure, setFailure] = useState('');
+  const action = describeAction({ tool: a.tool, inputPreview: JSON.stringify(a.input) }, t).text;
+  const submit = async (approved: boolean) => {
+    setSubmitting(true);
+    setFailure('');
+    try {
+      await onDecide(a.approvalId, approved, approved ? undefined : mergeReason(reason, lineComments));
+    } catch (err: any) {
+      setFailure(t('chat.approvalFailed', { message: err.message }));
+      setSubmitting(false);
+    }
+  };
   // 逐行意见（2026-12-25）：拒绝时和说明合成一条带行号的反馈；批准时不发
   const [lineComments, setLineComments] = useState<LineComment[]>([]);
   return (
     <Card className="!p-4 border-status-warn/40">
       <h3 className="text-sm font-semibold text-status-warn mb-2 flex items-center gap-1.5">
-        <ShieldAlert className="w-4 h-4" /> {t('chat.approvalNeeded', { tool: a.tool })}
+        <ShieldAlert className="w-4 h-4 shrink-0" />
+        <span className="break-all">{t('chat.approvalNeeded', { tool: action })}</span>
+        {action !== a.tool && <code className="ml-auto text-xs font-normal text-fg-muted">{a.tool}</code>}
       </h3>
       {/* 必须人工确认的审批（如把记忆标成"你已确认"）：写明它每次都要本人批准，不会自动放行 */}
       {a.alwaysConfirm && <p className="text-[11px] text-fg-muted mb-2">{t('chat.approvalHumanOnly')}</p>}
@@ -1826,14 +1957,17 @@ function PendingApprovalCard({ a, onDecide }: {
       )}
       <input
         value={reason}
+        disabled={submitting} aria-label={t('chat.rejectReasonPlaceholder')}
         maxLength={reasonRoom(lineComments)}
         onChange={e => setReason(e.target.value)}
         placeholder={t('chat.rejectReasonPlaceholder')}
         className="w-full glass border border-glass-border rounded-lg px-2 py-1.5 text-xs text-fg-primary outline-none focus:border-brand/40"
       />
-      <div className="flex gap-2 mt-3 justify-end">
-        <Button size="sm" variant="ghost" onClick={() => onDecide(a.approvalId, false, mergeReason(reason, lineComments))}>{t('chat.reject')}</Button>
-        <Button size="sm" onClick={() => onDecide(a.approvalId, true)}>{t('chat.approveExecution')}</Button>
+      {failure && <p role="alert" className="mt-2 text-sm text-status-danger">{failure}</p>}
+      <div className="flex items-center gap-2 mt-3 justify-end">
+        {submitting && <span role="status" className="mr-auto text-xs text-fg-muted">{t('approvals.sending')}</span>}
+        <Button size="sm" variant="ghost" disabled={submitting} onClick={() => submit(false)}>{t('chat.reject')}</Button>
+        <Button size="sm" disabled={submitting} onClick={() => submit(true)}>{t('chat.approveExecution')}</Button>
       </div>
     </Card>
   );
@@ -1933,7 +2067,7 @@ function RunLiveView({
   goal,
   attachments,
   preview,
-  inherited,
+  branch,
   view,
   events,
   streamingText,
@@ -1951,7 +2085,7 @@ function RunLiveView({
   goal: string;
   attachments?: string[];
   preview: (name: string) => void;
-  inherited?: Array<{ goal: string; answer: string }>;
+  branch?: Branch;
   view: ReturnType<typeof deriveRunView>;
   events: RunEventItem[];
   streamingText: string;
@@ -1963,7 +2097,7 @@ function RunLiveView({
   rateLimit?: RateLimitNotice | null;
   /** 当前这一步的思考过程直播；没有（模型不输出思考过程）或不是同一步时为 null */
   reasoning?: ReasoningLive | null;
-  onDecide: (approvalId: string, approved: boolean, reason?: string) => void;
+  onDecide: (approvalId: string, approved: boolean, reason?: string) => Promise<void>;
   onContinue?: () => void;
   /** 把一条没送达的补充放回输入框；不给（自动化会话）就没有这个按钮 */
   onRestoreInput?: (text: string) => void;
@@ -1984,6 +2118,8 @@ function RunLiveView({
   const waitingForAnswer = !fullFinal && view.finalContent?.length === 500;
   const final = fullFinal || (waitingForAnswer ? null : view.finalContent);
   const partial = Boolean(view.endReason && view.endReason !== 'final_answer');
+  // 终态到全文之间保留原文和滚动高度，避免长回答突然缩成一行而重新跟到底部。
+  const body = view.runStatus && final ? final : streamingText;
 
   // 失败原因归类成人话：用户先看到"额度用完了"，原始报错另起一行（认不出的原样显示）
   const failureClass = view.runStatus === 'failed' ? classifyRunError(view.runError) : null;
@@ -1991,7 +2127,7 @@ function RunLiveView({
   const continueAfterFailure = failureClass === 'quota' || failureClass === 'network' || failureClass === 'timeout' || failureClass === 'interrupted';
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-4" data-turn={runId}>
       {/* 失败原因（服务重启被中断 / 原地打转被终止 / 模型报错 — 原因都在这个事件的 error 里） */}
       {view.runError && (
         <div className="text-xs text-status-danger whitespace-pre-wrap break-words">
@@ -2006,12 +2142,7 @@ function RunLiveView({
       <UndeliveredInputs events={events} onRestore={onRestoreInput} />
       {/* 复盘留痕：任务跑完后模型看过、决定不改 */}
       <EvolutionNotes events={events} />
-      {/* 继承的提问气泡（分支线） */}
-      {inherited?.map((b, i) => (
-        <div key={`inh-${i}`} className="opacity-60 flex justify-end">
-          <div className="max-w-[80%] bg-bg-raise text-fg-secondary rounded-3xl px-4 py-2 text-xs whitespace-pre-wrap break-words border border-glass-border/40 opacity-70">{b.goal}</div>
-        </div>
-      ))}
+      <BranchSource run={branch} />
       <PromptBubble goal={goal} save={onEdit} />
       {/* 任务中途补充（常驻的用户侧气泡）：写了什么、送没送达——按事件对账，重开页面照样还原 */}
       <MidRunInputs events={events} />
@@ -2024,20 +2155,11 @@ function RunLiveView({
         label={t('chat.interim')} expanded={!view.runStatus} />)}
 
       {/* 等待可见：模型调用在途时显示"思考中 · N 秒"与思考过程直播 */}
-      {thinking && !view.runStatus && <ThinkingIndicator since={thinking.since} reasoning={reasoning ?? null} rateLimit={rateLimit ?? null} />}
-{/* 审批卡片 */}
+      {thinking && !view.runStatus && !view.pendingApprovals.length && <ThinkingIndicator since={thinking.since} reasoning={reasoning ?? null} rateLimit={rateLimit ?? null} />}
+      {/* 审批卡片 */}
       {view.pendingApprovals.map(a => (
         <PendingApprovalCard key={a.approvalId} a={a} onDecide={onDecide} />
       ))}
-
-      {/* 创新①：流式直播中的回答 */}
-      {streamingText && !view.runStatus && (
-        <div className="flex justify-start">
-          <div className="min-w-0 w-full chat-bubble-ai">
-            <Markdown text={streamingText} streaming replay={replay} />
-          </div>
-        </div>
-      )}
 
       {/* 最终回答 */}
       {paused && (
@@ -2047,15 +2169,14 @@ function RunLiveView({
           {onContinue && <Button size="sm" onClick={onContinue}>{t('chat.continueRun')}</Button>}
         </div>
       )}
-      {waitingForAnswer && <p role="status" className="text-xs text-fg-muted">{t('chat.pendingFullAnswer')}</p>}
-      {!paused && (final || partial) && (
+      {!paused && (body || partial || waitingForAnswer) && (
         <div className="flex justify-start">
           <div className="min-w-0 w-full chat-bubble-ai text-sm leading-relaxed">
-            <p role="status" className="mb-2 text-xs font-medium text-fg-muted">{t(view.endReason === 'final_answer' ? 'chat.finalAnswer' : 'chat.partial')}</p>
-            {final && <>
-              <Markdown text={final} />
-              <ReplyActions key={runId} runId={runId} text={final} />
-            </>}
+            {view.runStatus && <p role="status" className="mb-2 text-xs font-medium text-fg-muted">
+              {t(waitingForAnswer ? 'chat.pendingFullAnswer' : view.endReason === 'final_answer' && final ? 'chat.finalAnswer' : 'chat.partial')}
+            </p>}
+            {body && <Markdown text={body} streaming={!view.runStatus} replay={replay} />}
+            {view.runStatus && final && <ReplyActions key={runId} runId={runId} text={final} />}
             {view.endReason === 'budget_exceeded' && (
               <div className="mt-2 flex items-center gap-2">
                 <p className="text-xs text-status-warn">{t('chat.budgetExceeded')}</p>
@@ -2093,13 +2214,7 @@ function RunLiveView({
         </div>
       )}
 
-      {/* 事件计数 */}
-      {events.length > 0 && (
-        <p className="text-center text-[11px] text-fg-muted">
-          {t('chat.eventCount', { count: events.length })} · {t('chat.toolCallsCount', { count: view.toolCards.length })}
-        </p>
-      )}
-      {events.length === 0 && (
+      {events.length === 0 && !view.runStatus && (
         <EmptyState title={t('chat.waitingEvents')} description={t('chat.waitingEventsDesc')} />
       )}
     </div>

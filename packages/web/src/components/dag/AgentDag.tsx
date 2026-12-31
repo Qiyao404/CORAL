@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { useMemo, useState } from 'react';
 import ReactFlow, {
   Background,
   Controls,
@@ -7,11 +7,12 @@ import ReactFlow, {
   type Node,
   type Edge,
   type NodeProps,
+  type NodeChange,
   MarkerType,
 } from 'reactflow';
 import 'reactflow/dist/style.css';
 import dagre from 'dagre';
-import { StatusIcon, Tag, ProgressBar } from '../ui';
+import { StatusIcon, ProgressBar } from '../ui';
 import type { ProgressState } from '../../hooks/useTaskStream';
 import { useTheme } from '../../contexts/ThemeContext';
 
@@ -19,7 +20,7 @@ export interface AgentNodeData {
   name: string;
   role: string;
   skill: string;
-  status: 'pending' | 'running' | 'completed' | 'failed' | 'cancelled';
+  status: 'pending' | 'running' | 'completed' | 'failed' | 'cancelled' | 'waiting_human' | 'skipped';
   progress?: number;
   message?: string;
 }
@@ -30,6 +31,8 @@ const STATUS_BORDER: Record<AgentNodeData['status'], string> = {
   completed: 'border-status-success',
   failed: 'border-status-danger',
   cancelled: 'border-fg-muted/40 border-dashed',
+  waiting_human: 'border-status-warn',
+  skipped: 'border-glass-border border-dashed',
 };
 
 const STATUS_BG: Record<AgentNodeData['status'], string> = {
@@ -38,20 +41,20 @@ const STATUS_BG: Record<AgentNodeData['status'], string> = {
   completed: 'bg-status-success/10',
   failed: 'bg-status-danger/10',
   cancelled: 'bg-bg-raise/40 opacity-60',
+  waiting_human: 'bg-status-warn/10',
+  skipped: 'bg-bg-raise/40 opacity-60',
 };
 
 function AgentNode({ data }: NodeProps<AgentNodeData>) {
   return (
-    <div className={`glass rounded-xl p-3 w-64 border ${STATUS_BORDER[data.status]} ${STATUS_BG[data.status]}`}>
+    <div className={`rounded-xl p-3 ${data.role ? 'w-64' : 'w-52'} border ${STATUS_BORDER[data.status]} ${STATUS_BG[data.status]}`}>
       <Handle type="target" position={Position.Left} className="!bg-fg-muted !border-0 !w-2 !h-2" />
       <div className="flex items-center gap-2 mb-1">
         <StatusIcon status={data.status} />
         <span className="font-semibold text-sm text-fg-primary truncate flex-1">{data.name}</span>
       </div>
-      <div className="text-xs text-fg-muted mt-1 line-clamp-2 min-h-[2em]">{data.role}</div>
-      <div className="mt-2 flex items-center gap-2">
-        <Tag variant="brand">{data.skill}</Tag>
-      </div>
+      {data.role && <div className="text-xs text-fg-muted mt-1 line-clamp-2">{data.role}</div>}
+      {data.skill && <div className="mt-2 text-sm text-fg-secondary truncate" title={data.skill}>{data.skill}</div>}
       {data.status === 'running' && typeof data.progress === 'number' && (
         <div className="mt-2">
           <ProgressBar value={data.progress} status="running" compact showText={false} />
@@ -59,12 +62,6 @@ function AgentNode({ data }: NodeProps<AgentNodeData>) {
             <div className="text-[10px] text-fg-muted mt-1 truncate">{data.message}</div>
           )}
         </div>
-      )}
-      {(data.status === 'completed') && (
-        <div className="mt-2 text-xs text-status-success font-mono">100%</div>
-      )}
-      {data.status === 'cancelled' && (
-        <div className="mt-2 text-xs text-fg-muted">已优雅短路</div>
       )}
       <Handle type="source" position={Position.Right} className="!bg-fg-muted !border-0 !w-2 !h-2" />
     </div>
@@ -80,7 +77,7 @@ function layoutGraph(nodes: Node[], edges: Edge[], direction: 'LR' | 'TB' = 'LR'
   g.setDefaultEdgeLabel(() => ({}));
 
   for (const n of nodes) {
-    g.setNode(n.id, { width: 256, height: 130 });
+    g.setNode(n.id, { width: n.width ?? (n.data.role ? 256 : 208), height: n.height ?? 130 });
   }
   for (const e of edges) {
     g.setEdge(e.source, e.target);
@@ -102,7 +99,7 @@ function layoutGraph(nodes: Node[], edges: Edge[], direction: 'LR' | 'TB' = 'LR'
     if (!pos) return { ...n, position: { x: 0, y: 0 } };
     return {
       ...n,
-      position: { x: pos.x - 128, y: pos.y - 65 },
+      position: { x: pos.x - pos.width / 2, y: pos.y - pos.height / 2 },
       targetPosition: Position.Left,
       sourcePosition: Position.Right,
     };
@@ -120,9 +117,26 @@ export function AgentDag({ agents, edges, agentStatuses, progressByAgent }: Agen
   const { effective } = useTheme();
   const isDark = effective === 'dark';
 
+  // 受控节点每次更新都要带回实测尺寸，否则进度一变就会被隐藏，连线也一同消失。
+  const [sizes, setSizes] = useState<Record<string, { width: number; height: number }>>({});
+  const onNodesChange = (changes: NodeChange[]) => {
+    setSizes(prev => {
+      let next = prev;
+      for (const change of changes) {
+        if (change.type !== 'dimensions' || !change.dimensions) continue;
+        const { width, height } = change.dimensions;
+        const size = prev[change.id];
+        if (size?.width === width && size.height === height) continue;
+        if (next === prev) next = { ...prev };
+        next[change.id] = { width, height };
+      }
+      return next;
+    });
+  };
+
   // 把 nodes + edges 放在同一个 useMemo 中，避免之前的 TDZ 循环引用
   const { flowNodes, flowEdges } = useMemo(() => {
-    const completedColor = '#22C55E';
+    const completedColor = 'rgb(var(--status-success))';
     const idleStroke = isDark ? '#475569' : '#CBD5E1';
     const labelFill = isDark ? '#94A3B8' : '#64748B';
     const labelBg   = isDark ? '#0F172A' : '#FFFFFF';
@@ -130,6 +144,7 @@ export function AgentDag({ agents, edges, agentStatuses, progressByAgent }: Agen
     const rawNodes: Node<AgentNodeData>[] = (agents || []).map(a => ({
       id: a.agentId,
       type: 'agent',
+      ...sizes[a.agentId],
       position: { x: 0, y: 0 },
       data: {
         name: a.name,
@@ -146,7 +161,7 @@ export function AgentDag({ agents, edges, agentStatuses, progressByAgent }: Agen
       source: e.from,
       target: e.to,
       type: 'smoothstep',
-      animated: agentStatuses[e.from] === 'running' || agentStatuses[e.from] === 'completed',
+      animated: agentStatuses[e.from] === 'running',
       style: {
         stroke: agentStatuses[e.from] === 'completed' ? completedColor : idleStroke,
         strokeWidth: 2,
@@ -160,7 +175,7 @@ export function AgentDag({ agents, edges, agentStatuses, progressByAgent }: Agen
 
     const laidOut = layoutGraph(rawNodes as Node[], rawEdges) as Node<AgentNodeData>[];
     return { flowNodes: laidOut, flowEdges: rawEdges };
-  }, [agents, edges, agentStatuses, progressByAgent, isDark]);
+  }, [agents, edges, agentStatuses, progressByAgent, isDark, sizes]);
 
   if (!flowNodes || flowNodes.length === 0) {
     return (
@@ -171,20 +186,25 @@ export function AgentDag({ agents, edges, agentStatuses, progressByAgent }: Agen
   }
 
   return (
-    <div className="w-full h-[400px] glass rounded-2xl">
+    <div className={`w-full glass rounded-xl overflow-hidden ${flowNodes.length <= 2 ? 'h-[288px]' : 'h-[400px]'}`}>
       <ReactFlow
         nodes={flowNodes}
+        onNodesChange={onNodesChange}
         edges={flowEdges}
         nodeTypes={nodeTypes}
         fitView
-        fitViewOptions={{ padding: 0.2 }}
+        fitViewOptions={{ padding: 0.13, maxZoom: 1.2 }}
+        zoomOnScroll={false}
+        preventScrolling={false}
         proOptions={{ hideAttribution: true }}
         nodesDraggable={false}
         nodesConnectable={false}
-        elementsSelectable
+        elementsSelectable={false}
+        nodesFocusable={false}
+        edgesFocusable={false}
       >
         <Background color={isDark ? '#1E293B' : '#CBD5E1'} gap={16} />
-        <Controls className="!bg-bg-panel !border-glass-border [&_button]:!bg-bg-panel [&_button]:!border-glass-border [&_button]:!text-fg-secondary" />
+        <Controls showInteractive={false} className="!bg-bg-panel !border-glass-border [&_button]:!bg-bg-panel [&_button]:!border-glass-border [&_button]:!text-fg-secondary" />
       </ReactFlow>
     </div>
   );

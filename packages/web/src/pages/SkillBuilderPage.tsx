@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import {
   ArrowLeft, Send, Mic, MicOff, CheckCircle2, Eye, Code2, Loader2,
-  FileCode2, AlertTriangle, Sparkles, ChevronDown, ChevronRight,
+  FileCode2, AlertTriangle, ChevronDown, ChevronRight,
 } from 'lucide-react';
 import { api } from '../api/client';
 import { useI18n } from '../i18n';
@@ -31,7 +31,8 @@ export default function SkillBuilderPage() {
   const { t } = useI18n();
   const navigate = useNavigate();
   const { sessionId: urlSessionId } = useParams<{ sessionId: string }>();
-  const [sessionId, setSessionId] = useState<string | undefined>(urlSessionId);
+  const [sessionId, setSessionId] = useState<string>();
+  const [retry, setRetry] = useState(0);
   const [conversation, setConversation] = useState<ConversationMsg[]>([]);
   const [draft, setDraft] = useState<any>({});
   const [filled, setFilled] = useState<string[]>([]);
@@ -48,7 +49,8 @@ export default function SkillBuilderPage() {
 
   const recogRef = useRef<any>(null);
   const [listening, setListening] = useState(false);
-  const conversationEndRef = useRef<HTMLDivElement | null>(null);
+  const conversationRef = useRef<HTMLDivElement>(null);
+  const follow = useRef(true);
   const speechSupported = typeof window !== 'undefined' && (
     (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition
   );
@@ -66,43 +68,47 @@ export default function SkillBuilderPage() {
   // 真的能提交：必填全 OK + 脚本（如需要）已生成
   const canCommit = allRequired && !scriptMissing && draft.name && draft.description;
 
-  // 首次进入：若没有 sessionId 则创建
   useEffect(() => {
-    if (sessionId) {
-      api.getBuilderSession(sessionId).then(s => {
-        setConversation(s.conversation || []);
+    if (urlSessionId && sessionId === urlSessionId) return;
+    let current = true;
+    setSessionId(undefined);
+    setError('');
+    const load = async () => {
+      if (!current) return;
+      try {
+        const s = urlSessionId ? await api.getBuilderSession(urlSessionId) : await api.createBuilderSession();
+        if (!current) return;
+        const id = urlSessionId ?? s.sessionId;
+        setSessionId(id);
         setDraft(s.draft || {});
         setFilled(s.draftFilledFields || []);
         setPending(s.pendingFields || []);
-      }).catch(() => {});
-    } else {
-      api.createBuilderSession().then(s => {
-        setSessionId(s.sessionId);
-        navigate(`/skill-builder/${s.sessionId}`, { replace: true });
-        setConversation([{
-          role: 'assistant',
-          content: t('skillbuilder.welcomeMessage'),
-          timestamp: new Date().toISOString(),
+        setConversation(s.conversation?.length ? s.conversation : [{
+          role: 'assistant', content: t('skillbuilder.welcomeMessage'), timestamp: new Date().toISOString(),
         }]);
-      }).catch((err) => setError(t('skillbuilder.createSessionFailed', { msg: err.message })));
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+        if (!urlSessionId) navigate('/skill-builder/' + encodeURIComponent(id), { replace: true });
+      } catch (err: any) {
+        if (current) setError(t(urlSessionId ? 'skillbuilder.readFailed' : 'skillbuilder.createSessionFailed') + ' ' + err.message);
+      }
+    };
+    queueMicrotask(load);
+    return () => { current = false; };
+  }, [urlSessionId, retry]);
 
-  // 自动滚到对话最底
   useEffect(() => {
-    conversationEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
-  }, [conversation.length, sending]);
+    const el = conversationRef.current;
+    if (el && follow.current) el.scrollTop = el.scrollHeight;
+  }, [conversation, sending]);
 
   const send = async () => {
-    if (!input.trim() || sending || !sessionId) return;
+    if (!input.trim() || sending || committing || !sessionId) return;
     const text = input.trim();
-    setInput('');
-    setConversation(prev => [...prev, { role: 'user', content: text, timestamp: new Date().toISOString() }]);
+    follow.current = true;
     setSending(true);
     setError('');
     try {
       const res = await api.sendBuilderMessage(sessionId, text);
+      setInput(value => value.trim() === text ? '' : value);
       setConversation(res.conversation || []);
       setDraft(res.draft || {});
       setFilled(res.draftFilledFields || []);
@@ -169,16 +175,12 @@ export default function SkillBuilderPage() {
     }
   };
 
-  // 还差几个字段
-  const remainingFieldsLabel = useMemo(() => {
-    const missing = Object.keys(REQUIRED_LABEL).filter(f => !filled.includes(f));
-    if (scriptMissing) missing.push('script_content');
-    return missing;
-  }, [filled, scriptMissing]);
+  const fields = needsScript ? { ...REQUIRED_LABEL, ...OPTIONAL_LABEL } : REQUIRED_LABEL;
+  const complete = (key: string) => key === 'script_content' ? hasScript : filled.includes(key);
 
   return (
-    <div className="p-8 max-w-7xl mx-auto h-screen flex flex-col animate-fade-in-up">
-      <div className="flex items-center justify-between mb-4">
+    <div className="work-page skill-builder h-dvh flex flex-col">
+      <div className="work-heading">
         <div>
           <button
             onClick={() => navigate('/skills')}
@@ -195,85 +197,57 @@ export default function SkillBuilderPage() {
             size="sm"
             icon={<Eye className="w-4 h-4" />}
             onClick={openPreview}
-            disabled={!draft.name}
+            disabled={!sessionId || !draft.name || sending || committing}
           >
             {t('skillbuilder.preview')}
           </Button>
           <Button
-            disabled={!canCommit}
+            disabled={!sessionId || !canCommit || sending}
             loading={committing}
             size="sm"
             icon={<CheckCircle2 className="w-4 h-4" />}
             onClick={() => commit(false)}
           >
-            {canCommit ? t('skillbuilder.submit') : t('skillbuilder.submitRemaining', { n: remainingFieldsLabel.length })}
+            {t('skillbuilder.submit')}
           </Button>
         </div>
       </div>
 
-      {/* 准备就绪横幅（醒目） */}
-      {canCommit && (
-        <div className="mb-4 p-4 rounded-xl border-2 border-status-success/40 bg-status-success/10 flex items-center gap-3 animate-fade-in-up">
-          <Sparkles className="w-6 h-6 text-status-success" />
-          <div className="flex-1">
-            <p className="text-sm font-semibold text-status-success">
-              {t('skillbuilder.readyTitle')}
-            </p>
-            <p className="text-xs text-fg-secondary mt-0.5">
-              {t('skillbuilder.readyDesc', { script: needsScript ? ' + scripts/main.py' : '' })}
-            </p>
-          </div>
-          <Button size="sm" variant="ghost" onClick={openPreview} icon={<Eye className="w-4 h-4" />}>{t('skillbuilder.preview')}</Button>
-          <Button size="sm" loading={committing} onClick={() => commit(false)} icon={<CheckCircle2 className="w-4 h-4" />}>
-            {t('skillbuilder.submitNow')}
-          </Button>
-        </div>
-      )}
+      <div className="mb-5 flex flex-wrap gap-x-5 gap-y-2 items-center text-[13px] text-fg-muted" role="status">
+        {sessionId && <span>{t('skillbuilder.requiredFields', {
+          filled: Object.keys(fields).filter(complete).length, total: Object.keys(fields).length,
+        })}</span>}
+        {sessionId && Object.entries(fields).map(([key, label]) => (
+          <span key={key} className="flex items-center gap-1.5">
+            {complete(key) ? <CheckCircle2 className="w-3.5 h-3.5 text-status-success" /> : <span className="w-3 h-3 border border-fg-muted/45 rounded-full" />}
+            {t(label)}
+          </span>
+        ))}
+        {!sessionId && !error && <span>{t('app.loading')}</span>}
+      </div>
 
-      {/* 字段进度 */}
-      <Card className="!p-3 mb-4">
-        <div className="flex flex-wrap gap-2 items-center text-xs">
-          <span className="text-fg-muted shrink-0">{t('skillbuilder.requiredFields', { filled: filled.length, total: Object.keys(REQUIRED_LABEL).length })}</span>
-          {Object.keys(REQUIRED_LABEL).map(f => (
-            <Tag key={f} variant={filled.includes(f) ? 'success' : 'warn'}>
-              {filled.includes(f) ? '✓' : '○'} {t(REQUIRED_LABEL[f])}
-            </Tag>
-          ))}
-          {needsScript && (
-            <>
-              <span className="text-fg-muted shrink-0 ml-2">|</span>
-              <Tag variant={hasScript ? 'success' : 'danger'}>
-                {hasScript ? '✓' : '○'} {t(OPTIONAL_LABEL.script_content)}
-              </Tag>
-            </>
-          )}
-          {canCommit && <Tag variant="brand">{t('skillbuilder.readyBadge')}</Tag>}
-        </div>
-        {!canCommit && remainingFieldsLabel.length > 0 && (
-          <p className="text-xs text-fg-muted mt-2">
-            {t('skillbuilder.stillNeeded')}{remainingFieldsLabel.map(f => t(REQUIRED_LABEL[f] || OPTIONAL_LABEL[f] || f)).join(t('skillbuilder.fieldSeparator'))}
-          </p>
-        )}
-      </Card>
-
-      <div className="flex-1 grid grid-cols-1 lg:grid-cols-2 gap-4 min-h-0">
+      <div className="flex-1 grid grid-cols-2 gap-4 min-h-0">
         {/* 左：对话区 */}
         <Card className="!p-0 flex flex-col min-h-0">
           <div className="px-4 py-3 border-b border-glass-border text-sm font-semibold text-fg-primary flex items-center justify-between">
             <span>{t('skillbuilder.conversationArea')}</span>
             <span className="text-xs font-normal text-fg-muted">{t('skillbuilder.messageCount', { n: conversation.length })}</span>
           </div>
-          <div className="flex-1 overflow-auto p-4 space-y-3 min-h-0">
+          <div ref={conversationRef} className="flex-1 overflow-auto p-4 space-y-3 min-h-0"
+            onScroll={e => {
+              const el = e.currentTarget;
+              follow.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24;
+            }}>
             {conversation.length === 0 ? (
               <EmptyState title={t('skillbuilder.conversationEmptyTitle')} description={t('skillbuilder.conversationEmptyDesc')} />
             ) : conversation.map((m, i) => (
               <div key={i} className={`flex ${m.role === 'user' ? 'justify-end' : 'justify-start'}`}>
                 <div className={`max-w-md rounded-2xl px-4 py-2 text-sm ${
                   m.role === 'user'
-                    ? 'bg-brand text-white'
-                    : 'glass border border-glass-border text-fg-primary'
+                    ? 'bg-bg-raise text-fg-primary'
+                    : 'text-fg-primary !px-0'
                 }`}>
-                  <div className="whitespace-pre-wrap break-words">{m.content}</div>
+                  <div className="whitespace-pre-wrap break-words leading-6">{m.content}</div>
                 </div>
               </div>
             ))}
@@ -284,32 +258,19 @@ export default function SkillBuilderPage() {
                 </div>
               </div>
             )}
-            {/* 已就绪时在对话区也插一条系统提示，保证用户必然看见 */}
-            {!sending && canCommit && (
-              <div className="flex justify-start">
-                <div className="rounded-2xl px-4 py-2 text-sm bg-status-success/10 border border-status-success/30 text-status-success max-w-md">
-                  <div className="flex items-center gap-2 font-semibold mb-0.5">
-                    <CheckCircle2 className="w-4 h-4" /> {t('skillbuilder.collectedDone')}
-                  </div>
-                  <div className="text-xs text-fg-secondary">
-                    {t('skillbuilder.readyChatHint', { withScript: needsScript ? t('skillbuilder.withPythonScript') : '' })}
-                  </div>
-                </div>
-              </div>
-            )}
-            <div ref={conversationEndRef} />
           </div>
-          <div className="border-t border-glass-border p-3 flex gap-2">
+          <div className="builder-compose">
             <Textarea
               rows={2}
               value={input}
               onChange={e => setInput(e.target.value)}
               onKeyDown={e => {
-                if (e.key === 'Enter' && !e.shiftKey) {
+                if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
                   e.preventDefault();
                   send();
                 }
               }}
+              aria-label={t('skillbuilder.inputPlaceholder')}
               placeholder={t('skillbuilder.inputPlaceholder')}
               className="!h-auto"
             />
@@ -323,7 +284,7 @@ export default function SkillBuilderPage() {
                 {listening ? t('skillbuilder.stopVoice') : t('skillbuilder.voice')}
               </Button>
             )}
-            <Button onClick={send} loading={sending} icon={<Send className="w-4 h-4" />}>{t('skillbuilder.send')}</Button>
+            <Button onClick={send} disabled={!sessionId || committing || !input.trim()} loading={sending} icon={<Send className="w-4 h-4" />}>{t('skillbuilder.send')}</Button>
           </div>
         </Card>
 
@@ -396,8 +357,9 @@ export default function SkillBuilderPage() {
       </div>
 
       {error && (
-        <div className="mt-4 p-3 rounded-lg bg-status-danger/10 border border-status-danger/30 text-status-danger text-sm">
+        <div className="work-error" role="alert">
           {error}
+          {!sessionId && <button onClick={() => setRetry(n => n + 1)}>{t('tasks.retry')}</button>}
         </div>
       )}
 

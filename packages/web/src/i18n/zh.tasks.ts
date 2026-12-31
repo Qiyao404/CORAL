@@ -1,5 +1,12 @@
 /** tasks 命名空间（zh 权威）*/
 export const zh: Record<string, string> = {
+  'tasks.loading': '正在读取任务…',
+  'tasks.search': '搜索任务标题',
+  'tasks.reset': '清空筛选',
+  'tasks.noMatches': '没有匹配的任务',
+  'tasks.refreshFailed': '刷新未成功，仍显示上次的结果',
+  'tasks.moreStatus': '更多状态',
+  'tasks.clearQuery': '清空搜索',
   'tasks.title': '任务中心',
   'tasks.subtitle': '查看进度、处理待确认事项，或回到原对话继续。',
   'tasks.newTask': '新建任务',

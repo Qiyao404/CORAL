@@ -1,11 +1,20 @@
 /** app namespace (en): nav / theme & language toggles / sidebar / 404 / model switcher */
 export const en: Record<string, string> = {
+  'app.loading': 'Loading…',
+  'app.findTask': 'Find a task',
+  'app.recent': 'Recent tasks',
+  'app.openTask': 'Open',
+  'app.showMatches': 'View all results',
+  'app.choose': 'Select',
+  'app.close': 'Close',
+  'app.nav.workflow': 'Workflows',
+  'app.nav.timeTravel': 'Checkpoints',
   'app.tagline': 'Personal Agent Runtime',
 
-  'app.nav.dashboard': 'Dashboard',
+  'app.nav.dashboard': 'Home',
   'app.nav.tasks': 'Tasks',
   'app.nav.skills': 'Skills',
-  'app.nav.skillBuilder': 'Skill Builder',
+  'app.nav.skillBuilder': 'Create skill',
   'app.nav.chat': 'Chat',
   'app.nav.approvals': 'Approvals',
   'app.nav.connectors': 'Connectors',
@@ -20,8 +29,8 @@ export const en: Record<string, string> = {
 
   'app.lang.toggleTip': 'Switch interface language (中文 / English)',
 
-  'app.ws.connected': 'WS connected',
-  'app.ws.disconnected': 'WS disconnected',
+  'app.ws.connected': 'Live updates on',
+  'app.ws.disconnected': 'Reconnecting…',
 
   'app.notFound.title': 'Page not found',
   'app.notFound.desc': 'The address may have changed — please use the left navigation',

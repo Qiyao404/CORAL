@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Webhook, Plus, Play, Trash2, Pencil, Activity, FileJson } from 'lucide-react';
+import { Plus, Play, Trash2, Pencil, Activity, FileJson } from 'lucide-react';
 import { api } from '../api/client';
 import { Card, Button, Input, Tag } from '../components/ui';
 import { useI18n } from '../i18n';
@@ -65,6 +65,8 @@ export default function HooksPage() {
   const [configPath, setConfigPath] = useState('');
   const [recent, setRecent] = useState<RecentFiring[]>([]);
   const [loading, setLoading] = useState(true);
+  const [ready, setReady] = useState(false);
+  const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState('');
 
   // 编辑器（新增/修改一条）：event + 索引定位（-1 = 新增）
@@ -73,11 +75,14 @@ export default function HooksPage() {
   const [testing, setTesting] = useState(false);
 
   const load = async () => {
+    setLoading(true);
+    setMessage('');
     try {
       const r = await api.getHooks();
       setConfig(r.hooks ?? {});
       setConfigPath(r.configPath ?? '');
       setRecent(r.recent ?? []);
+      setReady(true);
     } catch (err: any) {
       setMessage(err.message);
     } finally {
@@ -87,14 +92,17 @@ export default function HooksPage() {
   useEffect(() => { load(); }, []);
 
   const persist = async (next: Record<string, HookEntry[]>) => {
-    setConfig(next);
+    if (!ready || saving) return false;
+    setSaving(true);
     setMessage('');
     try {
       await api.saveHooks(next);
+      setConfig(next);
+      return true;
     } catch (err: any) {
       setMessage(err.message);
-      await load(); // 保存失败回滚到磁盘状态
-    }
+      return false;
+    } finally { setSaving(false); }
   };
 
   const startAdd = (event: string) => {
@@ -124,18 +132,17 @@ export default function HooksPage() {
       list.push(entry);
     }
     next[draft.event] = list;
-    await persist(next);
-    setDraft(null);
+    if (await persist(next)) setDraft(null);
   };
 
   const removeEntry = async (event: string, index: number) => {
+    if (!window.confirm(t('hooks.confirmDelete', { event }))) return;
     const next: Record<string, HookEntry[]> = {};
     for (const [ev, list] of Object.entries(config)) {
       const filtered = list.filter((_, i) => !(ev === event && i === index));
       if (filtered.length > 0) next[ev] = filtered;
     }
-    await persist(next);
-    setDraft(null);
+    if (await persist(next)) setDraft(null);
   };
 
   const toggleEnabled = async (event: string, index: number) => {
@@ -165,14 +172,17 @@ export default function HooksPage() {
     return <div className="p-8 text-fg-muted">{t('hooks.loading')}</div>;
   }
 
+  if (!ready) return (
+    <div className="work-page">
+      <header className="work-heading"><h1>{t('hooks.title')}</h1></header>
+      <div role="alert" className="work-error">{message}<button onClick={load}>{t('tasks.retry')}</button></div>
+    </div>
+  );
+
   return (
-    <div className="p-8 max-w-4xl mx-auto animate-fade-in-up">
-      <div className="mb-6">
-        <h1 className="text-2xl font-heading font-bold text-fg-primary flex items-center gap-2">
-          <Webhook className="w-6 h-6" /> {t('hooks.title')}
-        </h1>
-        <p className="text-fg-muted mt-1">{t('hooks.subtitle')}</p>
-      </div>
+    <div className="work-page">
+      <header className="work-heading"><h1>{t('hooks.title')}</h1></header>
+      <p className="text-sm text-fg-muted mb-5">{t('hooks.subtitle')}</p>
 
       {/* 契约说明 */}
       <Card className="mb-6">
@@ -187,7 +197,8 @@ export default function HooksPage() {
         </p>
       </Card>
 
-      {message && <p className="mb-4 text-sm text-status-danger">{message}</p>}
+      {message && <p role="alert" className="mb-4 text-sm text-status-danger">{message}</p>}
+      <fieldset disabled={saving} className="min-w-0">
 
       {/* 编辑器 */}
       {draft && (
@@ -197,8 +208,8 @@ export default function HooksPage() {
           </h3>
           <div className="space-y-3">
             <div>
-              <label className="block text-xs text-fg-muted mb-1">{t('hooks.commandLabel')}</label>
-              <Input
+              <label htmlFor="hook-command" className="block text-xs text-fg-muted mb-1">{t('hooks.commandLabel')}</label>
+              <Input id="hook-command"
                 value={draft.command}
                 onChange={e => setDraft(d => d ? { ...d, command: e.target.value } : d)}
                 placeholder={t('hooks.commandPlaceholder')}
@@ -228,7 +239,7 @@ export default function HooksPage() {
             </div>
           </div>
           <div className="mt-4 flex items-center gap-2">
-            <Button onClick={saveDraft}>{t('hooks.saveEntry')}</Button>
+            <Button loading={saving} onClick={saveDraft}>{t('hooks.saveEntry')}</Button>
             <Button
               variant="secondary"
               disabled={testing}
@@ -308,6 +319,7 @@ export default function HooksPage() {
         })}
       </div>
 
+      </fieldset>
       {/* 最近命中 */}
       <Card>
         <h3 className="font-heading font-semibold text-fg-primary mb-3 flex items-center gap-2">

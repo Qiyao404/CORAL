@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import type { RunEngine } from '../kernel/run-engine.js';
 import type { GraphRunService } from '../services/graph-run-service.js';
@@ -46,6 +47,31 @@ export function registerRunRoutes(app: FastifyInstance, engine: RunEngine, graph
       return reply.status(400).send({ error: '缺少 goal 参数' });
     }
 
+    const key = request.headers['idempotency-key'];
+    if (key !== undefined && (typeof key !== 'string' || !/^[a-zA-Z0-9._:-]{1,128}$/.test(key))) {
+      return reply.status(400).send({ error: '无效的 Idempotency-Key' });
+    }
+    // 对象属性顺序不影响重试。数组（文件、工作流输入等）的顺序仍有意义。
+    const receipt = key ? {
+      key,
+      hash: createHash('sha256').update(JSON.stringify(body, (_, v) =>
+        v && typeof v === 'object' && !Array.isArray(v)
+          ? Object.fromEntries(Object.keys(v).sort().map(k => [k, v[k]])) : v)).digest('hex'),
+    } : undefined;
+    const replay = () => {
+      if (!receipt) return;
+      const old = engine.store.findRequest(receipt.key);
+      if (!old) return;
+      if (old.hash !== receipt.hash) return reply.status(409).send({ error: '该发送编号已用于另一项任务' });
+      return reply.status(200).send({
+        runId: old.runId, sessionId: old.sessionId ?? undefined, status: old.status,
+        ...(old.mode === 'graph' ? { mode: old.mode } : {}),
+      });
+    };
+    // 在校验续接来源前查找，原任务的状态可能已经改变。跨进程争用同一编号时，在捕获处再查一次。
+    const existing = replay();
+    if (existing) return existing;
+
     // M2：Graph 模式分支
     if (body.mode === 'graph') {
       if (!graphSvc) return reply.status(501).send({ error: 'graph 模式未启用' });
@@ -63,10 +89,10 @@ export function registerRunRoutes(app: FastifyInstance, engine: RunEngine, graph
           input: body.input,
           sessionId: body.sessionId,
           workspaceId: body.workspaceId,
-        });
+        }, receipt);
         return reply.status(201).send({ runId, sessionId, status: 'running', mode: 'graph' });
       } catch (err: any) {
-        return reply.status(400).send({ error: err?.message ?? '创建 graph run 失败' });
+        return replay() ?? reply.status(400).send({ error: err?.message ?? '创建 graph run 失败' });
       }
     }
 
@@ -82,10 +108,10 @@ export function registerRunRoutes(app: FastifyInstance, engine: RunEngine, graph
         followUp: body.followUp,
         modelProfileId: body.modelProfileId,
         answerMode: body.answerMode,
-      });
+      }, receipt);
       return reply.status(201).send({ runId, sessionId, status: 'running' });
     } catch (err: any) {
-      return reply.status(400).send({ error: err?.message ?? '创建 run 失败' });
+      return replay() ?? reply.status(400).send({ error: err?.message ?? '创建 run 失败' });
     }
   });
 
@@ -110,7 +136,9 @@ export function registerRunRoutes(app: FastifyInstance, engine: RunEngine, graph
       automation_session: engine.isAutomationSession(r.session_id),
     }));
     if (hasSession !== 'true') return { ...base, items };
-    return { ...base, supportsFollowUp: true, items };
+    const sessions = summary === 'true' && mode === 'free' && base.total > items.length
+      ? engine.store.sessionSummaries([...new Set<string>(items.map(r => r.session_id))]) : undefined;
+    return { ...base, supportsFollowUp: true, items, sessions };
   });
 
   app.get('/api/runs/:runId', async (request, reply) => {
@@ -229,7 +257,8 @@ export function registerRunRoutes(app: FastifyInstance, engine: RunEngine, graph
         })),
       };
     });
-    return { runId, items };
+    const { id, goal, session_id, parent_run_id } = run;
+    return { runId, items, source: { id, goal, session_id, parent_run_id: parent_run_id ?? null } };
   });
 
   // fork：从任意 checkpoint 回放为新 run（可选追加新指令）
@@ -250,12 +279,8 @@ export function registerRunRoutes(app: FastifyInstance, engine: RunEngine, graph
       : engine.checkpoints.get(runId, fromSeq);
     if (!state || (fromSeq > 0 && !state.messages?.length)) return reply.status(404).send({ error: `checkpoint ${fromSeq} 不存在或无消息` });
 
-    // 追加 fork 指令（作为新的 user 消息 — 模型带着旧上下文执行新方向）
-    const history: Array<{ role: string; content: string }> = [...(state.messages ?? [])];
+    // 主循环会把 goal 作为新消息追加一次。种子里仅保留存档时的原始消息。
     const instruction = String(body.instruction ?? '').trim();
-    if (instruction) {
-      history.push({ role: 'user', content: instruction });
-    }
 
     // 工作区双源：run.workspace_id（终审 P2 入库）优先，事件 payload 兜底
     const created = engine.events.listByRun(runId, 0, 50).find(e => e.type === 'run.created');
@@ -265,22 +290,13 @@ export function registerRunRoutes(app: FastifyInstance, engine: RunEngine, graph
       // 用户实测语义：fork 生成【新对话 B】（继承截至 fork 点的全部上下文），
       // 源对话 A 保持不变 — B 经 parent_run_id 血缘与 A 归入同一对话集
       const newSessionId = `sess_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
-      // 用户反馈：新对话线要能看到"继承自哪、之前做了什么"——首条 user 消息
-      // 注入继承摘要（同时保持 initialHistory 供模型衔接）
-      // Bug1: 从原始 checkpoint 消息构建（不含本次 fork 指令 — 避免自引用）
-      const inheritedSummary = (state.messages as Array<any>)
-        .filter(m => m.role === 'user' && !String(m.content ?? '').startsWith('[system]'))
-        .map(m => `· ${String(m.content ?? '').slice(0, 60)}`)
-        .join('\n');
-      const goalWithInherit = (instruction || `[fork] 继续之前的任务`)
-        + (inheritedSummary ? `\n\n（本对话继承自 ${runId.slice(0, 14)}… 第 ${fromSeq} 步；此前已完成：\n${inheritedSummary}\n）` : '');
       const result = engine.startRun({
-        goal: goalWithInherit,
+        goal: instruction || '继续之前的任务',
         sessionId: newSessionId,
         workspaceId,
         parentRunId: runId,
         forkFromSeq: fromSeq,
-        initialHistory: history as any,
+        initialHistory: state.messages as any,
         // 精确重放：源 checkpoint 记录了当时的系统提示 → fork 一字不差复现
         ...(state.system ? { forkSystem: state.system } : {}),
       });
@@ -389,12 +405,22 @@ export function registerRunRoutes(app: FastifyInstance, engine: RunEngine, graph
   });
 
   // M2-4：审批中心 — 跨 run 待审批（free 工具审批 + graph 节点审批合并）
-  app.get('/api/approvals/pending', async () => {
+  function* waitingRuns() {
+    let offset = 0;
+    while (true) {
+      const page = engine.store.list({ status: 'waiting_human', summary: true, limit: 200, offset });
+      for (const run of page.items) if (run.status === 'waiting_human') yield run;
+      offset += page.items.length;
+      if (!page.items.length || !(offset < page.total)) break;
+    }
+  }
+
+  app.get('/api/approvals/pending', async (request) => {
+    const details = (request.query as { details?: string }).details === 'true';
     const items: Array<Record<string, any>> = [];
-    for (const r of engine.store.list({ limit: 50 }).items) {
-      if (r.status !== 'waiting_human') continue;
-      for (const p of engine.listPendingApprovals(r.id)) {
-        items.push({ runId: r.id, kind: 'tool', ...p });
+    for (const r of waitingRuns()) {
+      for (const p of engine.listPendingApprovals(r.id, details)) {
+        items.push({ runId: r.id, goal: r.goal, sessionId: r.session_id, kind: 'tool', ...p });
       }
     }
     if (graphSvc) {
@@ -409,8 +435,7 @@ export function registerRunRoutes(app: FastifyInstance, engine: RunEngine, graph
   // 只看"等你处理"状态的任务里还没答的问题，带着任务目标与会话，界面上能直接点回去作答
   app.get('/api/questions/pending', async () => {
     const items: Array<Record<string, any>> = [];
-    for (const r of engine.store.list({ limit: 50 }).items) {
-      if (r.status !== 'waiting_human') continue;
+    for (const r of waitingRuns()) {
       for (const q of engine.listPendingQuestions(r.id)) {
         items.push({ runId: r.id, goal: r.goal, sessionId: r.session_id ?? null, ...q });
       }
@@ -519,10 +544,10 @@ export function registerRunRoutes(app: FastifyInstance, engine: RunEngine, graph
   // ── 产物清单（回复底部的"本次生成文件"chips 数据源）──────────────────
 
   /** 从 run 事件流提取产物（去重，保序） */
-  const artifactsOfRun = (runId: string): Array<{ name: string; rel: string; action?: string }> => {
+  const artifactsOfRun = (events: Array<{ payload: Record<string, any> }>): Array<{ name: string; rel: string; action?: string }> => {
     const seen = new Set<string>();
     const out: Array<{ name: string; rel: string; action?: string }> = [];
-    for (const e of engine.events.listArtifacts(runId)) {
+    for (const e of events) {
       const p = e.payload;
       const rel = String(p?.rel ?? p?.path ?? '').split('\\').join('/');
       if (!rel || seen.has(rel)) continue;
@@ -535,21 +560,24 @@ export function registerRunRoutes(app: FastifyInstance, engine: RunEngine, graph
   app.get('/api/runs/:runId/artifacts', async (request, reply) => {
     const { runId } = request.params as any;
     if (!engine.store.get(runId)) return reply.status(404).send({ error: 'run 不存在' });
-    return { items: artifactsOfRun(runId) };
+    return { items: artifactsOfRun(engine.events.listArtifacts(runId)) };
   });
 
   app.get('/api/sessions/:sessionId/artifacts', async (request) => {
     const { sessionId } = request.params as any;
-    const { items } = engine.store.list({ sessionId, summary: true, limit: 200 });
-    const out: Record<string, Array<{ name: string; rel: string; action?: string }>> = {};
+    const events = engine.events.listSessionFiles(sessionId);
+    const artifacts = new Map<string, typeof events>();
     const filesByRun: Record<string, string[]> = {};
-    for (const r of items) {
-      if (!r.id) continue;
-      const files = engine.events.listByRun(r.id, 0, 1)[0]?.payload.files;
-      if (Array.isArray(files) && files.length) filesByRun[r.id] = files;
-      const arts = artifactsOfRun(r.id);
-      if (arts.length > 0) out[r.id] = arts;
+    for (const e of events) {
+      if (e.type === 'run.created') {
+        const files = e.payload.files;
+        if (Array.isArray(files) && files.length) filesByRun[e.runId] = files;
+      } else {
+        if (!artifacts.has(e.runId)) artifacts.set(e.runId, []);
+        artifacts.get(e.runId)!.push(e);
+      }
     }
-    return { byRun: out, filesByRun };
+    const byRun = Object.fromEntries([...artifacts].map(([id, rows]) => [id, artifactsOfRun(rows)]));
+    return { byRun, filesByRun };
   });
 }

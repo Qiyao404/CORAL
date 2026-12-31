@@ -225,9 +225,9 @@ checkpoint 此前每步存全量消息快照，相邻步 90%+ 内容重复——
 - **自进化**：运行后蒸馏管线从失败经验起草技能修订、从复杂任务沉淀新技能、从对话提炼画像增补——全部人审落地；技能版本历史 + diff + 一键回滚；修订、导入覆盖、采纳提议、版本回滚都不许把清单里的效果声明弄丢（弄丢了就不落地）
 - **长期记忆**：全生命周期自治——准入门槛 → 自动归档 → 超量整理 → 评测隔离 → 使用追踪（命中/疑似误导/陈旧徽标）→ 离线对账（对照历史轨迹核错，改写走人审）；记忆即 Markdown 可直接编辑
 - **定时任务**：cron / interval / webhook 触发器；带续写会话 ID 时周期任务落在同一条对话线形成连续记录
-- **任务中心**：对话、工作流与定时 / 触发任务统一分页查看，处理待确认事项，或回到原对话继续；暂停中的任务显示为"已暂停"
+- **任务中心**支持搜索任务标题、筛选状态和处理待确认事项。按 `Ctrl+K` 或 `⌘K` 查找任务，回车可定位到原对话的对应轮次或工作流的执行记录。
 - **附件**：发起任务时用 `@` 引用当前工作区里的文件，任务记录保留引用清单
-- **技能生态**：42 个内置技能 + 对话式创建 + `coral install` 一键安装 npm / git 技能包 + 演化提议自动改进
+- **技能库**随附 42 个技能。输入 `/` 按用途或标识选择，补齐要求后再发送。也可通过对话创建，或用 `coral install` 从 npm 或 Git 安装。
 - **SDK 嵌入**：`@coral/sdk` 的 `runAgent()` 不起服务直接跑内核循环；`createRuntime()` 带完整持久化
 - **界面语言**：中英文一键切换（侧边栏与设置页，语言偏好持久化）
 
@@ -323,19 +323,23 @@ npm run dev            # 后端 3001 + 前端 5173
 | 持久化 | SQLite（better-sqlite3，WAL 模式，schema 版本化迁移） |
 | Skill | YAML frontmatter（gray-matter）+ chokidar 热重载 |
 | 进度协议 | 自研 `[CORAL_PROGRESS]` stderr 单行 JSON 协议（Python + Node 双 SDK，见 [docs/AUTHORING_PROGRESS.md](./docs/AUTHORING_PROGRESS.md)） |
-| 质量 | Vitest（1725 用例 + 前端 263）+ GitHub Actions（ubuntu / windows / macos × Node 22，另含 ubuntu × Node 20；另有一个作业起真实服务做冒烟）+ 文档对账与公开内容体检 |
+| 质量 | Vitest（1741 用例 + 前端 331）+ GitHub Actions（ubuntu / windows / macos × Node 22，另含 ubuntu × Node 20；另有一个作业起真实服务做冒烟）+ 文档对账与公开内容体检 |
 
 ---
 
 ## 测试与基准
 
-- **测试**：1725 个用例（Vitest，服务端）+ 263 个（前端），覆盖内核循环 / 门禁 / 上下文管理 / 持久化 / MCP / 技能运行时 / 外部守卫 / 团队协作等模块；CI 在三个系统（ubuntu / windows / macos × Node 22，另含 ubuntu × Node 20）全部通过。
+- **测试**覆盖内核循环、门禁、上下文管理、持久化、MCP、技能运行时与团队协作等模块。本次本地验证通过 1741 个用例（Vitest，服务端）+ 331 个（前端），另有 4 个进度协议用例。详见[验证记录](./docs/VERIFICATION.md)。
 - **对账与体检**：CI 里单独一步 `npx tsx scripts/reconcile.mts`——版本号、内置工具清单、技能数、测试数、模块依赖方向、中英文档结构与源码逐项对账；同时扫描将进入提交的文件（密钥形态、本机私人路径、不该出现的词、不该提交的路径）。界面文案的中英字典由测试守着键对齐与占位符一致。工作规矩见 [AGENTS.md](./AGENTS.md)，贡献流程与提交前自检见 [CONTRIBUTING.md](./CONTRIBUTING.md)。
 - **真实入口冒烟**：CI 里另有一个作业把真实构建出来的服务以演示模式起起来（临时数据目录、不连真模型、不花额度），照首装路径走一遍——首页与静态资源、建工作区、跑一个任务、事件序列、写接口守卫。单测全绿、服务却起不来的问题只有这一步抓得到。脚本：`node scripts/smoke.mjs`。
 - **GAIA 基准**：[docs/GAIA.md](./docs/GAIA.md) —— 官方 GAIA benchmark validation split，**87.1%**（85 题全部计入分母，超时计为未答对；确定性 exact match）。L1 90.2% / L2 96.2% / L3 66.7%。逐题对错（题号 / 层级 / 完成状态 / 是否答对）随报告发布；题面、模型预测与标准答案不随仓库发布。
 - **性能基准**：[docs/BENCHMARK.md](./docs/BENCHMARK.md) —— 上下文压缩收益（1.2MB 历史 → 169KB，-86%）、SQLite WAL 与 JSONL 持久化吞吐。脚本：`npx tsx scripts/benchmark.mts`。
 
 ---
+
+## 启动任务与断线重试
+
+调用 `POST /api/runs` 时可传入 `Idempotency-Key` 请求头。未收到响应时，用同一个编号和相同请求内容重试。只要原任务还在，就会返回它的编号和状态（HTTP 200）。同号不同内容返回 HTTP 409。主动再执行一次时，请使用新编号。
 
 ## 模型路由
 
@@ -407,7 +411,7 @@ npm run dev            # 后端 3001 + 前端 5173
 | Skill | 模式 | 说明 |
 |-------|:--:|------|
 | `data-transform` | llm_only | 数据格式转换与结构化 |
-| `csv-insight` | llm_only | CSV 数据分析 |
+| `csv-insight` | script | 统计类型、范围与缺失值，每次在工作区生成独立的 Markdown 报告 |
 | `code-exec` | script | 受限解释器内执行 Python（审计钩子拦截文件/进程/网络动作，执行前自检；标准库计算模块） |
 | `chart-maker` | llm_only | 数据可视化（SVG 柱状图/折线图/饼图） |
 | `excel-writer` | llm_only | Excel 生成（openpyxl 或 CSV） |

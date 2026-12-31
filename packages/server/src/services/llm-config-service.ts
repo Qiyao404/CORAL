@@ -61,7 +61,7 @@ function nowIso(): string {
   return new Date().toISOString();
 }
 
-function maskApiKey(apiKey: string): string {
+export function maskApiKey(apiKey: string): string {
   if (!apiKey) return '';
   if (apiKey.length <= 4) return '*'.repeat(apiKey.length);
   return apiKey.replace(/.(?=.{4})/g, '*');

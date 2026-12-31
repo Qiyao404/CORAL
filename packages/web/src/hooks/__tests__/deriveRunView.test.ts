@@ -53,6 +53,19 @@ describe('deriveRunView · 终态与派生字段', () => {
     expect(v.pendingApprovals).toEqual([]);
   });
 
+  it('审批只挂起对应的调用，批准之后恢复执行，不给其他并行操作套用状态', () => {
+    const calls = [
+      ev(1, 'tool.call_started', { callId: 'tool-1', tool: 'fs_write' }),
+      ev(2, 'tool.call_started', { callId: 'tool-2', tool: 'fs_write' }),
+      ev(3, 'tool.approval_required', { approvalId: 'ap', tool: 'fs_write', callId: 'tool-1', input: {} }),
+    ];
+    const waiting = deriveRunView(calls);
+    expect(waiting.pendingApprovals[0].approvalId).toBe('ap');
+    expect(waiting.toolCards.map(c => c.status)).toEqual(['waiting_human', 'running']);
+    expect(deriveRunView([...calls, ev(4, 'tool.approval_resolved', { approvalId: 'ap', approved: true })])
+      .toolCards.map(c => c.status)).toEqual(['running', 'running']);
+  });
+
   it('任务进行中：挂起的审批照常保留', () => {
     const v = deriveRunView([ev(1, 'tool.approval_required', { approvalId: 'a1', tool: 'fs_write', input: {} })]);
     expect(v.pendingApprovals.map(a => a.approvalId)).toEqual(['a1']);

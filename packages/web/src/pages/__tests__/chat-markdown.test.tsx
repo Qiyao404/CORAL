@@ -53,10 +53,24 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
-async function emit(seq: number, type: string, payload: object) {
-  const data = JSON.stringify({ eventId: String(seq), seq, type, runId: 'live', payload });
+async function emit(seq: number, type: string, payload: object, agentId = 'main') {
+  const data = JSON.stringify({ eventId: String(seq), seq, type, runId: 'live', payload, agentId });
   await act(async () => Stream.live.onmessage!({ data }));
 }
+
+it('用量折叠在任务详情里，终态采用主任务的实际合计，子代理不能覆盖', async () => {
+  await emit(1, 'loop.step_started', { tokenBudget: 9000, tokensIn: 10, tokensOut: 20 });
+  await emit(2, 'run.usage', { tokensIn: 300, tokensOut: 42, costUsd: null });
+  await emit(3, 'run.usage', { tokensIn: 2, tokensOut: 3, costUsd: 7 }, 'sub-1');
+  await emit(4, 'run.completed', { finalContentPreview: '完成正文' });
+  expect(mount.textContent).toContain('完成正文');
+  const usage = mount.querySelector<HTMLDetailsElement>('.run-usage');
+  expect(usage?.open).toBe(false);
+  expect(usage?.textContent).toContain('342');
+  expect(usage?.textContent).toContain('chat.costNone');
+  expect(usage?.textContent).toContain('chat.eventCount');
+  expect(mount.querySelector('.chat-scroll')?.textContent).not.toContain('chat.eventCount');
+});
 
 it('验证和汇报通知单独占行，汇报不打断任务，终态只展示一份整合答案', async () => {
   await emit(1, 'run.verified', { passed: true, passedCount: 4, totalCount: 4, results: [] });
@@ -70,12 +84,68 @@ it('验证和汇报通知单独占行，汇报不打断任务，终态只展示�
   expect(injectRunInput).toHaveBeenCalledWith('live', '', true);
   await emit(2, 'loop.progress_report', { text: '阶段第一项', step: 1 });
   expect(mount.textContent).toContain('阶段第一项');
+  expect(mount.textContent).not.toContain('chat.reportNowSent');
   expect(mount.textContent).toContain('chat.inProgress');
   await emit(3, 'run.completed', { finalContentPreview: '最终汇总两项' });
   expect(mount.textContent).toContain('chat.finalAnswer');
   expect(mount.querySelector('aside.history-pane')?.textContent).toContain('chat.statusCompleted');
   expect(mount.textContent).toContain('最终汇总两项');
   expect(mount.querySelector('.fold[inert] .markdown')?.textContent).toContain('阶段第一项');
+});
+
+it('等待回执时防止重复请求，阶段汇报先到时迟到的回执不重新展示排队提示', async () => {
+  const report = Array.from(mount.querySelectorAll('button')).find(b => b.textContent === 'chat.reportNow')!;
+  let resolve!: (result: { ok: boolean }) => void;
+  injectRunInput.mockReturnValueOnce(new Promise(r => { resolve = r; }));
+  await act(async () => report.click());
+  expect(injectRunInput).toHaveBeenCalledOnce();
+  expect(report.disabled).toBe(true);
+  expect(mount.textContent).not.toContain('chat.reportNowSent');
+  await act(async () => report.click());
+  expect(injectRunInput).toHaveBeenCalledOnce();
+  await emit(1, 'run.report_requested', {});
+  expect(mount.textContent).toContain('chat.reportNowSent');
+  await emit(2, 'loop.progress_report', { text: '首份汇报', step: 1 });
+  await act(async () => resolve({ ok: true }));
+  expect(mount.textContent).toContain('首份汇报');
+  expect(mount.textContent).not.toContain('chat.reportNowSent');
+  expect(report.disabled).toBe(false);
+  await act(async () => report.click());
+  expect(injectRunInput).toHaveBeenCalledTimes(2);
+  expect(mount.textContent).toContain('chat.reportNowSent');
+  await emit(3, 'run.completed', { finalContentPreview: '直接完成' });
+  expect(mount.textContent).toContain('直接完成');
+  expect(mount.textContent).not.toContain('chat.reportNowSent');
+});
+
+it('长回答从流式输出等到全文时，原来正在读的正文不清空，草稿不能冒充最终答案', async () => {
+  const draft = '正文段落'.repeat(150) + '记录尾段';
+  await emit(1, 'loop.delta', { step: 1, delta: draft });
+  const answer = () => Array.from(mount.querySelectorAll('.chat-bubble-ai .markdown')).at(-1);
+  expect(answer()?.textContent).toContain('记录尾段');
+  let finish!: (value: any) => void;
+  vi.mocked(api.listRuns).mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+  await emit(2, 'run.completed', { finalContentPreview: draft.slice(0, 500) });
+  expect(mount.textContent).toContain('chat.pendingFullAnswer');
+  expect(mount.textContent).not.toContain('chat.finalAnswer');
+  expect(answer()?.textContent).toContain('记录尾段');
+  expect(answer()?.closest('.chat-bubble-ai')?.querySelector('.reply-actions')).toBeNull();
+  await act(async () => finish({ items: [
+    { id: 'live', status: 'completed', goal: '整理', final_content: draft + '已整理' },
+  ] }));
+  expect(answer()?.textContent).toContain('记录尾段已整理');
+  expect(mount.textContent?.match(/记录尾段/g)).toHaveLength(1);
+  expect(answer()?.closest('.chat-bubble-ai')?.querySelector('.reply-actions')).toBeTruthy();
+});
+
+it('流式过程中发生网络错误保留已读草稿并标明未完成', async () => {
+  await emit(1, 'loop.delta', { step: 1, delta: '保留到断线前这一句' });
+  expect(mount.textContent).toContain('保留到断线前这一句');
+  await emit(2, 'run.failed', { error: 'connection reset' });
+  expect(mount.textContent).toContain('chat.failedReason');
+  expect(mount.textContent).toContain('保留到断线前这一句');
+  expect(mount.textContent).toContain('chat.partial');
+  expect(mount.textContent).not.toContain('chat.finalAnswer');
 });
 
 it('全文刷新失败保留前文，500 字预览不能冒充完整回答，重试后可以复制全文', async () => {
@@ -148,6 +218,7 @@ it('上一轮汇报可在历史执行过程里回看', async () => {
   const past = Array.from(mount.querySelectorAll('button')).find(b => b.textContent?.includes('chat.executionProcess'))!;
   await act(async () => past.click());
   expect(mount.textContent).toContain('上一轮汇报');
+  expect(mount.querySelector('[data-turn="past"] a[href="/time-travel?run=past"]')).toBeTruthy();
 });
 
 it('历史回答渲染标题和表格，用户输入保留原文', () => {

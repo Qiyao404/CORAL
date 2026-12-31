@@ -1,5 +1,6 @@
 /** connectors namespace (en) */
 export const en: Record<string, string> = {
+  'connectors.loadFailed': 'Could not refresh this list. Previously loaded items are still shown.',
   'connectors.title': 'Connectors',
   'connectors.subtitle': 'External MCP tools · Scheduled & webhook triggers',
   'connectors.tabMcp': 'MCP tools',

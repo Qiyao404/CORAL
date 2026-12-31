@@ -57,6 +57,32 @@ async function typeInto(el: Element, value: string) {
   });
 }
 
+it('从失败记录直达触发器，列表请求失败不能当成没有触发器', async () => {
+  localStorage.setItem('coral.connectors.tab', 'mcp');
+  listTriggers.mockRejectedValueOnce(new Error('offline'));
+  await act(async () => root.render(<MemoryRouter key="direct" initialEntries={['/connectors?tab=triggers']}><ConnectorsPage /></MemoryRouter>));
+  expect(listTriggers).toHaveBeenCalledTimes(2);
+  expect(mount.textContent).not.toContain('connectors.triggersEmpty');
+  expect(mount.querySelector('[role=alert]')?.textContent).toContain('tasks.retry');
+  await act(async () => buttonNamed('tasks.retry').click());
+  expect(mount.textContent).toContain('每日摘要');
+});
+
+it('新触发器提交失败保留参数，修正后再提交才收起表单', async () => {
+  await act(async () => buttonNamed('connectors.newTrigger').click());
+  const name = () => mount.querySelector<HTMLInputElement>('input[placeholder="connectors.triggerNamePlaceholder"]');
+  expect(name()).toBeTruthy();
+  await typeInto(name()!, '留住名称');
+  createTrigger.mockRejectedValueOnce(new Error('执行间隔太短'));
+  await act(async () => buttonNamed('connectors.create').click());
+  expect(createTrigger).toHaveBeenCalledTimes(1);
+  expect(mount.textContent).toContain('执行间隔太短');
+  expect(name()?.value).toBe('留住名称');
+  await act(async () => buttonNamed('connectors.create').click());
+  expect(createTrigger).toHaveBeenCalledTimes(2);
+  expect(name()).toBeNull();
+});
+
 it('创建触发器：填了时限 → 随创建请求发出；没填 → 发 null（不限）', async () => {
   await act(async () => buttonNamed('connectors.newTrigger').click());
   const inputs = mount.querySelectorAll<HTMLInputElement>('input');

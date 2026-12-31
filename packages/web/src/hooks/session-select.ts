@@ -36,7 +36,13 @@ export function isAutomationSession(
   return Boolean(current && sessions.find(s => s.sessionId === current)?.automation);
 }
 
+/** 旧版把回溯来源附在目标正文后，编辑和显示时仅剥离完整的系统尾注。 */
+export function promptText(goal: string) {
+  return goal.replace(/\n\n（本对话继承自 [\w-]+… 第 \d+ 步；此前已完成：\n· [\s\S]*\n）$/, '');
+}
+
 export function taskPath({ taskId, sessionId, mode }: { taskId: string; sessionId?: string; mode?: string }) {
+  if (mode === 'graph') return '/workflows?' + new URLSearchParams({ run: taskId });
   return mode === 'free' && sessionId
     ? '/chat?' + new URLSearchParams({ session: sessionId, run: taskId })
     : '/tasks/' + encodeURIComponent(taskId);

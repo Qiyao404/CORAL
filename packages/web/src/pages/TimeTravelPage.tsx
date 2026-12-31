@@ -1,9 +1,12 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { Link, useSearchParams } from 'react-router-dom';
 import {
-  History, GitBranch, Loader2, CornerUpLeft, ChevronDown, ChevronRight, Scan, HelpCircle, Eye, EyeOff, Trash2, ArrowLeft, MessageSquare, MessageCircle,
+  GitBranch, Loader2, CornerUpLeft, ChevronDown, ChevronRight, Scan, HelpCircle, Eye, EyeOff, Trash2, ArrowLeft, MessageSquare, MessageCircle, Wrench, UserRound, Bot,
 } from 'lucide-react';
 import { api } from '../api/client';
+import { useSessionIndex, type HistoryRun as RunItem } from '../hooks/useSessionIndex';
 import { Tag } from '../components/ui';
+import { statusLabels } from '../components/TaskRow';
 import { useI18n } from '../i18n';
 
 /**
@@ -14,7 +17,6 @@ import { useI18n } from '../i18n';
  * 第四层：存档时间轴（checkpoint）
  */
 
-interface RunItem { id: string; goal: string; status: string; mode: string; session_id: string | null; parent_run_id: string | null; fork_from_seq?: number | null; created_at: string }
 interface CpPreviewMsg { role: string; toolName: string | null; contentPreview: string; toolCalls?: string[] }
 interface CpItem { seq: number; kind: string; label: string; createdAt: string; messageCount: number; preview: CpPreviewMsg[]; model?: { model: string; provider?: string; profileId?: string } | null; systemPreview?: string | null; contextOpsCount?: number }
 
@@ -54,14 +56,14 @@ function describeTool(toolName: string, resultPreview: string, t: TFn): string {
   return t('timetravel.toolCall', { name: toolName });
 }
 
-interface StoryLine { icon: string; text: string }
+interface StoryLine { icon: typeof Wrench; text: string }
 
 function messagesToStory(msgs: CpPreviewMsg[], t: TFn): StoryLine[] {
   const lines: StoryLine[] = [];
   let lastToolDesc = '';
   let toolRun = 0;
   const flushTools = () => {
-    if (toolRun > 0) lines.push({ icon: '🔧', text: lastToolDesc + (toolRun > 1 ? ` ×${toolRun}` : '') });
+    if (toolRun > 0) lines.push({ icon: Wrench, text: lastToolDesc + (toolRun > 1 ? ` ×${toolRun}` : '') });
     toolRun = 0;
   };
   for (const m of msgs) {
@@ -76,7 +78,7 @@ function messagesToStory(msgs: CpPreviewMsg[], t: TFn): StoryLine[] {
     flushTools();
     if (m.role === 'user') {
       if (content.startsWith('[system]')) continue;
-      lines.push({ icon: '👤', text: t('timetravel.storyUser', { text: content.slice(0, 80) }) });
+      lines.push({ icon: UserRound, text: t('timetravel.storyUser', { text: content.slice(0, 80) }) });
       continue;
     }
     if (m.role === 'assistant') {
@@ -84,7 +86,7 @@ function messagesToStory(msgs: CpPreviewMsg[], t: TFn): StoryLine[] {
       const trimmed = content.trim();
       if (!trimmed || trimmed.startsWith('[调用工具')) continue;
       const firstLine = trimmed.split('\n').find(l => l.trim()) ?? trimmed;
-      lines.push({ icon: '🤖', text: t('timetravel.storyAgent', { text: firstLine.slice(0, 80) }) });
+      lines.push({ icon: Bot, text: t('timetravel.storyAgent', { text: firstLine.slice(0, 80) }) });
     }
   }
   flushTools();
@@ -96,7 +98,7 @@ function classifyCheckpoint(preview: CpPreviewMsg[]): { badge: string; cls: stri
   const last = preview[preview.length - 1];
   const isNarration = (t: string) =>
     /^(I'll|I will|Let me|Now I|Next I|First,? I|I'm going to|Now,? let|我来|我将|接下来|让我)/i.test(t.trim()) && t.length < 300;
-  const lastIsAssistantAnswer = last?.role === 'assistant' && !last.toolCalls
+  const lastIsAssistantAnswer = last?.role === 'assistant' && !last.toolCalls?.length
     && !(last.contentPreview ?? '').startsWith('[调用工具')
     && !isNarration(last?.contentPreview ?? 'x'.repeat(400));
   if (preview.length <= 2) {
@@ -110,7 +112,7 @@ function classifyCheckpoint(preview: CpPreviewMsg[]): { badge: string; cls: stri
 
 function GuidePanel() {
   const { t } = useI18n();
-  const [open, setOpen] = useState(() => localStorage.getItem('coral.tt.guide') !== '1');
+  const [open, setOpen] = useState(false);
   if (!open) {
     return (
       <button onClick={() => setOpen(true)} className="text-xs text-fg-muted flex items-center gap-1 cursor-pointer hover:text-brand">
@@ -124,7 +126,7 @@ function GuidePanel() {
         <HelpCircle className="w-4 h-4 text-brand" />
         <span className="font-medium text-fg-primary">{t('timetravel.guideTitle')}</span>
         <span className="flex-1" />
-        <button onClick={() => { setOpen(false); localStorage.setItem('coral.tt.guide', '1'); }} className="text-fg-muted hover:text-fg-primary cursor-pointer">{t('timetravel.collapse')}</button>
+        <button onClick={() => { setOpen(false); }} className="text-fg-muted hover:text-fg-primary cursor-pointer">{t('timetravel.collapse')}</button>
       </div>
       <p><b>{t('timetravel.guideStepsTitle')}</b>{t('timetravel.guideStepsA')}<b>{t('timetravel.convWord')}</b>{t('timetravel.guideStepsB')}<b>{t('timetravel.askWord')}</b>{t('timetravel.guideStepsC')}<b>{t('timetravel.variantWord')}</b>{t('timetravel.guideStepsD')}<span className="text-status-success">{t('timetravel.donePoint')}</span>{t('timetravel.guideStepsE')}</p>
       <p className="mt-2"><b>{t('timetravel.guideForkTitle')}</b>{t('timetravel.guideForkBody')}</p>
@@ -135,10 +137,20 @@ function GuidePanel() {
 
 export default function TimeTravelPage() {
   const { t } = useI18n();
-  const [runs, setRuns] = useState<RunItem[]>([]);
+  const { index, error: runError, ready: runReady, refresh: loadRuns, more, hasMore, loading: reading } = useSessionIndex();
+  const runs = useMemo(() => index.items.filter(r => !r.automation_session), [index]);
   const [selectedConv, setSelectedConv] = useState<string | null>(null);
   const [selectedAsk, setSelectedAsk] = useState<string | null>(null);
-  const [selectedRun, setSelectedRun] = useState<string | null>(null);
+  const [params, setParams] = useSearchParams();
+  const target = params.get('run') ?? '';
+  const selectedRun = /^[\w-]+$/.test(target) ? target : null;
+  const setSelectedRun = (run: string | null) => setParams(run ? { run } : {});
+  const [loading, setLoading] = useState(false);
+  const [loadError, setLoadError] = useState(false);
+  const [retry, setRetry] = useState(0);
+  const forkRequest = useRef(0);
+  const [branch, setBranch] = useState('');
+  const [source, setSource] = useState<Pick<RunItem, 'id' | 'goal' | 'session_id' | 'parent_run_id'>>();
   const [checkpoints, setCheckpoints] = useState<CpItem[]>([]);
   const [activeCp, setActiveCp] = useState<number | null>(null);
   const [showRaw, setShowRaw] = useState(false);
@@ -146,20 +158,30 @@ export default function TimeTravelPage() {
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
 
-  const loadRuns = useCallback(async () => {
-    try {
-      // hasSession 过滤：TimeTravel 只看用户对话的 run（评测等一次性 run 不属于任何会话）
-      const d = await api.listRuns({ limit: 50, hasSession: true });
-      setRuns((d.items ?? []).filter((r: any) => r.mode !== 'graph' && r.session_id));
-    } catch { /* ignore */ }
-  }, []);
-
-  const loadCheckpoints = useCallback(async (runId: string) => {
-    try {
-      const d = await api.getRunCheckpoints(runId);
-      setCheckpoints(d.items ?? []);
-    } catch { setCheckpoints([]); }
-  }, []);
+  useEffect(() => {
+    forkRequest.current++;
+    setBusy(false);
+    setActiveCp(null);
+    setCheckpoints([]);
+    setSource(undefined);
+    setInstruction('');
+    setShowRaw(false);
+    setLoadError(false);
+    setMsg(null);
+    setBranch('');
+    if (!selectedRun) return;
+    let current = true;
+    setLoading(true);
+    api.getRunCheckpoints(selectedRun)
+      .then(d => {
+        if (!current) return;
+        setSource(d.source);
+        setCheckpoints(d.items ?? []);
+      })
+      .catch(() => { if (current) setLoadError(true); })
+      .finally(() => { if (current) setLoading(false); });
+    return () => { current = false; };
+  }, [selectedRun, retry]);
 
   useEffect(() => { loadRuns(); }, [loadRuns]);
 
@@ -204,58 +226,54 @@ export default function TimeTravelPage() {
         });
         return { originalRun: orig, branchRuns: branches, goal: orig.goal, status: orig.status, createdAt: orig.created_at };
       });
-      return { rootId: root, topic: sorted[0]?.goal ?? '', asks, lastAt: sorted.map(r => r.created_at).sort().at(-1) ?? '' };
+      return { rootId: root, topic: index.sessions[root]?.title ?? sorted[0]?.goal ?? '', asks, lastAt: sorted.map(r => r.created_at).sort().at(-1) ?? '' };
     }).sort((a, b) => b.lastAt.localeCompare(a.lastAt));
-  }, [runs]);
+  }, [runs, index]);
 
   const conv = convs.find(c => c.rootId === selectedConv);
   const ask = conv?.asks.find(a => a.originalRun.id === selectedAsk);
-  const runItem = runs.find(r => r.id === selectedRun);
+  const runItem = runs.find(r => r.id === selectedRun) ?? (source?.id === selectedRun ? source : undefined);
 
   const openConv = (rootId: string) => {
-    setSelectedConv(rootId); setSelectedAsk(null); setSelectedRun(null);
-    setCheckpoints([]); setActiveCp(null); setMsg(null);
+    const items = convs.find(item => item.rootId === rootId)?.asks;
+    setSelectedConv(rootId);
+    if (items?.length === 1) openAsk(items[0]);
+    else { setSelectedAsk(null); setSelectedRun(null); }
   };
   const openAsk = (a: AskItem) => {
-    setSelectedAsk(a.originalRun.id); setActiveCp(null); setInstruction(''); setShowRaw(false); setMsg(null);
-    if (a.branchRuns.length === 0) { setSelectedRun(a.originalRun.id); loadCheckpoints(a.originalRun.id); }
-    else { setSelectedRun(null); setCheckpoints([]); }
+    setSelectedAsk(a.originalRun.id);
+    setSelectedRun(a.branchRuns.length ? null : a.originalRun.id);
   };
-  const openRun = (runId: string) => {
-    setSelectedRun(runId); setActiveCp(null); setInstruction(''); setShowRaw(false); setMsg(null);
-    loadCheckpoints(runId);
-  };
+  const openRun = (runId: string) => setSelectedRun(runId);
   const fork = async () => {
-    if (!selectedRun || activeCp === null) return;
+    if (!selectedRun || activeCp === null || busy) return;
+    setMsg(null);
+    setBranch('');
     setBusy(true);
+    const request = ++forkRequest.current;
     try {
       const r = await api.forkRun(selectedRun, activeCp, instruction.trim() || undefined);
+      if (request !== forkRequest.current) return;
+      setBranch('/chat?' + new URLSearchParams({ ...(r.sessionId && { session: r.sessionId }), run: r.runId }));
       setMsg(t('timetravel.forkOk', { runId: r.runId, seq: activeCp }));
       await loadRuns();
-    } catch (err: any) { setMsg(t('timetravel.forkFailed', { msg: String(err.message || err) })); }
-    finally { setBusy(false); }
+    } catch (err: any) { if (request === forkRequest.current) setMsg(t('timetravel.forkFailed', { msg: String(err.message || err) })); }
+    finally { if (request === forkRequest.current) setBusy(false); }
   };
 
   const activeItem = checkpoints.find(c => c.seq === activeCp);
-  const showAskList = selectedConv && !selectedAsk;
+  const showAskList = selectedConv && !selectedRun && (!selectedAsk || !ask?.branchRuns.length);
   const showRunVariants = selectedConv && selectedAsk && ask && ask.branchRuns.length > 0 && !selectedRun;
 
   return (
-    <div className="p-6 max-w-5xl mx-auto space-y-4">
-      <div className="flex items-center gap-3">
-        <div className="w-10 h-10 bg-brand-soft rounded-xl flex items-center justify-center border border-brand/30">
-          <History className="w-5 h-5 text-brand" />
-        </div>
-        <div>
-          <h1 className="text-xl font-heading font-medium text-fg-primary">Time-Travel</h1>
-          <p className="text-xs text-fg-muted">{t('timetravel.subtitle')}</p>
-        </div>
-      </div>
+    <div className="work-page tool-page">
+      <header className="work-heading"><h1>{t('app.nav.timeTravel')}</h1></header>
       <GuidePanel />
-      {runs.length === 0 && (
+      {runError && <div role="alert" className="work-error">{t('tasks.loadFailed')}<button onClick={loadRuns}>{t('tasks.retry')}</button></div>}
+      {runReady && !runError && runs.length === 0 && !selectedRun && (
         <div className="glass rounded-xl border border-glass-border p-6 text-center text-xs text-fg-muted">{t('timetravel.emptyRuns')}</div>
       )}
-      <div className="grid grid-cols-1 lg:grid-cols-[300px_1fr] gap-4">
+      <div className="grid grid-cols-[minmax(14rem,29%)_minmax(0,1fr)] gap-5">
         {/* 左栏：层级导航 */}
         <div className="glass rounded-xl border border-glass-border overflow-hidden flex flex-col max-h-[580px]">
           <div className="px-3 py-1.5 border-b border-glass-border flex items-center gap-1 text-[11px] text-fg-muted">
@@ -264,6 +282,7 @@ export default function TimeTravelPage() {
             {selectedAsk && <><ChevronRight className="w-3 h-3" /><button onClick={() => { setSelectedRun(null); setCheckpoints([]); }} className={`cursor-pointer hover:text-brand truncate max-w-[100px] ${showRunVariants ? 'font-bold text-fg-primary' : ''}`}>{ask?.goal.slice(0, 14)}…</button></>}
             {selectedRun && ask && ask.branchRuns.length > 0 && <><ChevronRight className="w-3 h-3" /><span className="text-fg-secondary font-bold">{t('timetravel.variantLabel')}</span></>}
           </div>
+          {hasMore && <button disabled={reading} onClick={more} className="w-full py-2 text-xs text-brand">{t('chat.moreSessions')}</button>}
           {!selectedConv && (
             <>
               <div className="px-3 py-2 border-b border-glass-border text-xs font-medium text-fg-secondary">{t('timetravel.selectConv')}</div>
@@ -271,9 +290,9 @@ export default function TimeTravelPage() {
                 {convs.map(c => {
                   const bt = c.asks.reduce((n, a) => n + a.branchRuns.length, 0);
                   return (
-                    <button key={c.rootId} onClick={() => openConv(c.rootId)} className="w-full text-left px-3 py-2 text-xs cursor-pointer border-b border-glass-border/50 hover:bg-bg-elev/30">
+                    <button key={c.rootId} onClick={() => openConv(c.rootId)} className="w-full text-left px-3 py-3 text-[13px] cursor-pointer border-b border-glass-border/[0.08] hover:bg-bg-raise">
                       <div className="flex items-center gap-1.5"><MessageSquare className="w-3 h-3 text-fg-muted shrink-0" /><span className="truncate flex-1 text-fg-primary">{c.topic.slice(0, 55)}</span></div>
-                      <div className="flex items-center gap-2 mt-0.5"><span className="text-fg-muted">{t('timetravel.askCount', { n: c.asks.length })}</span>{bt > 0 && <span className="text-brand">🌿 {bt}</span>}<span className="flex-1" /><span className="text-fg-muted">{new Date(c.lastAt).toLocaleDateString()}</span></div>
+                      <div className="flex items-center gap-2 mt-0.5"><span className="text-fg-muted">{t('timetravel.askCount', { n: index.sessions[c.rootId]?.count ?? c.asks.length })}</span>{bt > 0 && <span className="inline-flex items-center gap-1 text-brand"><GitBranch className="w-3 h-3" />{bt}</span>}<span className="flex-1" /><span className="text-fg-muted">{new Date(c.lastAt).toLocaleDateString()}</span></div>
                     </button>
                   );
                 })}
@@ -285,10 +304,10 @@ export default function TimeTravelPage() {
               <div className="px-3 py-1.5 text-[10px] text-fg-muted border-b border-glass-border/50">{t('timetravel.selectAsk')}</div>
               <div className="flex-1 overflow-y-auto">
                 {conv?.asks.map(a => (
-                  <div key={a.originalRun.id} onClick={() => openAsk(a)} className="px-3 py-2 text-xs cursor-pointer border-b border-glass-border/50 hover:bg-bg-elev/30">
+                  <button key={a.originalRun.id} onClick={() => openAsk(a)} className="block w-full text-left px-3 py-3 text-[13px] cursor-pointer border-b border-glass-border/[0.08] hover:bg-bg-raise">
                     <div className="flex items-center gap-1.5"><MessageCircle className="w-3 h-3 text-fg-muted shrink-0" /><span className="truncate flex-1 text-fg-primary">{a.goal.slice(0, 50)}</span>{a.branchRuns.length > 0 && <GitBranch className="w-3 h-3 text-brand shrink-0" />}</div>
-                    <div className="flex items-center gap-2 mt-0.5"><Tag variant={a.status === 'completed' ? 'success' : a.status === 'failed' ? 'danger' : 'info'}>{a.status}</Tag>{a.branchRuns.length > 0 && <span className="text-brand">🌿 {a.branchRuns.length}</span>}<span className="flex-1" /><span className="text-fg-muted">{new Date(a.createdAt).toLocaleTimeString()}</span></div>
-                  </div>
+                    <div className="flex items-center gap-2 mt-0.5"><Tag variant={a.status === 'completed' ? 'success' : a.status === 'failed' ? 'danger' : 'info'}>{t(statusLabels[a.status] || a.status)}</Tag>{a.branchRuns.length > 0 && <span className="inline-flex items-center gap-1 text-brand"><GitBranch className="w-3 h-3" />{a.branchRuns.length}</span>}<span className="flex-1" /><span className="text-fg-muted">{new Date(a.createdAt).toLocaleTimeString()}</span></div>
+                  </button>
                 ))}
               </div>
             </>
@@ -297,20 +316,22 @@ export default function TimeTravelPage() {
             <>
               <div className="px-3 py-1.5 text-[10px] text-fg-muted border-b border-glass-border/50">{t('timetravel.selectVariant')}</div>
               <div className="flex-1 overflow-y-auto">
-                <div onClick={() => openRun(ask!.originalRun.id)} className="px-3 py-2 text-xs cursor-pointer border-b border-glass-border/50 hover:bg-bg-elev/30">
-                  <div className="flex items-center gap-1.5"><span className="text-fg-primary flex-1">{t('timetravel.originalRun')}</span><Tag variant={ask!.originalRun.status === 'completed' ? 'success' : 'info'}>{ask!.originalRun.status}</Tag></div>
-                </div>
+                <button onClick={() => openRun(ask!.originalRun.id)} className="block w-full text-left px-3 py-3 text-[13px] cursor-pointer border-b border-glass-border/[0.08] hover:bg-bg-raise">
+                  <div className="flex items-center gap-1.5"><span className="text-fg-primary flex-1">{t('timetravel.originalRun')}</span><Tag variant={ask!.originalRun.status === 'completed' ? 'success' : 'info'}>{t(statusLabels[ask!.originalRun.status] || ask!.originalRun.status)}</Tag></div>
+                </button>
                 {ask!.branchRuns.map(b => (
-                  <div key={b.id} onClick={() => openRun(b.id)} className="px-3 py-2 text-xs cursor-pointer border-b border-glass-border/50 hover:bg-bg-elev/30">
-                    <div className="flex items-center gap-1.5"><GitBranch className="w-3 h-3 text-brand shrink-0" /><span className="text-brand truncate flex-1">{b.goal.split('\n')[0].slice(0, 40)}</span><Tag variant={b.status === 'completed' ? 'success' : 'info'}>{b.status}</Tag></div>
+                  <button key={b.id} onClick={() => openRun(b.id)} className="block w-full text-left px-3 py-3 text-[13px] cursor-pointer border-b border-glass-border/[0.08] hover:bg-bg-raise">
+                    <div className="flex items-center gap-1.5"><GitBranch className="w-3 h-3 text-brand shrink-0" /><span className="text-brand truncate flex-1">{b.goal.split('\n')[0].slice(0, 40)}</span><Tag variant={b.status === 'completed' ? 'success' : 'info'}>{t(statusLabels[b.status] || b.status)}</Tag></div>
                     {b.fork_from_seq != null && <div className="text-[10px] text-brand/60 mt-0.5">{t('timetravel.forkedAtStep', { n: b.fork_from_seq })}</div>}
-                  </div>
+                  </button>
                 ))}
               </div>
             </>
           )}
-          {selectedRun && (
-            <div className="px-3 py-1.5 text-[10px] text-fg-muted">{t('timetravel.timelineRight')}</div>
+          {selectedRun && selectedConv && (
+            <button className="p-3 text-sm text-left hover:text-brand" onClick={() => setSelectedRun(null)}>
+              <ArrowLeft className="inline w-4 h-4 mr-2" />{t('timetravel.selectAsk')}
+            </button>
           )}
         </div>
 
@@ -324,12 +345,22 @@ export default function TimeTravelPage() {
           )}
           {selectedRun && (
             <>
-              <div className="text-xs text-fg-muted">
+              {runItem && <div className="flex items-start justify-between gap-4">
+                <h2 className="break-words min-w-0">{runItem.goal}</h2>
+                {runItem.session_id && <Link className="text-sm text-fg-secondary hover:text-brand shrink-0"
+                  to={'/chat?' + new URLSearchParams({ session: runItem.session_id, run: runItem.id })}>{t('approvals.goTo')}</Link>}
+              </div>}
+              {msg && <div role={branch ? 'status' : 'alert'} className="flex flex-wrap gap-3 text-sm text-fg-secondary">
+                {msg}{branch && <Link className="text-brand underline" to={branch}>{t('timetravel.openBranch')}</Link>}
+              </div>}
+              {loadError && <div role="alert" className="work-error">{t('timetravel.checkpointsFailed')}<button onClick={() => setRetry(n => n + 1)}>{t('tasks.retry')}</button></div>}
+              {loading && <p role="status" className="text-sm text-fg-muted">{t('timetravel.loading')}</p>}
+              {checkpoints.length > 0 && <div className="text-xs text-fg-muted">
                 {t('timetravel.findDoneA')}<span className="text-status-success">{t('timetravel.donePoint')}</span>{t('timetravel.findDoneB')}
                 {runItem?.parent_run_id && <span className="text-brand">{t('timetravel.branchRun')}</span>}
-              </div>
+              </div>}
               <div className="space-y-2 max-h-[340px] overflow-y-auto pr-1">
-                {checkpoints.length === 0 && <div className="glass rounded-xl border border-glass-border p-6 text-center text-xs text-fg-muted">{t('timetravel.noCheckpoints')}</div>}
+                {!loading && !loadError && checkpoints.length === 0 && <div className="glass rounded-xl border border-glass-border p-6 text-center text-xs text-fg-muted">{t('timetravel.noCheckpoints')}</div>}
                 {checkpoints.map((cp, idx) => {
                   const meta = classifyCheckpoint(cp.preview);
                   const prevCount = idx > 0 ? checkpoints[idx - 1].messageCount : 0;
@@ -337,7 +368,7 @@ export default function TimeTravelPage() {
                   const story = messagesToStory(delta.length > 0 ? delta : cp.preview, t).slice(0, 6);
                   const isActive = activeCp === cp.seq;
                   return (
-                    <div key={cp.seq} className={`glass rounded-xl border p-2.5 cursor-pointer transition-colors ${isActive ? 'border-brand/50 bg-brand/5' : 'border-glass-border hover:border-brand/30'}`} onClick={() => { setActiveCp(cp.seq); setShowRaw(false); }}>
+                    <button key={cp.seq} aria-pressed={isActive} disabled={busy} className="block w-full text-left rounded-xl bg-bg-panel p-3 hover:bg-bg-raise aria-pressed:bg-brand/10" onClick={() => { setActiveCp(cp.seq); setShowRaw(false); setMsg(null); setBranch(''); }}>
                       <div className="flex items-center gap-2 text-xs flex-wrap">
                         <span className="font-mono text-brand shrink-0">#{cp.seq}</span>
                         <span className={`px-1.5 py-0.5 rounded border text-[10px] ${meta.cls}`}>{t(meta.badge)}</span>
@@ -346,11 +377,11 @@ export default function TimeTravelPage() {
                       </div>
                       <div className="mt-1.5 space-y-0.5">
                         {story.length === 0 ? <p className="text-[11px] text-fg-muted">{t('timetravel.noNewActions')}</p> : story.map((l, i) => (
-                          <div key={i} className="flex gap-1.5 text-[11px] leading-4 text-fg-secondary"><span className="shrink-0">{l.icon}</span><span className="break-all">{l.text}</span></div>
+                          <div key={i} className="flex items-start gap-2 text-[13px] leading-5 text-fg-secondary"><l.icon className="mt-0.5 w-3.5 h-3.5 shrink-0 text-fg-muted" /><span className="break-all">{l.text}</span></div>
                         ))}
                       </div>
-                      {isActive && meta.hint && <p className="mt-1.5 text-[11px] text-fg-muted">💡 {t(meta.hint)}</p>}
-                    </div>
+                      {isActive && meta.hint && <p className="mt-1.5 text-xs text-fg-muted">{t(meta.hint)}</p>}
+                    </button>
                   );
                 })}
               </div>
@@ -372,7 +403,7 @@ export default function TimeTravelPage() {
                     </details>
                   )}
                   <p className="text-xs text-fg-secondary">{t('timetravel.newInstrA')}<b>{t('timetravel.newConvWord')}</b>{t('timetravel.newInstrB', { seq: activeCp })}</p>
-                  <textarea value={instruction} onChange={e => setInstruction(e.target.value)} placeholder={t('timetravel.instructionPlaceholder')} className="w-full h-16 glass border border-glass-border rounded-lg p-2 text-xs outline-none focus:border-brand/40 resize-none" />
+                  <textarea disabled={busy} aria-label={t('timetravel.instructionPlaceholder')} value={instruction} onChange={e => setInstruction(e.target.value)} placeholder={t('timetravel.instructionPlaceholder')} className="w-full h-16 glass border border-glass-border rounded-lg p-2 text-xs outline-none focus:border-brand/40 resize-none" />
                   <div className="flex items-center gap-2 flex-wrap">
                     <button onClick={fork} disabled={busy} className="px-3 py-1.5 rounded-lg bg-brand text-white text-xs flex items-center gap-1.5 cursor-pointer hover:bg-brand-hover disabled:opacity-50">
                       {busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <CornerUpLeft className="w-3.5 h-3.5" />} {t('timetravel.forkButton')}

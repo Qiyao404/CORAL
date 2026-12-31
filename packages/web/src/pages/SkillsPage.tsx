@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { Pencil, Trash2, Play, Plus, ShieldAlert, AlertTriangle, History as HistoryIcon, RotateCcw } from 'lucide-react';
+import { Search, MessageSquarePlus, ChevronDown, Pencil, Trash2, Play, Plus, ShieldAlert, AlertTriangle, History as HistoryIcon, RotateCcw } from 'lucide-react';
 import { api, type SkillAdoption } from '../api/client';
 import { useI18n } from '../i18n';
 import { EvolutionProposals } from '../components/EvolutionProposals';
-import { Card, Tag, Button, Modal, Drawer, Textarea, Input, EmptyState, Skeleton } from '../components/ui';
+import { matchesSkill, skillLabel, skillSummary } from '../components/skill-choice';
+import { Button, Modal, Drawer, Textarea, Input, EmptyState, Skeleton } from '../components/ui';
 
 const modeLabels: Record<string, string> = {
   llm_only: 'skills.modeLlmOnly',
@@ -30,6 +31,11 @@ export default function SkillsPage() {
   const [skills, setSkills] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [filter, setFilter] = useState<SourceFilter>('');
+  const [search, setSearch] = useState('');
+  const [domain, setDomain] = useState('');
+  const [listFailed, setListFailed] = useState(false);
+  const domains = [...new Set(skills.map(s => s.domain).filter(Boolean))].sort();
+  const visible = skills.filter(s => (!domain || s.domain === domain) && matchesSkill(s, search, t));
 
   const [testing, setTesting] = useState<{ name: string; input: string } | null>(null);
   const [testResult, setTestResult] = useState<any>(null);
@@ -77,6 +83,7 @@ export default function SkillsPage() {
   const loadSkills = () => {
     const mySeq = ++loadSeq.current; // 审查 P3：筛选竞态守卫（catch/finally 也要检查）
     setLoading(true);
+    setListFailed(false);
     api.listSkills(filter ? { source: filter } : undefined)
       .then(res => {
         if (mySeq !== loadSeq.current) return;
@@ -84,6 +91,7 @@ export default function SkillsPage() {
       })
       .catch(() => {
         if (mySeq !== loadSeq.current) return; // 旧请求失败不清空新筛选的结果
+        setListFailed(true);
         setSkills([]);
       })
       .finally(() => {
@@ -177,80 +185,83 @@ export default function SkillsPage() {
   };
 
   return (
-    <div className="p-8 max-w-7xl mx-auto animate-fade-in-up">
-      {/* 演化提议（技能修订 / 新技能草案）— 运行后蒸馏管线产出，人审落地 */}
+    <div className="work-page">
+      <header className="work-heading">
+        <h1>{t('skills.title')}</h1>
+        <Link className="new-task-link" to="/skill-builder"><Plus className="w-4 h-4" />{t('skills.create')}</Link>
+      </header>
       <EvolutionProposals kinds={['skill_revision', 'skill_new']} />
-      <div className="flex items-center justify-between mb-6 gap-3 flex-wrap">
-        <div>
-          <h1 className="text-2xl font-heading font-bold text-fg-primary">{t('skills.title')}</h1>
-          <p className="text-fg-muted mt-1">{t('skills.subtitle')}</p>
+      <div className="flex items-center flex-wrap gap-3 mb-5">
+        <label className="task-search">
+          <Search className="w-4 h-4" />
+          <input type="search" value={search} placeholder={t('skills.search')} aria-label={t('skills.search')}
+            onChange={e => setSearch(e.target.value)} />
+        </label>
+        <div className="task-filters !pb-0">
+          {(['', 'builtin', 'user'] as const).map(source => (
+            <button key={source} onClick={() => { setDomain(''); setFilter(source); }} aria-pressed={filter === source}>
+              {t(source ? sourceLabels[source] : 'skills.filterAll')}
+            </button>
+          ))}
+          <select value={domain} aria-label={t('skills.allDomains')} data-active={Boolean(domain)} onChange={e => setDomain(e.target.value)}>
+            <option value="">{t('skills.allDomains')}</option>
+            {domains.map(d => <option key={d} value={d}>{skillLabel(t, d, 'domain')}</option>)}
+          </select>
         </div>
-        <div className="flex items-center gap-2">
-          <div className="flex bg-bg-panel/60 backdrop-blur rounded-lg border border-glass-border p-0.5">
-            {[
-              { v: '', label: 'skills.filterAll' },
-              { v: 'builtin', label: 'skills.sourceBuiltin' },
-              { v: 'user', label: 'skills.sourceUser' },
-            ].map(f => (
-              <button
-                key={f.v}
-                onClick={() => setFilter(f.v as SourceFilter)}
-                className={`px-3 py-1.5 rounded-md text-xs font-medium transition cursor-pointer ${
-                  filter === f.v ? 'bg-brand text-white' : 'text-fg-muted hover:text-fg-primary'
-                }`}
-              >
-                {t(f.label)}
-              </button>
-            ))}
-          </div>
-          <Link to="/skill-builder">
-            <Button icon={<Plus className="w-4 h-4" />}>{t('skills.create')}</Button>
-          </Link>
-        </div>
+        {!loading && !listFailed && <span role="status" className="ml-auto text-xs text-fg-muted">{t('skills.count', { n: visible.length })}</span>}
       </div>
-
       {loading ? (
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          {[1,2,3,4].map(i => <Skeleton key={i} height="h-36" />)}
-        </div>
-      ) : skills.length === 0 ? (
-        <Card>
-          <EmptyState title={t('skills.emptyTitle')} description={t('skills.emptyDesc')} />
-        </Card>
+        <div className="space-y-4">{[1,2,3,4].map(i => <Skeleton key={i} height="h-20" />)}</div>
+      ) : listFailed ? (
+        <div role="alert" className="work-error">{t('skills.listFailed')}<button onClick={loadSkills}>{t('tasks.retry')}</button></div>
+      ) : visible.length === 0 ? (
+        search || domain || filter
+          ? <EmptyState title={t('skills.noMatches')} action={<Button variant="secondary" onClick={() => {
+              setDomain(''); setFilter(''); setSearch('');
+            }}>{t('tasks.reset')}</Button>} />
+          : <EmptyState title={t('skills.emptyTitle')} description={t('skills.emptyDesc')} />
       ) : (
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          {skills.map(skill => (
-            <Card key={skill.name} className="glass-hover">
-              <div className="flex items-start justify-between mb-3 gap-3">
+        <div className="task-list">
+          {visible.map(skill => (
+            <article className="skill-row" key={skill.name}>
+              <div className="flex items-center gap-3">
                 <div className="flex-1 min-w-0">
-                  <div className="flex items-center gap-2 mb-1">
-                    <h3 className="font-heading font-semibold text-fg-primary">{skill.name}</h3>
-                    <span className="text-xs text-fg-muted">v{skill.version}</span>
+                  <div className="flex flex-wrap gap-x-3 items-baseline mb-1.5">
+                    <h3 className="text-[15px] font-semibold break-all">{skillLabel(t, skill.name)}</h3>
+                    {skillLabel(t, skill.name) !== skill.name && <span className="text-xs text-fg-muted break-all">{skill.name}</span>}
+                    {skill.domain && <span className="text-xs text-fg-muted">{skillLabel(t, skill.domain, 'domain')}</span>}
+                    {skill.source === 'user' && <span className="text-xs text-brand">{t('skills.sourceUser')}</span>}
+                    {skill.status !== 'stable' && <span className="text-xs text-status-warn">{t(statusLabels[skill.status] || skill.status)}</span>}
                   </div>
-                  <p className="text-sm text-fg-secondary line-clamp-2">{skill.description}</p>
+                  <p className="text-[13px] text-fg-secondary leading-relaxed line-clamp-2 break-words" title={skill.description}>{skillSummary(t, skill)}</p>
                 </div>
-                <Tag variant={skill.source === 'builtin' ? 'info' : 'brand'}>
-                  {t(sourceLabels[skill.source] || skill.source)}
-                </Tag>
+                {skill.status !== 'deprecated' && <Link to={'/chat?' + new URLSearchParams({ new: '1', skill: skill.name })}
+                  className="skill-start" aria-label={skill.name + ' · ' + t('skills.useInChat')}>
+                  <MessageSquarePlus className="w-4 h-4" />{t('skills.useInChat')}
+                </Link>}
               </div>
-              <div className="flex flex-wrap gap-1.5 mb-3">
-                <Tag variant={skill.status === 'stable' ? 'success' : skill.status === 'experimental' ? 'warn' : 'default'}>
-                  {t(statusLabels[skill.status] || skill.status)}
-                </Tag>
-                <Tag variant="info">{t(modeLabels[skill.executionMode] || skill.executionMode)}</Tag>
-                <Tag>{skill.domain}</Tag>
-                {skill.consumesCompanyProfile && <Tag variant="brand">{t('skills.companyProfile')}</Tag>}
-                {(skill.tags || []).slice(0, 3).map((tag: string) => (
-                  <Tag key={tag}>{tag}</Tag>
-                ))}
-              </div>
-              <div className="flex justify-end gap-2 pt-2 border-t border-glass-border">
-                <Button size="sm" variant="ghost" icon={<Play className="w-4 h-4" />} onClick={() => { setTesting({ name: skill.name, input: '{}' }); setTestResult(null); }}>{t('skills.test')}</Button>
-                <Button size="sm" variant="ghost" icon={<HistoryIcon className="w-4 h-4" />} onClick={() => openHistory(skill.name)}>{t('skills.history')}</Button>
-                <Button size="sm" variant="secondary" icon={<Pencil className="w-4 h-4" />} onClick={() => openEdit(skill)}>{t('skills.edit')}</Button>
-                <Button size="sm" variant="danger" icon={<Trash2 className="w-4 h-4" />} onClick={() => { setDeleting(skill); setDeleteConfirmName(''); setDeleteError(''); }}>{t('skills.delete')}</Button>
-              </div>
-            </Card>
+              <details>
+                <summary className="flex gap-1.5 items-center text-xs text-fg-muted hover:text-fg-primary cursor-pointer py-1.5"
+                  aria-label={skill.name + ' · ' + t('skills.manage')}>{t('skills.manage')}<ChevronDown className="w-3.5 h-3.5" /></summary>
+                <div className="bg-bg-panel rounded-lg p-4 mt-3">
+                  <p className="text-sm text-fg-secondary break-words">{skill.description}</p>
+                  <div className="flex items-center flex-wrap gap-3 mt-3 text-xs text-fg-muted">
+                    <span>v{skill.version}</span>
+                    <span>{t(sourceLabels[skill.source] || skill.source)}</span>
+                    <span>{t(modeLabels[skill.executionMode] || skill.executionMode)}</span>
+                    <span>{t(statusLabels[skill.status] || skill.status)}</span>
+                    {skill.consumesCompanyProfile && <span>{t('skills.companyProfile')}</span>}
+                    {skill.tags?.join(' · ')}
+                  </div>
+                  <div className="flex flex-wrap gap-2 mt-4">
+                    <Button size="sm" variant="ghost" icon={<Play className="w-4 h-4" />} onClick={() => { setTesting({ name: skill.name, input: '{}' }); setTestResult(null); }}>{t('skills.test')}</Button>
+                    <Button size="sm" variant="ghost" icon={<HistoryIcon className="w-4 h-4" />} onClick={() => openHistory(skill.name)}>{t('skills.history')}</Button>
+                    <Button size="sm" variant="ghost" icon={<Pencil className="w-4 h-4" />} onClick={() => openEdit(skill)}>{t('skills.edit')}</Button>
+                    <Button size="sm" className="ml-auto" variant="danger" icon={<Trash2 className="w-4 h-4" />} onClick={() => { setDeleting(skill); setDeleteConfirmName(''); setDeleteError(''); }}>{t('skills.delete')}</Button>
+                  </div>
+                </div>
+              </details>
+            </article>
           ))}
         </div>
       )}

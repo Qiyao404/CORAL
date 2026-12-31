@@ -11,6 +11,11 @@ export type RunStatus = 'created' | 'running' | 'waiting_human' | 'completed' | 
 export type RunMode = 'free' | 'graph';
 export const AUTOMATION_PREFIXES = ['gaia-eval', 'pawbench', 'eval-', 'benchmark-'];
 
+export interface RunRequest {
+  key: string;
+  hash: string;
+}
+
 export interface RunRow {
   id: string;
   goal: string;
@@ -78,6 +83,12 @@ export class RunStore {
     return s;
   }
 
+  findRequest(key: string) {
+    return this.stmt(`SELECT rr.body_hash AS hash, r.id AS runId, r.session_id AS sessionId, r.mode, r.status
+      FROM run_requests rr JOIN runs r ON r.id = rr.run_id WHERE rr.request_key = ?`).get(key) as
+      { hash: string; runId: string; sessionId: string | null; mode: RunMode; status: RunStatus } | undefined;
+  }
+
   insert(input: {
     id: string;
     goal: string;
@@ -93,7 +104,16 @@ export class RunStore {
     parentRunId?: string;
     /** M4-1：fork 自哪个 checkpoint（fork_from_seq 列） */
     forkFromSeq?: number;
-  }): void {
+  }, request?: RunRequest): void {
+    // 多进程也由库中的唯一键兜底。只有任务和编号一起提交，调用者才可以发事件、开始执行。
+    if (request) {
+      this.db().transaction(() => {
+        this.insert(input);
+        this.stmt('INSERT INTO run_requests (request_key, body_hash, run_id) VALUES (?, ?, ?)')
+          .run(request.key, request.hash, input.id);
+      })();
+      return;
+    }
     const ts = nowIso();
     this.stmt(
       `INSERT INTO runs (id, goal, mode, status, session_id, budget_json, model_profile_id, graph_json, workspace_id, parent_run_id, fork_from_seq, cost_usd, tokens_in, tokens_out, created_at, updated_at)
@@ -181,6 +201,16 @@ export class RunStore {
       `SELECT ${fields} FROM runs ${whereSql} ORDER BY created_at DESC, rowid DESC LIMIT ? OFFSET ?`
     ).all(...params, limit, offset);
     return { total, items: filter.summary ? rows as RunSummary[] : (rows as RunRow[]).map(r => this.fromRow(r)) };
+  }
+
+  /** 对话索引跨页时，按当前页涉及的会话补全首问与轮数。 */
+  sessionSummaries(ids: string[]): Record<string, { title: string; count: number }> {
+    const rows = this.stmt(`SELECT r.session_id AS id, COUNT(*) AS n,
+      (SELECT goal FROM runs first WHERE first.session_id = r.session_id AND first.mode = 'free'
+        ORDER BY first.created_at, first.rowid LIMIT 1) AS title
+      FROM runs r WHERE r.mode = 'free' AND r.session_id IN (SELECT value FROM json_each(?))
+      GROUP BY r.session_id`).all(JSON.stringify(ids)) as Array<{ id: string; title: string; n: number }>;
+    return Object.fromEntries(rows.map(r => [r.id, { title: r.title, count: r.n }]));
   }
 
   /** 删除 run（events/checkpoints 由外键级联清除）；不存在返回 false */

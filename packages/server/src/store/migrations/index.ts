@@ -10,6 +10,7 @@ import m008 from './008-trigger-guards.js';
 import m009 from './009-llm-pricing.js';
 import m010 from './010-event-seq-unique.js';
 import m011 from './011-webhook-guards.js';
+import m012 from './012-run-requests.js';
 
 /** 全部迁移 — 按版本号升序由 migrate() 应用；新迁移只允许追加，禁止修改已发布版本 */
-export const MIGRATIONS: Migration[] = [m001, m002, m003, m004, m005, m006, m007, m008, m009, m010, m011];
+export const MIGRATIONS: Migration[] = [m001, m002, m003, m004, m005, m006, m007, m008, m009, m010, m011, m012];

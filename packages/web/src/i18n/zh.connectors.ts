@@ -1,5 +1,6 @@
 /** connectors 命名空间（zh 权威）*/
 export const zh: Record<string, string> = {
+  'connectors.loadFailed': '无法刷新当前列表，已保留之前的内容。',
   'connectors.title': '连接器',
   'connectors.subtitle': 'MCP 外部工具接入 · 定时与 Webhook 触发器',
   'connectors.tabMcp': 'MCP 工具',

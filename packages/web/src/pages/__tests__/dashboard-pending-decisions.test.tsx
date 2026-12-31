@@ -67,6 +67,19 @@ describe('四类事情列在一处，各自链到能处理它的页面', () => {
     expect(linksIn('approvals')).toEqual([['/approvals', 'fs_write'], ['/approvals', 'dashboard.pending.node']]);
   });
 
+  it('同类操作按任务和目标文件区分，链接定位到指定审批，不展示正文', async () => {
+    expect(section('approvals')!.textContent).toContain('fs_write');
+    listPendingApprovals.mockResolvedValueOnce({ items: [
+      { runId: 'r1', kind: 'tool', approvalId: 'ap A', tool: 'fs_write', goal: '整理交付物', file: '周报.md', input: { content: '私密正文' } },
+    ] });
+    await act(async () => root.render(<MemoryRouter key="with-goal"><PendingDecisions /></MemoryRouter>));
+    const [href, text] = linksIn('approvals')[0];
+    expect(href).toBe('/approvals?approval=ap+A');
+    expect(text).toContain('整理交付物');
+    expect(text).toContain('周报.md');
+    expect(text).not.toContain('私密正文');
+  });
+
   it('问题 → 那条对话（有会话带会话，没有就只带任务）；文字是问题 + 任务目标', () => {
     expect(linksIn('questions')).toEqual([
       ['/chat?session=sess_weekly&run=r3', '发给谁？（整理周报）'],
@@ -86,7 +99,7 @@ describe('四类事情列在一处，各自链到能处理它的页面', () => {
   });
 
   it('触发器失败 → 连接器页；文字是触发器名字 + 原因', () => {
-    expect(linksIn('failures')).toEqual([['/connectors', '每日巡检：任务起不来：模拟']]);
+    expect(linksIn('failures')).toEqual([['/connectors?tab=triggers', '每日巡检：任务起不来：模拟']]);
   });
 
   it('标题上写着总数', () => {

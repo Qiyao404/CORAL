@@ -1,8 +1,27 @@
 /** workflow namespace (en) */
 export const en: Record<string, string> = {
+  'workflow.sampleTitle': 'Page summary',
+  'workflow.sampleUrl': 'Page URL',
+  'workflow.urlInvalid': 'Enter a complete URL starting with http:// or https://.',
+  'workflow.sampleSteps': 'Read page → Summarize and extract key points',
+  'workflow.editDraft': 'Open editor',
+  'workflow.execution': 'Execution',
+  'workflow.details': 'View run log',
+  'workflow.outputs': 'Node results',
+  'workflow.raw': 'Inspect output',
+  'workflow.files': 'Files',
+  'workflow.approvalParams': 'Parameters (JSON)',
+  'workflow.approvalCount': '{n} awaiting review',
+  'workflow.skipped': 'Skipped',
+  'workflow.waiting': 'Not run',
+  'workflow.stop': 'Stop run',
+  'workflow.interrupted': 'Interrupted',
+  'workflow.readFailed': 'Could not load this workflow',
+  'workflow.reviewInput': 'Review the parameters before approving. You can add a reason if you decline.',
+  'workflow.noFiles': 'Files will use the default location for each skill.',
   // Guide
-  'workflow.guideOpen': 'What is Graph mode? How do I use it?',
-  'workflow.guideTitle': 'Workflow (Graph mode) guide',
+  'workflow.guideOpen': 'How do I build and run a workflow?',
+  'workflow.guideTitle': 'Using workflows',
   'workflow.collapse': 'Collapse',
   'workflow.guideDiffTitle': 'How it differs from Chat mode',
   'workflow.guideDiffA': ': in Chat, the Agent decides each next step itself (flexible, but the path may differ every time); Workflow has you ',
@@ -26,12 +45,12 @@ export const en: Record<string, string> = {
   'workflow.guideResumeC': ' — only unfinished ones continue.',
   // Header / interrupted-run banner
   'workflow.subtitle': 'Graph mode — deterministic DAG · node-level approval · checkpoint resume',
-  'workflow.resumableDetected': 'Detected {n} graph run(s) interrupted by a service restart (completed nodes will not re-run)',
+  'workflow.resumableDetected': '{n} interrupted workflows can resume from a checkpoint.',
   'workflow.resume': 'Resume',
   // YAML editor
-  'workflow.yamlTitle': 'Graph YAML (draft auto-saved)',
+  'workflow.yamlTitle': 'Workflow YAML · Draft saved locally',
   'workflow.validate': 'Validate',
-  'workflow.validateOk': '✓ Validation passed · topological order: {order}',
+  'workflow.validateOk': 'Validated. Execution order is {order}',
   'workflow.defaultYaml': `name: my-workflow
 description: Example - read a web page and summarize it (replace with your own skill orchestration)
 max_parallel: 2
@@ -47,27 +66,27 @@ nodes:
     type: skill
     skill: summarize-document
     input:
-      text: "\${{ nodes.read.outputs.text }}"
+      text: "\${{ nodes.read.outputs.content }}"
     retries: 1
 edges:
   - { from: read, to: summarize }
 `,
   // Run panel
-  'workflow.run': 'Run',
-  'workflow.goalPlaceholder': 'Goal description (required for AI Compose; optional when running)',
-  'workflow.runInputPlaceholder': 'Run input JSON (optional, overrides the graph input defaults), e.g. {"url": "https://..."}',
-  'workflow.artifactDir': 'Artifact directory',
-  'workflow.wsTemp': 'System temp directory (nothing is saved)',
+  'workflow.run': 'Run settings',
+  'workflow.goalPlaceholder': 'Describe your goal or run the workflow as written',
+  'workflow.runInputPlaceholder': 'Optional JSON object to override default inputs',
+  'workflow.artifactDir': 'Save files in',
+  'workflow.wsTemp': 'Default folder',
   'workflow.wsOption': 'Workspace · {name}',
-  'workflow.wsHint': 'Documents and other artifacts will be saved to the selected workspace folder (you can open it directly in the file explorer)',
+  'workflow.wsHint': 'Generated files are saved in this workspace.',
   'workflow.aiCompose': 'AI Compose',
-  'workflow.runGraph': 'Run Graph',
+  'workflow.runGraph': 'Run workflow',
   'workflow.cancel': 'Cancel',
   // Running state
-  'workflow.nodePreview': 'Node preview: {nodes}',
+  'workflow.nodePreview': 'Steps  {nodes}',
   'workflow.noNodes': '(no nodes recognized)',
   'workflow.connected': '● Connected',
-  'workflow.connecting': '○ Connecting…',
+  'workflow.connecting': 'Connecting…',
   'workflow.running': 'Running',
   'workflow.runFailedTitle': 'Graph execution failed:',
   'workflow.nodePrefix': 'Node ',
@@ -78,11 +97,11 @@ edges:
   'workflow.approvalWaiting': ' is waiting for approval — you may edit its parameters and approve (you can also handle it in Approval Center)',
   'workflow.approve': 'Approve and continue',
   'workflow.reject': 'Reject',
-  'workflow.rejectReasonPlaceholder': 'Reason for rejecting (optional) — it tells the model why, and what to change',
+  'workflow.rejectReasonPlaceholder': 'Reason for declining (optional)',
   // Error messages (in-page error box)
   'workflow.errGoalRequired': 'Fill in the goal description in the run panel first',
   'workflow.errCompileFailed': 'AI Compose failed: {msg}',
-  'workflow.errRunInputJson': 'Run input is not valid JSON',
+  'workflow.errRunInputJson': 'Run inputs must be a JSON object.',
   'workflow.errCreateFailed': 'Failed to create',
-  'workflow.errParamJson': 'Invalid parameter JSON',
+  'workflow.errParamJson': 'Enter a valid JSON object.',
 };

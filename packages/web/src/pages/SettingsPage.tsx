@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { Link, useSearchParams } from 'react-router-dom';
 import { Building2, Tag as TagIcon, Plus, X, Save, RefreshCw, AlertTriangle, Cpu, Sun, Moon, MoonStar, Monitor, Palette, Brain, Shield, FileText, FolderOpen, User, Type, Languages, Database } from 'lucide-react';
 import { api } from '../api/client';
 import { Card, Button, Input, Textarea, Tag, Select, Skeleton } from '../components/ui';
@@ -130,7 +131,19 @@ interface CompanyProfile {
   updatedAt: string;
 }
 
+const sections = ['models', 'execution', 'workspaces', 'memory', 'profile', 'appearance', 'platform'];
+
 export default function SettingsPage() {
+  const [params] = useSearchParams();
+  const section = params.get('section') ?? '';
+  const current = sections.includes(section) ? section : 'models';
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [budgetReady, setBudgetReady] = useState(false);
+  const [prefsReady, setPrefsReady] = useState(false);
+  const [prefsBusy, setPrefsBusy] = useState(false);
+  const [prefsError, setPrefsError] = useState('');
+  const [verify, setVerify] = useState(false);
+  const [verifyBusy, setVerifyBusy] = useState(false);
   const { t, lang, setLang } = useI18n();
   const [config, setConfig] = useState<ConfigState | null>(null);
   // 平台版本：与健康接口同源（侧边栏也是这么读的）— 此前这里写死 v2.4.0，早已与实际版本不符
@@ -138,6 +151,7 @@ export default function SettingsPage() {
   // 进程身份（2026-12-25）：构建 + 进程两行；老版本的服务没有这些字段 → null，不显示
   const [identity, setIdentity] = useState<Identity | null>(null);
   const [profiles, setProfiles] = useState<LlmProfile[]>([]);
+  const latestProfiles = useRef<{ items: LlmProfile[]; activeProfileId: string } | null>(null);
   const [selectedProfileId, setSelectedProfileId] = useState<string>('');
   const [llmForm, setLlmForm] = useState({
     profileId: '', name: '', provider: 'openai-compat' as 'openai-compat' | 'anthropic', baseUrl: '', model: '', apiKey: '', setActive: true,
@@ -206,7 +220,8 @@ export default function SettingsPage() {
   const [memoryContent, setMemoryContent] = useState('');
 
   const loadAll = async () => {
-    const [configRes, llmRes, profileRes, healthRes] = await Promise.all([
+    latestProfiles.current = null;
+    const [configRes, initialProfiles, profileRes, healthRes] = await Promise.all([
       api.config(),
       api.listLlmConfigs(),
       api.getUserProfile(),
@@ -215,6 +230,7 @@ export default function SettingsPage() {
     setConfig(configRes);
     if (healthRes?.version) setVersion(healthRes.version);
     setIdentity(deriveIdentity(healthRes));
+    const llmRes = latestProfiles.current ?? initialProfiles;
     const items: LlmProfile[] = llmRes.items || [];
     setProfiles(items);
     const active = items.find(p => p.profileId === llmRes.activeProfileId) || items[0];
@@ -377,14 +393,19 @@ export default function SettingsPage() {
     } catch (err: any) { setMergeMsg('✗ ' + err.message); }
   };
 
-  useEffect(() => {
-    loadAll().catch(() => {}).finally(() => setLoading(false));
-    loadMemory();
-    loadWorkspaces();
-    // 运行预算初值（草稿框留空 = 显示占位的"默认"）
+  const loadSettings = () => {
+    setLoading(true);
+    setLoadFailed(false);
+    loadAll().catch(() => setLoadFailed(true)).finally(() => setLoading(false));
+  };
+
+  const loadBudget = () => {
     api.getRunBudget().then(r => {
+      setVerify((r.verificationEnabled ?? r.effective?.verificationEnabled) === true);
+      setBudgetReady(true);
       setRunBudget(b => ({
         ...b,
+        error: '',
         draftTokens: r.maxTokens != null ? String(r.maxTokens) : '',
         draftSteps: r.maxSteps != null ? String(r.maxSteps) : '',
         draftAskTimeout: r.askUserTimeoutMin ? String(r.askUserTimeoutMin) : '',
@@ -394,11 +415,46 @@ export default function SettingsPage() {
         effectiveSteps: r.effective?.maxSteps ?? b.effectiveSteps,
         effectiveSpawns: r.effective?.maxSpawns ?? b.effectiveSpawns,
       }));
-    }).catch(() => {});
-    // 个性化设置初值
+    }).catch(() => setRunBudget(b => ({ ...b, error: t('settings.loadFailed') })));
+  };
+
+  const loadPrefs = () => {
     api.getPersonalization().then(r => {
-      if (r?.settings) setPersonalization(p => ({ ...p, settings: r.settings }));
-    }).catch(() => {});
+      setPersonalization({ settings: r.settings });
+      setPrefsReady(true);
+      setPrefsError('');
+    }).catch(() => setPrefsError(t('settings.loadFailed')));
+  };
+  const changePref = async (key?: string) => {
+    if (!key && !window.confirm(t('settings.resetConfirm'))) return;
+    setPrefsBusy(true);
+    setPrefsError('');
+    try {
+      if (key) {
+        const next = !personalization.settings[key as keyof typeof personalization.settings];
+        const response = await api.savePersonalization({ [key]: next });
+        setPersonalization({ settings: response.settings });
+      } else await api.resetPersonalization();
+    } catch (err: any) { setPrefsError(err.message || t('settings.common.saveFailed')); }
+    finally { setPrefsBusy(false); }
+  };
+
+  useEffect(() => {
+    loadSettings();
+    loadMemory();
+    loadWorkspaces();
+    loadBudget();
+    loadPrefs();
+    // 只更新生效状态，切换模型不替换正在编辑的表单。
+    const changed = (event: Event) => {
+      const next = (event as CustomEvent).detail;
+      latestProfiles.current = next;
+      setProfiles(next.items);
+      setLlmMessage('');
+      setLlmForm(p => p.profileId ? { ...p, setActive: p.profileId === next.activeProfileId } : p);
+    };
+    window.addEventListener('coral:models-changed', changed);
+    return () => window.removeEventListener('coral:models-changed', changed);
   }, []);
 
   const EMPTY_SELF_HOSTED = { caCert: '', reasoningEffort: '', reasoningBudget: '', priceInput: '', priceCached: '', priceOutput: '' };
@@ -419,16 +475,34 @@ export default function SettingsPage() {
   const handleNewProfile = () => {
     setSelectedProfileId('');
     setLlmForm({
-      profileId: '', name: '', provider: 'openai-compat', baseUrl: 'https://coding.dashscope.aliyuncs.com/v1', model: 'kimi-k2.5', apiKey: '', setActive: true,
+      profileId: '', name: '', provider: 'openai-compat', baseUrl: '', model: '', apiKey: '', setActive: true,
       ...EMPTY_SELF_HOSTED,
     });
     setLlmMessage(t('settings.llm.switchedToNew'));
+  };
+
+  const selectedProfile = profiles.find(p => p.profileId === llmForm.profileId);
+  const showProfiles = (res: { items: LlmProfile[]; activeProfileId: string }, selected = res.activeProfileId) => {
+    const next = res.items.find(p => p.profileId === selected) ?? res.items[0];
+    if (next) { setSelectedProfileId(next.profileId); fillFormFromProfile(next); }
+    else handleNewProfile();
+    window.dispatchEvent(new CustomEvent('coral:models-changed', { detail: res }));
   };
 
   const handleSaveLlm = async () => {
     if (!llmForm.name.trim() || !llmForm.baseUrl.trim() || !llmForm.model.trim()) {
       setLlmMessage(t('settings.llm.required'));
       return;
+    }
+    let endpoint: URL;
+    try {
+      endpoint = new URL(llmForm.baseUrl.trim());
+      if (!['http:', 'https:'].includes(endpoint.protocol) || endpoint.username || endpoint.password) throw new Error();
+    } catch { setLlmMessage(t('settings.llm.invalidEndpoint')); return; }
+    if (selectedProfile?.hasApiKey && !llmForm.apiKey.trim()) {
+      let origin: string | undefined;
+      try { origin = new URL(selectedProfile.baseUrl).origin; } catch { /* 旧配置也允许改正 */ }
+      if (origin !== endpoint.origin && !confirm(t('settings.llm.reuseKey', { origin: endpoint.origin }))) return;
     }
     let extraBody: Record<string, unknown> | null;
     try {
@@ -460,10 +534,7 @@ export default function SettingsPage() {
         // 单价：三项都空 = null（明确清掉），不传的话服务端会保留原值
         pricing,
       });
-      setProfiles(res.items || []);
-      const active = (res.items || []).find((p: LlmProfile) => p.profileId === res.activeProfileId);
-      if (active) { setSelectedProfileId(active.profileId); fillFormFromProfile(active); }
-      setConfig(await api.config());
+      showProfiles(res, res.savedProfileId ?? llmForm.profileId ?? res.activeProfileId);
       setLlmMessage(t('settings.llm.saved'));
     } catch (err: any) {
       setLlmMessage(err.message || t('settings.common.saveFailed'));
@@ -475,22 +546,18 @@ export default function SettingsPage() {
     setSaving(true);
     try {
       const res = await api.activateLlmConfig(llmForm.profileId);
-      setProfiles(res.items || []);
-      setConfig(await api.config());
+      showProfiles(res);
       setLlmMessage(t('settings.llm.activated'));
     } catch (err: any) { setLlmMessage(err.message); } finally { setSaving(false); }
   };
 
   const handleDeleteLlm = async () => {
     if (!llmForm.profileId) return setLlmMessage(t('settings.llm.nothingToDelete'));
+    if (!confirm(t('settings.llm.confirmRemoval', { name: selectedProfile?.name ?? llmForm.name }))) return;
     setSaving(true);
     try {
       const res = await api.deleteLlmConfig(llmForm.profileId);
-      setProfiles(res.items || []);
-      const next = (res.items || [])[0];
-      if (next) { setSelectedProfileId(next.profileId); fillFormFromProfile(next); }
-      else handleNewProfile();
-      setConfig(await api.config());
+      showProfiles(res);
       setLlmMessage(t('settings.llm.deleted'));
     } catch (err: any) { setLlmMessage(err.message); } finally { setSaving(false); }
   };
@@ -518,6 +585,10 @@ export default function SettingsPage() {
 
   if (loading) return <div className="p-8"><Skeleton height="h-8" width="w-48" className="mb-6" /><Skeleton height="h-64" /></div>;
 
+  if (loadFailed) return <div className="work-page">
+    <div role="alert" className="work-error">{t('settings.loadFailed')}<button onClick={loadSettings}>{t('tasks.retry')}</button></div>
+  </div>;
+
   const personalizationItems = [
     { key: 'interestTags', label: t('settings.personalization.interestTags.label'), desc: t('settings.personalization.interestTags.desc') },
     { key: 'styleAdaptive', label: t('settings.personalization.styleAdaptive.label'), desc: t('settings.personalization.styleAdaptive.desc') },
@@ -528,21 +599,21 @@ export default function SettingsPage() {
   ];
 
   return (
-    <div className="p-8 max-w-4xl mx-auto animate-fade-in-up">
-      <div className="mb-6">
-        <h1 className="text-2xl font-heading font-bold text-fg-primary">{t('settings.title')}</h1>
-        <p className="text-fg-muted mt-1">{t('settings.subtitle')}</p>
-      </div>
-
-      {config?.demoMode && (
-        <div className="mb-6 p-4 glass border border-status-warn/30 rounded-xl flex items-start gap-3">
-          <AlertTriangle className="w-5 h-5 text-status-warn mt-0.5" />
-          <p className="text-status-warn text-sm font-medium">
-            {t('settings.demoMode')}
-          </p>
-        </div>
-      )}
-
+    <div className="work-page">
+      <header className="work-heading"><h1>{t('settings.title')}</h1></header>
+      <EvolutionProposals kinds={['profile_update', 'memory_rewrite']} />
+      <div className="settings-grid">
+        <nav aria-label={t('settings.categories')}>
+          {sections.map(key => <Link key={key} to={'?section=' + key} aria-current={current === key ? 'page' : undefined}>
+            {t('settings.section.' + key)}
+          </Link>)}
+        </nav>
+        <div className="min-w-0">
+          {config?.demoMode && <p className="flex items-center gap-2 text-status-warn text-sm mb-6">
+            <AlertTriangle className="w-4 h-4 shrink-0" />{t('dashboard.demo')}
+          </p>}
+      <section hidden={current !== 'appearance'}>
+      <ThemeSettingsCard />
 
       {/* 字体大小调节 */}
       <Card className="mb-6">
@@ -595,12 +666,17 @@ export default function SettingsPage() {
         </div>
       </Card>
 
+      </section>
+      <section hidden={current !== 'profile'}>
       {/* 个性化（6 维度"越用越懂你"，默认全关） */}
       <Card className="mb-6">
         <h2 className="font-heading font-semibold text-fg-primary mb-4 flex items-center gap-2">
           <Brain className="w-5 h-5" /> {t('settings.personalization.title')}
         </h2>
         <p className="text-xs text-fg-muted mb-4">{t('settings.personalization.desc')}</p>
+        {prefsError && <div role="alert" className="work-error">
+          {prefsError}{!prefsReady && <button onClick={loadPrefs}>{t('tasks.retry')}</button>}
+        </div>}
         <div className="space-y-3">
           {personalizationItems.map(item => (
             <div key={item.key} className="flex items-start justify-between gap-4 p-3 rounded-lg border border-glass-border/50 hover:border-brand/20 transition-colors">
@@ -609,11 +685,9 @@ export default function SettingsPage() {
                 <p className="text-xs text-fg-muted mt-0.5">{item.desc}</p>
               </div>
               <button
-                onClick={() => {
-                  const next = !personalization.settings[item.key as keyof typeof personalization.settings];
-                  setPersonalization(p => ({ ...p, settings: { ...p.settings, [item.key]: next } }));
-                  api.savePersonalization({ [item.key]: next }).catch(() => {});
-                }}
+                role="switch" aria-label={item.label} disabled={!prefsReady || prefsBusy}
+                aria-checked={Boolean(personalization.settings[item.key as keyof typeof personalization.settings])}
+                onClick={() => void changePref(item.key)}
                 className={`shrink-0 w-10 h-5 rounded-full transition-colors relative ${personalization.settings[item.key as keyof typeof personalization.settings] ? 'bg-brand' : 'bg-fg-disabled/30'}`}
               >
                 <span className={`absolute top-0.5 w-4 h-4 rounded-full bg-white shadow transition-all ${personalization.settings[item.key as keyof typeof personalization.settings] ? 'left-5' : 'left-0.5'}`} />
@@ -622,11 +696,14 @@ export default function SettingsPage() {
           ))}
         </div>
         <div className="flex items-center gap-3 mt-4">
-          <Button variant="ghost" onClick={() => { api.resetPersonalization().catch(() => {}); }}>{t('settings.personalization.reset')}</Button>
+          <Button variant="ghost" disabled={!prefsReady || prefsBusy} onClick={() => void changePref()}>{t('settings.personalization.reset')}</Button>
           <span className="text-xs text-fg-muted">{t('settings.personalization.resetDesc')}</span>
         </div>
       </Card>
 
+      </section>
+      <section hidden={current !== 'execution'}>
+      <fieldset disabled={!budgetReady} className="min-w-0">
       {/* 运行预算（用户可调 — 每个 run 的 token/步数上限） */}
       <Card className="mb-6">
         <h2 className="font-heading font-semibold text-fg-primary mb-4 flex items-center gap-2">
@@ -685,9 +762,17 @@ export default function SettingsPage() {
             <input
               type="checkbox"
               className="accent-brand cursor-pointer"
-              defaultChecked
+              aria-label={t('settings.budget.verifyLabel')}
+              checked={verify} disabled={!budgetReady || verifyBusy || runBudget.saving}
               onChange={async e => {
-                try { await api.saveRunBudget({ verificationEnabled: e.target.checked }); } catch (err: any) { alert(err.message); }
+                const next = e.target.checked;
+                setVerifyBusy(true);
+                setRunBudget(b => ({ ...b, error: '', saved: false }));
+                try {
+                  const r = await api.saveRunBudget({ verificationEnabled: next });
+                  setVerify(r.verificationEnabled === true);
+                } catch (err: any) { setRunBudget(b => ({ ...b, error: err.message || t('settings.common.saveFailed') })); }
+                finally { setVerifyBusy(false); }
               }}
             />
             {t('settings.budget.verifyLabel')}
@@ -695,7 +780,7 @@ export default function SettingsPage() {
           <span className="text-[11px] text-fg-muted">{t('settings.budget.verifyHint')}</span>
         </div>
         <div className="flex items-center gap-3 mt-3">
-          <Button onClick={saveRunBudget} disabled={runBudget.saving}>
+          <Button onClick={saveRunBudget} disabled={!budgetReady || verifyBusy || runBudget.saving}>
             {runBudget.saving ? t('settings.budget.saving') : t('settings.budget.save')}
           </Button>
           {runBudget.saved && <span className="text-xs text-status-success">{t('settings.budget.saved')}</span>}
@@ -707,18 +792,22 @@ export default function SettingsPage() {
         <p className="text-xs text-fg-muted mt-2">{t('settings.budget.desc')}</p>
       </Card>
 
+      </fieldset>
+      {!budgetReady && runBudget.error && <button className="mb-4 text-sm underline" onClick={loadBudget}>{t('tasks.retry')}</button>}
       <OutboundPolicyCard />
-
-      <ThemeSettingsCard />
+      </section>
+      <section hidden={current !== 'models'}>
 
       <Card className="mb-6">
         <h2 className="font-heading font-semibold text-fg-primary mb-4 flex items-center gap-2">
           <Cpu className="w-5 h-5" /> {t('settings.llm.title')}
         </h2>
+        <fieldset disabled={saving} className="min-w-0">
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mb-4">
           <div>
-            <label className="block text-xs text-fg-muted mb-1">{t('settings.llm.savedProfiles')}</label>
-            <Select value={selectedProfileId} onChange={e => handleSelectProfile(e.target.value)}>
+            <label htmlFor="model-savedProfiles" className="block text-xs text-fg-muted mb-1">{t('settings.llm.savedProfiles')}</label>
+            <Select id="model-savedProfiles" value={selectedProfileId} onChange={e => handleSelectProfile(e.target.value)}>
+              {!selectedProfileId && <option value="">{t('settings.llm.new')}</option>}
               {profiles.map(p => (
                 <option key={p.profileId} value={p.profileId}>
                   {p.name} {p.isActive ? t('settings.llm.activeSuffix') : ''}
@@ -731,49 +820,48 @@ export default function SettingsPage() {
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           <div>
-            <label className="block text-xs text-fg-muted mb-1">{t('settings.llm.name')}</label>
-            <Input value={llmForm.name} onChange={e => setLlmForm(p => ({ ...p, name: e.target.value }))} placeholder="DashScope Coding · kimi-k2.5" />
+            <label htmlFor="model-name" className="block text-xs text-fg-muted mb-1">{t('settings.llm.name')}</label>
+            <Input id="model-name" value={llmForm.name} onChange={e => setLlmForm(p => ({ ...p, name: e.target.value }))} placeholder={t('settings.llm.nameHint')} />
           </div>
           <div>
-            <label className="block text-xs text-fg-muted mb-1">{t('settings.llm.provider')}</label>
-            <Select value={llmForm.provider} onChange={e => setLlmForm(p => ({
+            <label htmlFor="model-provider" className="block text-xs text-fg-muted mb-1">{t('settings.llm.provider')}</label>
+            <Select id="model-provider" value={llmForm.provider} onChange={e => setLlmForm(p => ({
               ...p,
               provider: e.target.value as 'openai-compat' | 'anthropic',
-              baseUrl: e.target.value === 'anthropic' && (p.baseUrl === '' || p.baseUrl.includes('dashscope') || p.baseUrl.includes('siliconflow'))
-                ? 'https://api.anthropic.com' : p.baseUrl,
-              model: e.target.value === 'anthropic' && (p.model === '' || p.model === 'kimi-k2.5') ? 'claude-sonnet-4-5' : p.model,
             }))}>
               <option value="openai-compat">{t('settings.llm.providerOpenai')}</option>
               <option value="anthropic">{t('settings.llm.providerAnthropic')}</option>
             </Select>
           </div>
           <div>
-            <label className="block text-xs text-fg-muted mb-1">{t('settings.llm.model')}</label>
-            <Input value={llmForm.model} onChange={e => setLlmForm(p => ({ ...p, model: e.target.value }))} placeholder="kimi-k2.5" />
+            <label htmlFor="model-model" className="block text-xs text-fg-muted mb-1">{t('settings.llm.model')}</label>
+            <Input id="model-model" value={llmForm.model} onChange={e => setLlmForm(p => ({ ...p, model: e.target.value }))} placeholder={t('settings.llm.modelHint')} />
           </div>
           <div>
-            <label className="block text-xs text-fg-muted mb-1">{t('settings.llm.baseUrl')}</label>
-            <Input value={llmForm.baseUrl} onChange={e => setLlmForm(p => ({ ...p, baseUrl: e.target.value }))} placeholder={llmForm.provider === 'anthropic' ? 'https://api.anthropic.com' : 'https://coding.dashscope.aliyuncs.com/v1'} />
+            <label htmlFor="model-baseUrl" className="block text-xs text-fg-muted mb-1">{t('settings.llm.baseUrl')}</label>
+            <Input id="model-baseUrl" value={llmForm.baseUrl} onChange={e => setLlmForm(p => ({ ...p, baseUrl: e.target.value }))} placeholder={llmForm.provider === 'anthropic' ? 'https://api.anthropic.com' : 'https://api.example.com/v1'} />
           </div>
           <div>
-            <label className="block text-xs text-fg-muted mb-1">{t('settings.llm.apiKey')}</label>
-            <Input
+            <label htmlFor="model-apiKey" className="block text-xs text-fg-muted mb-1">{t('settings.llm.apiKey')}</label>
+            <Input id="model-apiKey" autoComplete="off" aria-describedby="model-key-state"
               type="password"
               value={llmForm.apiKey}
               onChange={e => setLlmForm(p => ({ ...p, apiKey: e.target.value }))}
-              placeholder={profiles.find(p => p.profileId === llmForm.profileId)?.apiKeyMasked || 'sk-...'}
+              placeholder={selectedProfile?.apiKeyMasked || t('settings.llm.keyPlaceholder')}
             />
+          </div>
+          <div id="model-key-state" className="self-center text-xs leading-relaxed text-fg-muted">
+            {t(llmForm.apiKey.trim() ? 'settings.llm.keyEdited' : selectedProfile?.hasApiKey ? 'settings.llm.keySaved' : 'settings.llm.keyMissing')}
           </div>
         </div>
 
-        {/* 自建 / 私有部署端点的三项：用公共云服务的配置不用管这里 */}
-        <div className="mt-4 rounded-lg border border-glass-border bg-bg-panel/30 p-4">
-          <p className="text-xs text-fg-primary mb-1">{t('settings.llm.selfHosted.title')}</p>
+        <details className="settings-extra mt-4">
+          <summary>{t('settings.llm.selfHosted.title')}</summary>
           <p className="text-[11px] text-fg-muted mb-3">{t('settings.llm.selfHosted.hint')}</p>
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             <div>
-              <label className="block text-xs text-fg-muted mb-1">{t('settings.llm.reasoningEffort')}</label>
-              <Select value={llmForm.reasoningEffort} onChange={e => setLlmForm(p => ({ ...p, reasoningEffort: e.target.value }))}>
+              <label htmlFor="model-reasoningEffort" className="block text-xs text-fg-muted mb-1">{t('settings.llm.reasoningEffort')}</label>
+              <Select id="model-reasoningEffort" value={llmForm.reasoningEffort} onChange={e => setLlmForm(p => ({ ...p, reasoningEffort: e.target.value }))}>
                 {effortOptions(llmForm.reasoningEffort).map(value => (
                   <option key={value} value={value}>
                     {REASONING_EFFORT_LABEL_KEYS[value] ? t(REASONING_EFFORT_LABEL_KEYS[value]) : value}
@@ -782,8 +870,8 @@ export default function SettingsPage() {
               </Select>
             </div>
             <div>
-              <label className="block text-xs text-fg-muted mb-1">{t('settings.llm.reasoningBudget')}</label>
-              <Input
+              <label htmlFor="model-reasoningBudget" className="block text-xs text-fg-muted mb-1">{t('settings.llm.reasoningBudget')}</label>
+              <Input id="model-reasoningBudget"
                 type="number"
                 min={0}
                 step={1}
@@ -795,8 +883,8 @@ export default function SettingsPage() {
             </div>
           </div>
           <div className="mt-4">
-            <label className="block text-xs text-fg-muted mb-1">{t('settings.llm.caCert')}</label>
-            <Textarea
+            <label htmlFor="model-caCert" className="block text-xs text-fg-muted mb-1">{t('settings.llm.caCert')}</label>
+            <Textarea id="model-caCert"
               rows={5}
               className="font-mono"
               value={llmForm.caCert}
@@ -806,27 +894,26 @@ export default function SettingsPage() {
             />
             <p className="text-[11px] text-fg-muted mt-1">{t('settings.llm.caCert.hint')}</p>
           </div>
-        </div>
+        </details>
 
-        {/* 单价（估算任务费用用）：公共云服务与自建端点都适用；留空 = 不估算 */}
-        <div className="mt-4 rounded-lg border border-glass-border bg-bg-panel/30 p-4" data-testid="llm-pricing">
-          <p className="text-xs text-fg-primary mb-1">{t('settings.llm.pricing')}</p>
+        <details className="settings-extra" data-testid="llm-pricing">
+          <summary>{t('settings.llm.pricing')}</summary>
           <p className="text-[11px] text-fg-muted mb-3">{t('settings.llm.pricing.hint')}</p>
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
             <div>
-              <label className="block text-xs text-fg-muted mb-1">{t('settings.llm.pricingInput')}</label>
-              <Input type="number" min={0} step="any" value={llmForm.priceInput} onChange={e => setLlmForm(p => ({ ...p, priceInput: e.target.value }))} placeholder="0" />
+              <label htmlFor="model-pricingInput" className="block text-xs text-fg-muted mb-1">{t('settings.llm.pricingInput')}</label>
+              <Input id="model-pricingInput" type="number" min={0} step="any" value={llmForm.priceInput} onChange={e => setLlmForm(p => ({ ...p, priceInput: e.target.value }))} placeholder="0" />
             </div>
             <div>
-              <label className="block text-xs text-fg-muted mb-1">{t('settings.llm.pricingCached')}</label>
-              <Input type="number" min={0} step="any" value={llmForm.priceCached} onChange={e => setLlmForm(p => ({ ...p, priceCached: e.target.value }))} placeholder="0" />
+              <label htmlFor="model-pricingCached" className="block text-xs text-fg-muted mb-1">{t('settings.llm.pricingCached')}</label>
+              <Input id="model-pricingCached" type="number" min={0} step="any" value={llmForm.priceCached} onChange={e => setLlmForm(p => ({ ...p, priceCached: e.target.value }))} placeholder="0" />
             </div>
             <div>
-              <label className="block text-xs text-fg-muted mb-1">{t('settings.llm.pricingOutput')}</label>
-              <Input type="number" min={0} step="any" value={llmForm.priceOutput} onChange={e => setLlmForm(p => ({ ...p, priceOutput: e.target.value }))} placeholder="0" />
+              <label htmlFor="model-pricingOutput" className="block text-xs text-fg-muted mb-1">{t('settings.llm.pricingOutput')}</label>
+              <Input id="model-pricingOutput" type="number" min={0} step="any" value={llmForm.priceOutput} onChange={e => setLlmForm(p => ({ ...p, priceOutput: e.target.value }))} placeholder="0" />
             </div>
           </div>
-        </div>
+        </details>
 
         <div className="mt-4 flex items-center gap-4">
           <label className="text-sm text-fg-muted flex items-center gap-2 cursor-pointer">
@@ -841,13 +928,16 @@ export default function SettingsPage() {
         </div>
 
         <div className="mt-5 flex flex-wrap gap-2">
-          <Button variant="secondary" onClick={handleNewProfile}>{t('settings.llm.new')}</Button>
           <Button loading={saving} onClick={handleSaveLlm} icon={<Save className="w-4 h-4" />}>{t('settings.llm.save')}</Button>
-          <Button variant="ghost" disabled={!llmForm.profileId} onClick={handleActivateLlm}>{t('settings.llm.activate')}</Button>
-          <Button variant="danger" disabled={!llmForm.profileId} onClick={handleDeleteLlm}>{t('settings.llm.delete')}</Button>
+          <Button variant="secondary" onClick={handleNewProfile}>{t('settings.llm.new')}</Button>
+          <Button variant="ghost" disabled={!llmForm.profileId || selectedProfile?.isActive || saving} onClick={handleActivateLlm}>{t('settings.llm.activate')}</Button>
+          <Button variant="ghost" className="text-status-danger ml-auto" disabled={!llmForm.profileId || saving} onClick={handleDeleteLlm}>{t('settings.llm.delete')}</Button>
         </div>
-        {llmMessage && <p className="mt-3 text-sm text-fg-muted">{llmMessage}</p>}
+        </fieldset>
+        {llmMessage && <p role="status" className="mt-3 text-sm text-fg-muted">{llmMessage}</p>}
       </Card>
+      </section>
+      <section hidden={current !== 'profile'}>
 
       <Card className="mb-6">
         <div className="flex items-center justify-between mb-4">
@@ -855,10 +945,6 @@ export default function SettingsPage() {
             <User className="w-5 h-5" /> {t('settings.profile.title')}
           </h2>
           {profile && <Tag variant="info">v{profile.version}</Tag>}
-        </div>
-        {/* 画像演化提议（运行后蒸馏管线）— 增补点人审后并入 */}
-        <div className="mb-4">
-          <EvolutionProposals kinds={['profile_update', 'memory_rewrite']} />
         </div>
         <p className="text-xs text-fg-muted mb-4 -mt-2">{t('settings.profile.desc')}</p>
         <div className="flex items-center justify-between mb-4">
@@ -953,6 +1039,8 @@ export default function SettingsPage() {
         </div>
       </Card>
 
+      </section>
+      <section hidden={current !== 'workspaces'}>
       <Card className="mb-6">
         <h2 className="font-heading font-semibold text-fg-primary mb-1 flex items-center gap-2">
           <FolderOpen className="w-5 h-5" /> {t('settings.ws.title')}
@@ -1001,6 +1089,8 @@ export default function SettingsPage() {
         </div>
       </Card>
 
+      </section>
+      <section hidden={current !== 'memory'}>
       <Card className="mb-6">
         <h2 className="font-heading font-semibold text-fg-primary mb-1 flex items-center gap-2">
           <Brain className="w-5 h-5" /> {t('settings.memory.title')}
@@ -1175,6 +1265,8 @@ export default function SettingsPage() {
         </div>
       </Card>
 
+      </section>
+      <section hidden={current !== 'platform'}>
       <Card>
         <h2 className="font-heading font-semibold text-fg-primary mb-4">{t('settings.platform.title')}</h2>
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -1188,6 +1280,9 @@ export default function SettingsPage() {
           {identity && <ConfigItem label={t('settings.platform.process')} value={processText(identity, t)} />}
         </div>
       </Card>
+      </section>
+        </div>
+      </div>
     </div>
   );
 }

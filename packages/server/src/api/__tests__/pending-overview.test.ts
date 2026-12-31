@@ -51,6 +51,29 @@ afterAll(async () => {
   rmSync(tmp, { recursive: true, force: true, maxRetries: 5 });
 });
 
+it('超过一页的待办仍可找到，最近的普通任务不挤掉较早的审批和提问', async () => {
+  const { RunStore } = await import('../../store/run-store.js');
+  const store = new RunStore();
+  const local = Fastify();
+  registerRunRoutes(local as any, {
+    store, listPendingQuestions: engine.listPendingQuestions,
+    listPendingApprovals: (id: string) => id === 'r_wait' ? [{ approvalId: 'old', tool: 'fs_write' }] : [],
+  } as any);
+  try {
+    for (let i = 0; i < 230; i++) {
+      const id = i === 0 ? 'r_wait' : 'test-' + i;
+      store.insert({ id, mode: 'free', sessionId: 'many', goal: '确认写入' });
+      store.update(id, { status: i < 205 ? 'waiting_human' : 'completed' });
+    }
+    expect(store.list({ limit: 50 }).items.some(r => r.id === 'r_wait')).toBe(false);
+    expect(store.list({ status: 'waiting_human' }).total).toBe(205);
+    expect((await local.inject('/api/approvals/pending')).json().items).toMatchObject([
+      { approvalId: 'old', runId: 'r_wait', goal: '确认写入', sessionId: 'many' },
+    ]);
+    expect((await local.inject('/api/questions/pending')).json().items.map((q: any) => q.questionId)).toEqual(['q1', 'q2']);
+  } finally { await local.close(); store.deleteSession('many'); }
+});
+
 describe('GET /api/questions/pending', () => {
   it('只列"等你处理"的任务里还没答的问题，带着任务目标与会话；其它状态的任务里的不列', async () => {
     const r = await app.inject({ method: 'GET', url: '/api/questions/pending' });

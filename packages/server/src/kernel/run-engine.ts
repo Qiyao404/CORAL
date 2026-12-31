@@ -1,6 +1,6 @@
 import { AgentLoop, type ApprovalDecision, type LoopEvent, type LoopCheckpoint, type ModelSwitch } from './agent-loop.js';
 import type { ChatMessage, ChatRequest, ChatResponse } from '../providers/types.js';
-import { AUTOMATION_PREFIXES, RunStore, newRunId, type Run } from '../store/run-store.js';
+import { AUTOMATION_PREFIXES, RunStore, newRunId, type Run, type RunRequest } from '../store/run-store.js';
 import { RunEventStore } from '../store/run-event-store.js';
 import { CheckpointStore } from '../store/checkpoint-store.js';
 import { eventBus } from '../event/event-bus.js';
@@ -739,7 +739,7 @@ export class RunEngine {
   }
 
   /** 创建并异步执行一个 Free 模式 run */
-  startRun(input: StartRunInput): { runId: string; sessionId?: string } {
+  startRun(input: StartRunInput, request?: RunRequest): { runId: string; sessionId?: string } {
     // ESTOP 哨兵：拉闸期间拒绝一切新工作（在跑的不杀）
     if (isEstopped()) {
       throw new Error(`平台已暂停（ESTOP）：${estopReason()}。解除：coral resume 或删除 data/ESTOP 文件。`);
@@ -806,7 +806,7 @@ export class RunEngine {
       id: runId, goal, mode: 'free', sessionId, budget,
       ...(input.parentRunId ? { parentRunId: input.parentRunId, forkFromSeq: input.forkFromSeq } : {}),
       ...(workspace ? { workspaceId: workspace.id } : {}), // 终审 P2：fork 继承去单点（事件反查不再是唯一来源）
-    });
+    }, request);
     this.emitRunEvent(runId, 'run.created', {
       goal,
       sessionId,
@@ -1800,7 +1800,10 @@ export class RunEngine {
   // ─── M1-10：审批流（waiting_human → 人工决定 → 恢复）──────────────────
 
   /** alwaysAsk = "必须人工确认"的工具：不吃会话级放行规则，现场没人时即时落定 */
-  private pendingApprovals = new Map<string, { runId: string; tool: string; resolve: (v: ApprovalDecision) => void; alwaysAsk: boolean }>();
+  private pendingApprovals = new Map<string, {
+    runId: string; tool: string; resolve: (v: ApprovalDecision) => void; alwaysAsk: boolean;
+    input: Record<string, unknown>; diff: string | null; workspace?: string;
+  }>();
   /** 审批选择记忆（会话级 always）：key = workspaceId:toolName，命中即自动放行 */
   private sessionApprovalRules = new Set<string>();
 
@@ -1893,7 +1896,9 @@ export class RunEngine {
     });
 
     const decision = await new Promise<ApprovalDecision>(resolve => {
-      this.pendingApprovals.set(approvalId, { runId, tool: tool.name, resolve, alwaysAsk: Boolean(tool.alwaysConfirm) });
+      this.pendingApprovals.set(approvalId, {
+        runId, tool: tool.name, resolve, alwaysAsk: Boolean(tool.alwaysConfirm), input, diff, workspace: workspace?.name,
+      });
     });
 
     // 恢复（若已被取消等改写终态则保持终态）
@@ -1927,10 +1932,14 @@ export class RunEngine {
   }
 
   /** 某 run 的待审批列表（刷新页面后重取） */
-  listPendingApprovals(runId: string): Array<{ approvalId: string; tool: string }> {
+  listPendingApprovals(runId: string, details = false) {
     return [...this.pendingApprovals.entries()]
       .filter(([, p]) => p.runId === runId)
-      .map(([approvalId, p]) => ({ approvalId, tool: p.tool }));
+      .map(([approvalId, p]) => ({
+        approvalId, tool: p.tool,
+        ...((p.tool === 'fs_write' || p.tool === 'fs_edit') && typeof p.input?.path === 'string' ? { file: p.input.path } : {}),
+        ...(details ? { input: p.input, diff: p.diff, workspace: p.workspace } : {}),
+      }));
   }
 
   private rejectAllApprovals(runId: string): void {
