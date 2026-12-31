@@ -25,6 +25,8 @@ export interface TriggerAction {
    * 新消息投递到该会话——从其最近 checkpoint 续接上下文（cron 报告/巡检落同一对话线）。
    */
   sessionId?: string;
+  /** 从对话创建的独立计划，每次只带入确认过的要求。 */
+  freshSession?: boolean;
 }
 
 export interface ScheduleRow {
@@ -287,6 +289,10 @@ export class TriggerService {
     if (input.action.mode === 'graph' && !input.action.graph?.trim()) {
       return { ok: false, message: 'graph 模式需要 action.graph（YAML）' };
     }
+    if (input.action.freshSession && (input.kind !== 'cron' || input.action.mode !== 'free' ||
+      input.action.sessionId || input.action.workspaceId || input.action.freshSession !== true)) {
+      return { ok: false, message: '独立计划不支持绑定历史会话或工作区' };
+    }
     // 续写会话：sessionId 形如 sess_xxx（软校验 — 不存在时 fire 会开新对话线，创建期不阻断）
     if (input.action.sessionId && !/^[a-zA-Z0-9_-]{4,64}$/.test(input.action.sessionId)) {
       return { ok: false, message: 'action.sessionId 格式非法（4-64 位字母/数字/-/_）' };
@@ -306,6 +312,18 @@ export class TriggerService {
       input.kind === 'webhook' ? (input.echoWindowSec ?? DEFAULT_ECHO_WINDOW_SEC) : null
     );
     return { ok: true, message: `已创建 ${id}`, schedule: this.get(id)! };
+  }
+
+  /** 原位更新，保留启停、执行历史和防重叠用的上一轮编号。 */
+  editRepeat(id: string, name: string, spec: string, goal: string) {
+    const row = this.get(id);
+    if (!row || row.kind !== 'cron' || JSON.parse(row.action_json).freshSession !== true) return false;
+    const next = nextCronTime(spec);
+    if (!next || !name.trim() || !goal.trim()) return false;
+    const action: TriggerAction = { mode: 'free', goal: goal.trim(), freshSession: true };
+    stmt('UPDATE schedules SET name = ?, spec = ?, action_json = ?, next_fire_at = ?, updated_at = ? WHERE id = ?')
+      .run(name.trim(), spec, JSON.stringify(action), row.enabled ? next.toISOString() : null, nowIso(), id);
+    return true;
   }
 
   /** 改 web 钩子的两道护栏（B13）：补设 / 清掉密钥（null = 清掉）、改回声窗口（0 = 不抑制）。只对 webhook 有效 */
@@ -443,6 +461,7 @@ export class TriggerService {
       if (row.kind === 'webhook' && this.isEcho(row, goal)) {
         return this.skip(row, { message: '回声：窗口内已为完全相同的内容开过一轮（多半是自己触发的动作绕了回来），本次跳过', reason: 'TRIGGER_ECHO_SUPPRESSED' });
       }
+      if (action.freshSession) action.sessionId = 'sess_' + nanoid();
       const { runId } = await this.ctx.startRun({ ...action, goal }, vars);
       if (row.kind === 'webhook') this.lastWebhookGoal.set(row.id, { hash: goalFingerprint(goal), at: this.now() });
       const next = this.computeNext(row.kind, row.spec);

@@ -5,6 +5,7 @@ import { RunEventStore } from '../store/run-event-store.js';
 import { CheckpointStore } from '../store/checkpoint-store.js';
 import { eventBus } from '../event/event-bus.js';
 import { findUnresolvedToolCalls, outcomeUnknownPayload, type RedoSafety } from './unresolved-calls.js';
+import { answerRange, fileFormat, requestedFile } from '../services/answer-file.js';
 import { normalizeAnswerMode, applyAnswerModeTools, applyAnswerModeMaxSteps, answerModeExtraSystem } from './answer-mode.js';
 import { approvalAsText, questionAsText } from './plain-text-fallback.js';
 import { COMPRESSION_SUMMARY_OPTIONS, COMPRESSION_SUMMARY_SYSTEM } from './context-window.js';
@@ -12,6 +13,7 @@ import { createAbortController, abortTask, releaseAbortController } from '../ser
 import { platformConfig, PLATFORM_DEFAULT_BUDGET } from '../services/config.js';
 import { estimateCostUsd } from '../services/usage-cost.js';
 import type { LLMConfigProfile, TokenPricing } from '../types/index.js';
+import { withSkillCatalog } from '../tools/skill-catalog.js';
 import { createDefaultToolRegistry } from '../tools/registry.js';
 import { makeTodoTool } from '../tools/builtin/todo.js';
 import { makePastRunsTool } from '../tools/builtin/past-runs.js';
@@ -40,11 +42,12 @@ import { RunBudgetSettingsService } from '../services/run-budget-settings.js';
 import { evaluateDeterministic } from './self-eval.js';
 import { PersonalizationService } from '../services/personalization-service.js';
 import { WorkspaceService, type Workspace } from '../services/workspace-service.js';
+import { planTextEdits } from '../tools/builtin/fs.js';
 import { fsSearchTool } from '../tools/builtin/fs-search.js';
 import { docxTools } from '../tools/builtin/docx.js';
 import { unifiedDiff } from '../tools/diff.js';
 import { resolveWorkspacePath } from '../tools/workspace-path.js';
-import { readFileSync, existsSync } from 'fs';
+import { readFileSync, existsSync, statSync } from 'fs';
 import { readdir, stat, readFile } from 'fs/promises';
 import { join as pathJoin, relative, sep } from 'path';
 import { dirname as pathDirname } from 'path';
@@ -128,6 +131,25 @@ export interface RunEngineDeps {
   modelClientFor?: (profile: { profileId: string; model: string }) => RunEngineDeps['llm'];
 }
 
+const FS_WRITE = new Set(['fs_write', 'fs_edit', 'docx_write']);
+
+/** 人工同意只适用于打开审核时的文件。用元数据检查版本，避免整份读取大型二进制文件。 */
+function fileReviewGuard(workspace: Workspace, path: string) {
+  const revision = () => {
+    const target = resolveWorkspacePath(workspace.dir, path);
+    if (!target.ok) return null;
+    try {
+      const s = statSync(target.absPath, { bigint: true, throwIfNoEntry: false });
+      return s ? [s.dev, s.ino, s.size, s.mtimeNs, s.ctimeNs].join('/') : 'new';
+    } catch { return null; }
+  };
+  const initial = revision();
+  const unchanged = () => {
+    const current = new WorkspaceService().get(workspace.id);
+    return current?.dir === workspace.dir && current.permission === workspace.permission && initial !== null && revision() === initial;
+  };
+  return { unchanged, fileAction: !initial ? undefined : initial === 'new' ? 'create' : 'modify' };
+}
 const GOAL_LIMIT = 10_000;
 const MAX_STEPS_CAP = 100_000;
 // 无上限语义：数值 ≤0 视为无上限（存储仍存原值，进入循环前翻译为 Infinity）
@@ -1042,11 +1064,19 @@ export class RunEngine {
           + '。按任务需要优先读取这些文件，已核实内容未变时可复用分析。';
         input.extraSystem = [input.extraSystem, fileNote].filter(Boolean).join('\n\n');
       }
+      const fileName = requestedFile(taskGoal);
+      const fileHint = fileName && [
+        '用户需要可下载的文件。建议文件名 ' + JSON.stringify(fileName) + '，以用户实际要求为准。',
+        workspace && workspace.permission !== 'readonly' && !this.quickModeRuns.has(runId)
+          ? '请先核对目标是否已存在，整理好内容后用 fs_write 或 fs_edit 一次交付，避免反复改写。完成后只需简述结果，勿重复全文。'
+          : '请将完整文件放入唯一的、标注对应语言的代码块，程序会将其作为附件提供下载。网页需含完整的 html 根标签。不要声称已写入磁盘。',
+      ].join('');
+      if (fileHint) input.extraSystem = [input.extraSystem, fileHint].filter(Boolean).join('\n\n');
       // 快速模式：系统提示的最后追加那一段"怎么回答"的指令（放在调用方已有内容的最后，离"怎么回答"最近）
       input.extraSystem = answerModeExtraSystem(this.quickModeRuns.has(runId) ? 'quick' : 'detailed', input.extraSystem);
       if (signal.aborted) return;
       this.deps.runStore.update(runId, { status: 'running' });
-      this.emitRunEvent(runId, 'run.started', continuedFrom ? { continuedFrom } : {});
+      this.emitRunEvent(runId, 'run.started', { ...(continuedFrom ? { continuedFrom } : {}), ...(fileHint ? { fileHint, requestedFile: fileName } : {}) });
       this.runMeta.set(runId, { sessionId: input.sessionId ?? '', goal: input.goal });
 
       // 验证工程（B4 标准前置）：工作区交互 run 开工即预热验收清单（memoized —
@@ -1101,7 +1131,8 @@ export class RunEngine {
         }
       }
 
-      const { tools: allTools, team } = this.buildTools(runId, workspace, runLlm, input.sessionId, input.unattended === true);
+      const { tools: allTools, team } = this.buildTools(runId, workspace, runLlm, input.sessionId, input.unattended === true,
+        input.forkSystem ? undefined : [taskGoal, ...input.files ?? []].join(' '));
       // 快速模式：不给派工类工具（不派子代理、不开团队）；读类、检索类工具照常给——真需要查的时候还能查
       const quick = this.quickModeRuns.has(runId);
       const tools = applyAnswerModeTools(allTools, quick ? 'quick' : 'detailed');
@@ -1129,10 +1160,12 @@ export class RunEngine {
           ...(modelInfo.provider ? { provider: modelInfo.provider } : {}),
           ...(modelInfo.profileId ? { profileId: modelInfo.profileId } : {}),
         },
+        offeredSkills: tools.filter(t => t.source === 'skill' && t.showDefinition?.() !== false).map(t => t.name).sort(),
         skills: { fingerprint: this.deps.skillRegistry.fingerprint(), count: this.deps.skillRegistry.listAll().length },
       });
       // 来源任务里"结果未知"的调用（上个进程在工具调用中途消失 / 任务在工具执行中途被取消）：续跑时逐条点名
       const unknownCalls = continuedFrom ? this.unknownOutcomesOf(continuedFrom) : [];
+      const unwritten = new Map<string, string>();
       const loop = new AgentLoop(runLlm, {
         runId,
         agentId: 'main',
@@ -1182,7 +1215,15 @@ export class RunEngine {
           '若分阶段输出过进展，最终答复应整合已确认的结果和来源，形成一份完整、去重、无需翻阅进度的答案。',
           input.extraSystem,
         ].filter(Boolean).join('\n\n'),
-        onEvent: e => this.onLoopEvent(runId, e),
+        onEvent: e => {
+          // 模型的终答不能充当写入回执。只有同一路径的后续写入能消除该项失败。
+          const p = e.payload;
+          if (p?.path && FS_WRITE.has(p.tool)) {
+            if (e.type === 'tool.call_failed') unwritten.set(p.path, p.error?.code);
+            if (e.type === 'tool.call_completed') unwritten.delete(p.path);
+          }
+          this.onLoopEvent(runId, e);
+        },
         saveCheckpoint: cp => this.saveCheckpoint(runId, cp),
         evidenceStore: this.evidence,
         hooks: this.loopHooks,
@@ -1248,12 +1289,17 @@ export class RunEngine {
       // 网络不可用后的收尾（network_down）不是失败：回答是基于已核实内容写的、可续跑 → completed + end_reason
       const failed = result.status === 'failed' || result.status === 'stalled';
       const status = result.status === 'completed' || result.status === 'budget_exceeded' || result.status === 'network_down' ? 'completed' : 'failed';
+      const finalVerdict = this.verdictByRun.get(runId);
+      const needsFile = fileName && result.status === 'completed' && !this.events.listArtifacts(runId)
+        .some(e => fileFormat(e.payload.rel ?? '') === fileFormat(fileName));
+      const range = needsFile ? answerRange(fileName, result.finalContent) : undefined;
+      const endReason = result.status !== 'completed' ? result.status
+        : unwritten.size && [...unwritten.values()].every(code => code === 'APPROVAL_DENIED') ? 'write_declined'
+        : unwritten.size || (needsFile && !range) ? 'delivery_missing'
+        : finalVerdict && finalVerdict.totalCount > 0 && !finalVerdict.passed ? 'verification_failed'
+        : 'final_answer';
       this.deps.runStore.update(runId, {
-        status,
-        endReason: result.status === 'budget_exceeded' ? 'budget_exceeded'
-          : result.status === 'network_down' ? 'network_down'
-          : result.status === 'completed' ? 'final_answer'
-          : result.status,
+        status, endReason,
         finalContent: result.finalContent,
         tokensIn: totalTokensIn,
         tokensOut: totalTokensOut,
@@ -1261,6 +1307,7 @@ export class RunEngine {
         ...(failed ? { error: { message: result.error } } : {}),
       });
 
+      if (range) this.emitRunEvent(runId, 'artifact', { name: fileName, rel: fileName, action: 'download', ...range });
       if (result.status === 'budget_exceeded') {
         this.emitRunEvent(runId, 'run.budget_exceeded', { steps: result.steps, tokensIn: totalTokensIn, tokensOut: totalTokensOut });
       }
@@ -1272,7 +1319,6 @@ export class RunEngine {
       }
       // 验证工程（A2）：终态判决事件 — 带级别（4=全过带证据/3=全过部分不可验/2=有失败）、
       // 逐行结果（失败行可被人工采纳进 CHECKS.md）。未验证的 run 不发（UI 显示"未验证"）
-      const finalVerdict = this.verdictByRun.get(runId);
       if (result.status === 'completed' && result.finalContent.trim() && finalVerdict && finalVerdict.totalCount > 0) {
         this.emitRunEvent(runId, 'run.verified', {
           level: finalVerdict.level,
@@ -1302,7 +1348,7 @@ export class RunEngine {
         failed ? 'run.failed' : 'run.completed',
         failed
           ? { error: result.error }
-          : { finalContentPreview: result.finalContent.slice(0, 500), steps: result.steps, toolCalls: result.toolCalls, tokensIn: totalTokensIn, tokensOut: totalTokensOut }
+          : { endReason, finalContentPreview: result.finalContent.slice(0, 500), steps: result.steps, toolCalls: result.toolCalls, tokensIn: totalTokensIn, tokensOut: totalTokensOut }
       );
       // （记忆使用记账统一在 finally — 任何收尾路径都且只记一次，REG-29）
 
@@ -1663,7 +1709,7 @@ export class RunEngine {
    *  · ask（默认） → fs 全量（写改 approval）+ shell（如启用，approval）
    *  · auto        → fs 权限位提为 auto；shell 保持 approval（D13）
    *  注意：todo_write 的 emit 是构造时注入的闭包（不走 ctx.emit），必须显式路由到本 run 的事件流 */
-  private buildTools(runId: string, workspace: Workspace | null, llmOverride?: any, sessionId?: string, unattended = false): { tools: Tool[]; team: TeamService } {
+  private buildTools(runId: string, workspace: Workspace | null, llmOverride?: any, sessionId?: string, unattended = false, goal?: string): { tools: Tool[]; team: TeamService } {
     const registry = createDefaultToolRegistry({
       skillRegistry: this.deps.skillRegistry,
       skillExecutor: this.deps.skillExecutor,
@@ -1672,13 +1718,8 @@ export class RunEngine {
     });
     let tools = registry.list();
 
-    // M1-10：按权限档过滤/提升
+    // 只读工作区不向模型提供写工具。自动档也在调用时核对权限，避免旧任务绕过最新设置。
     const perm = workspace?.permission ?? null;
-    // auto 档提升范围：工作区内落盘工具（fs 写改 + docx 生成）。
-    // shell 不在此列 — D13 独立决策：即使 auto 档也每次审批
-    const FS_WRITE = new Set(['fs_write', 'fs_edit', 'docx_write']);
-    // D20/D11：fs_search 与 docx 工具仅在绑定工作区时可用
-    // （必须先加入再提升 — 否则 docx_write 的 auto 提升扫不到它）
     if (workspace) {
       tools.push(fsSearchTool);
       tools.push(...docxTools);
@@ -1689,9 +1730,6 @@ export class RunEngine {
       if (perm === 'readonly') return t.name === 'fs_list' || t.name === 'fs_read' || t.name === 'fs_search' || t.name === 'docx_read';
       return true;
     });
-    if (perm === 'auto') {
-      tools = tools.map(t => (FS_WRITE.has(t.name) ? withPermission(t, 'auto') : t));
-    }
 
     // M3-2：外部 MCP server 工具（失败隔离 — 未连上自然缺席；调用错误按工具结果返回）
     tools.push(...(this.deps.mcpTools?.() ?? []));
@@ -1794,7 +1832,7 @@ export class RunEngine {
       // 评测会话与无人值守（定时/触发）run：现场没有人 — 不挂起，直接返回"用户不可用"（REG-26）
       automationSession: this.isAutomationSession(sessionId) || unattended,
     });
-    return { tools: [...tools, askTool], team };
+    return { tools: withSkillCatalog([...tools, askTool], goal), team };
   }
 
   // ─── M1-10：审批流（waiting_human → 人工决定 → 恢复）──────────────────
@@ -1802,9 +1840,14 @@ export class RunEngine {
   /** alwaysAsk = "必须人工确认"的工具：不吃会话级放行规则，现场没人时即时落定 */
   private pendingApprovals = new Map<string, {
     runId: string; tool: string; resolve: (v: ApprovalDecision) => void; alwaysAsk: boolean;
-    input: Record<string, unknown>; diff: string | null; workspace?: string;
+    input: Record<string, unknown>; diff: string | null; workspace?: string; unchanged?: () => boolean;
   }>();
-  /** 审批选择记忆（会话级 always）：key = workspaceId:toolName，命中即自动放行 */
+  /** 未指定对话的旧调用沿用服务会话。普通对话之间不共享授权。 */
+  private sessionApprovalKey(runId: string, workspace: string, tool: string) {
+    const session = this.runMeta.get(runId)?.sessionId;
+    return session ? JSON.stringify([session, workspace, tool]) : `${workspace}:${tool}`;
+  }
+
   private sessionApprovalRules = new Set<string>();
 
   /** fs 工具的改动预览（diff 卡片数据）；其他工具返回 null */
@@ -1825,14 +1868,8 @@ export class RunEngine {
         if (!r.ok) return null;
         if (!existsSync(r.absPath)) return null;
         const before = readFileSync(r.absPath, 'utf-8');
-        const oldText = String(input?.old_text ?? '');
-        const newText = String(input?.new_text ?? '');
-        if (!oldText || !before.includes(oldText)) return null;
-        // 终审 P2：函数式替换 — new_text 含 $&/$`/$' 时字符串模式会静默改写内容
-        const after = input?.replace_all
-          ? before.split(oldText).join(newText)
-          : before.replace(oldText, () => newText);
-        return unifiedDiff(before, after, String(input?.path ?? ''));
+        const edit = planTextEdits(before, input);
+        return edit.data ? unifiedDiff(before, edit.data.after, String(input.path)) : null;
       }
     } catch {
       return null;
@@ -1850,13 +1887,25 @@ export class RunEngine {
     callId: string | undefined,
     workspace: Workspace | null
   ): Promise<ApprovalDecision> {
-    // 审批选择记忆：本服务会话内用户曾对同工作区同工具选过"总是允许" → 直接放行。
-    // "必须人工确认"的工具不吃这条规则 — 它每一次都要人点头
-    if (workspace && !tool.alwaysConfirm && this.sessionApprovalRules.has(`${workspace.id}:${tool.name}`)) {
+    // 按每次调用读取开关。开关变化不代替已经发出的人工确认。
+    const ws = new WorkspaceService();
+    const fileWrite = workspace && tool.source === 'builtin' && FS_WRITE.has(tool.name);
+    if (fileWrite) {
+      const current = ws.get(workspace.id);
+      if (!current || current.dir !== workspace.dir || current.permission !== workspace.permission || current.permission === 'readonly') {
+        return { approved: false, reason: '工作区或写入权限已变化，请按当前权限重新发起任务。' };
+      }
+      if (current.permission === 'auto' && !tool.alwaysConfirm) return { approved: true };
+    }
+    const globalFiles = fileWrite && ws.autoApproveFiles();
+    // 定时执行不能借用手动对话中的临时授权，即使特意续写同一条对话。
+    const sessionAllowed = workspace && !this.unattendedRuns.has(runId)
+      && this.sessionApprovalRules.has(this.sessionApprovalKey(runId, workspace.id, tool.name));
+    if (workspace && !tool.alwaysConfirm && (globalFiles || sessionAllowed)) {
       this.emitRunEvent(runId, 'tool.approval_auto', {
         tool: tool.name,
         ...(callId ? { callId } : {}),
-        rule: 'session_always',
+        rule: globalFiles ? 'global_files' : 'session_always',
         workspace: { id: workspace.id, name: workspace.name },
       });
       return { approved: true };
@@ -1876,6 +1925,8 @@ export class RunEngine {
     }
 
     const approvalId = nanoid(10);
+    const review = fileWrite
+      ? fileReviewGuard(workspace, String(input?.path ?? '')) : undefined;
     const diff = workspace ? this.previewDiff(tool.name, input, workspace.dir) : null;
 
     // P1: 只在 run 非终态时置 waiting_human（防止取消后的审批把状态复活）
@@ -1889,6 +1940,7 @@ export class RunEngine {
       ...(callId ? { callId } : {}),
       input,
       diff,
+      ...(review?.fileAction ? { fileAction: review.fileAction } : {}),
       ...(workspace ? { workspace: { id: workspace.id, name: workspace.name } } : {}),
       ...(tool.alwaysConfirm ? { alwaysConfirm: true } : {}),
       // 纯文本兜底（D3）：没有卡片界面的消费者直接显示这一段
@@ -1897,7 +1949,7 @@ export class RunEngine {
 
     const decision = await new Promise<ApprovalDecision>(resolve => {
       this.pendingApprovals.set(approvalId, {
-        runId, tool: tool.name, resolve, alwaysAsk: Boolean(tool.alwaysConfirm), input, diff, workspace: workspace?.name,
+        runId, tool: tool.name, resolve, alwaysAsk: Boolean(tool.alwaysConfirm), unchanged: review?.unchanged, input, diff, workspace: workspace?.name,
       });
     });
 
@@ -1911,14 +1963,18 @@ export class RunEngine {
   }
 
   /** API 调用：解决一个待审批（approved=true 放行 / false 拒绝，可带用户的说明；
-   *  scope='session' 额外记住"本服务会话内同工作区同工具总是允许" — 对"必须人工确认"的工具不记） */
-  resolveApproval(runId: string, approvalId: string, approved: boolean, scope?: 'once' | 'session', reason?: string): boolean {
+   *  scope='session' 额外记住"本对话内同工作区同工具总是允许" — 对"必须人工确认"的工具不记） */
+  resolveApproval(runId: string, approvalId: string, approved: boolean, scope?: 'once' | 'session', reason?: string): boolean | 'stale' {
     const pending = this.pendingApprovals.get(approvalId);
     if (!pending || pending.runId !== runId) return false;
     this.pendingApprovals.delete(approvalId);
+    if (approved && pending.unchanged && !pending.unchanged()) {
+      pending.resolve({ approved: false, reason: '审核期间原文件或工作区已变化。请重新读取并核对最新要求后再提交，不得沿用上次同意。' });
+      return 'stale';
+    }
     if (approved && scope === 'session' && !pending.alwaysAsk) {
       const run = this.deps.runStore.get(runId);
-      if (run?.workspace_id) this.sessionApprovalRules.add(`${run.workspace_id}:${pending.tool}`);
+      if (run?.workspace_id) this.sessionApprovalRules.add(this.sessionApprovalKey(runId, run.workspace_id, pending.tool));
     }
     pending.resolve({ approved, ...(reason ? { reason } : {}) });
     return true;
@@ -1937,7 +1993,7 @@ export class RunEngine {
       .filter(([, p]) => p.runId === runId)
       .map(([approvalId, p]) => ({
         approvalId, tool: p.tool,
-        ...((p.tool === 'fs_write' || p.tool === 'fs_edit') && typeof p.input?.path === 'string' ? { file: p.input.path } : {}),
+        ...(FS_WRITE.has(p.tool) && typeof p.input?.path === 'string' ? { file: p.input.path } : {}),
         ...(details ? { input: p.input, diff: p.diff, workspace: p.workspace } : {}),
       }));
   }
@@ -1988,9 +2044,4 @@ export class RunEngine {
     );
     return content;
   }
-}
-
-/** M1-10：权限位提升副本（fs_write/fs_edit 在 auto 档直接执行） */
-function withPermission(t: Tool, permission: ToolPermission): Tool {
-  return { ...t, permission };
 }

@@ -36,6 +36,14 @@ describe('parseDiffRows · 每一行是什么、在文件里是第几行', () =>
     ]);
   });
 
+  it('改动文本以两个减号或两个加号开头，也属于正文并分配行号', () => {
+    const rows = parseDiffRows('--- a/file\n+++ b/file\n@@ -1,1 +1,1 @@\n---old\n+++new');
+    expect(rows.slice(3)).toEqual([
+      { raw: '---old', kind: 'del', oldLine: 1, newLine: null },
+      { raw: '+++new', kind: 'add', oldLine: null, newLine: 1 },
+    ]);
+  });
+
   it('多个 hunk 各自从自己的 @@ 头重新数行号', () => {
     const two = ['@@ -1,2 +1,2 @@', ' a', '-b', '+B', '@@ -20,2 +30,2 @@', ' c', '+d', ' e'].join('\n');
     expect(parseDiffRows(two).map(r => [r.kind, r.newLine, r.oldLine])).toEqual([

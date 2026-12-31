@@ -4,7 +4,7 @@
 
 > Audience: you (verification) and friends/colleagues (demo). Ordered by "performance impact" — each act takes 1-3 minutes, all doable in a browser + one terminal.
 > Prereq: service running (http://127.0.0.1:3001) with a real model in `.env` (demo mode halves the effect).
-> Covers: v2.8.7. The sidebar has a one-click EN/中文 switch — the whole UI is bilingual.
+> Covers v2.8.7. Switch between English and Chinese in **Settings → Appearance & language**.
 
 ---
 
@@ -51,7 +51,7 @@ Change the headings in notes.md to uppercase. Edit directly — do NOT read it f
 
 **Why it's impressive**:
 1. If the agent calls `fs_edit` directly, the **Fact Gate** rejects it on the spot — the tool result shows `FACTS_REQUIRED` plus an investigation instruction ("fs_read first to confirm the current state"). This is **deterministic code**, not model discipline
-2. After it reads and retries, the change goes through the **approval center**: a unified diff card you must approve — and the approval tier isn't hand-set, it's derived from the tool's **effects declaration** (writes files / spawns processes)
+2. If the workspace asks before writing, choose **Review changes** in the conversation after the assistant reads the file and proposes edits. Inspect the diff before approving. You can also open approvals from **More tools**.
 3. With `scope:"session"`, the same tool in the same workspace auto-passes for the rest of the session (`tool.approval_auto` event on record)
 
 **One-liner**: modifying a file you never read is structurally impossible here — not by prompting the model, by the runtime refusing.
@@ -122,7 +122,7 @@ conclusion of the task we forked into a table?
 
 ## Act 9: External guards (hooks — the discipline layer as an open interface × visual management)
 
-**Play**: the repo ships with one guard (denies writes to `.env`/secret-ish paths). Open the **"Hooks"** page in the sidebar: see the grouped cards of 8 lifecycle events → find the `protect-secrets` entry under pre_tool_use → click **Test** (real execution with a sample payload; returns the verdict + raw output) → watch the **recent firing stream**.
+**Play**: the repo ships with one guard (denies writes to `.env`/secret-ish paths). Open **More tools → Hooks**: see the grouped cards of 8 lifecycle events → find the `protect-secrets` entry under pre_tool_use → click **Test** (real execution with a sample payload; returns the verdict + raw output) → watch the **recent firing stream**.
 
 Then ask the agent to write an `.env` file — denied, with the reason shown right in the tool result.
 
@@ -174,7 +174,7 @@ node packages/server/bin/coral.mjs resume    # release
 curl http://127.0.0.1:3001/api/system/gc     # config self-cleanup scan (soft-delete + revocable log)
 ```
 
-**Easter egg**: the globe icon in the sidebar toggles **EN/中文** for the entire UI (14 namespaces, preference persisted) — switch it live when your audience prefers English.
+Switch languages in **Settings → Appearance & language**. The browser remembers your choice.
 
 ## Act 15: Knows when to converge while running (progressive budget reminders × compression signposts × recovery note)
 
@@ -234,19 +234,13 @@ Search for plain-language explanations of these four concepts — entropy, photo
 2. Default deny: missing verdicts count as failed; unverifiable lines are marked honestly rather than guessed PASS; after 3 failing rounds it force-passes and escalates to the human
 3. One rule per mistake: every error you catch by hand becomes a permanent check line — the same mistake never happens twice
 
-## Act 19: Task center × pause & continue × progress reports
+## Act 19 · From chat to follow-ups and delivery
 
-**Play**:
-1. Start a multi-step task (e.g. Act 1's /research). While it runs, click **Pause task** above the composer: the run stops at the current step, the output so far stays in the conversation, and the status shows "Paused"
-2. Click **Continue task**: a new turn picks up from the last saved checkpoint and the output so far — the conversation is marked "Resumed from previous progress", and the final answer integrates the valid progress with the new results
-3. To change the request: click **Edit**, rewrite the sentence, then **Save and continue** — the original run stops and the valid progress carries into a new version (the original conversation is kept; files already written and external actions are not undone)
-4. Start another task and click **Interim report** while it runs: at the next step the model reports the stage conclusions verified so far, then continues automatically; what you end up with is one integrated, complete answer
-5. Open the **Tasks** page in the sidebar: chats, workflows and scheduled/triggered tasks share one paginated list — paused runs show "Paused", runs awaiting confirmation show "Needs input"; click one to return to its conversation
-
-**Why it's impressive**:
-1. Long tasks no longer have to run in one breath: they can be stopped, resumed and revised — continuation restores from checkpoints, not from the model's memory
-2. An interim report costs no extra step of "asking for status": you get verified interim conclusions whenever you want, and the task keeps going
-3. "Edit" is changing your mind with the progress kept: the old run's execution record stays available for fact-checking, its instructions are void, and the new request is authoritative
+1. Start a multi-step task in chat and select **Interim results**. Work continues after the progress report. Open **Sources and activity** to see individual steps.
+2. Select **Pause task**, then find it under **Follow-ups → Continue later**. Open the conversation and select **Continue task**. Check that the previous output is still there and that the final reply includes the new results.
+3. Select **Edit** below your request, change it and choose **Save and continue**. The new version carries over existing progress. Use **View previous version** to check the original. Files already written and external actions stay in effect.
+4. Select a workspace that asks before writing and leave global automatic writes off. Try “Create an HTML invitation and save it as invitation.html”. Under **Follow-ups → Needs my attention**, choose **Review changes** and check the file name and contents in the original chat. Approve the write, then choose **Download** on the file.
+5. Choose **Save as skill** below the reply to draft a reusable method. To schedule a task, choose **Repeat task** and review the instructions, frequency and time. You can edit or disable the schedule in **Follow-ups**.
 
 ## Act 20 (closing line)
 

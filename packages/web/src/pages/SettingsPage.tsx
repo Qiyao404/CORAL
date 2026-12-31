@@ -207,6 +207,9 @@ export default function SettingsPage() {
     }
   };
   // M1-10：工作区管理
+  const [fileApproval, setFileApproval] = useState<boolean>();
+  const [fileBusy, setFileBusy] = useState(false);
+  const [fileError, setFileError] = useState('');
   const [workspaces, setWorkspaces] = useState<Array<{ id: string; name: string; dir: string; permission: string }>>([]);
   const [activeWsId, setActiveWsId] = useState<string | null>(null);
   const [wsForm, setWsForm] = useState({ name: '', dir: '', permission: 'ask' });
@@ -281,7 +284,23 @@ export default function SettingsPage() {
       const res = await api.listWorkspaces();
       setWorkspaces(res.items ?? []);
       setActiveWsId(res.activeId ?? null);
-    } catch { /* 静默 */ }
+      setFileApproval(res.autoApproveFiles);
+      setFileError('');
+    } catch { setFileError(t('settings.ws.unavailable')); }
+  };
+  const changeFileApproval = async (value: boolean | { id: string; permission: string }) => {
+    setFileBusy(true);
+    setFileError('');
+    try {
+      if (typeof value === 'boolean') {
+        const result = await api.setFileApproval(value);
+        setFileApproval(result.autoApproveFiles);
+      } else {
+        const saved = await api.updateWorkspace(value.id, { permission: value.permission });
+        setWorkspaces(prev => prev.map(w => w.id === value.id ? saved : w));
+      }
+    } catch (err: any) { setFileError(err?.message || t('settings.ws.unavailable')); }
+    finally { setFileBusy(false); }
   };
   const handleCreateWorkspace = async () => {
     setWsMessage('');
@@ -1049,42 +1068,59 @@ export default function SettingsPage() {
           {t('settings.ws.desc')}
         </p>
 
+        <div className="file-permission">
+          <label>
+            <span>{t('settings.ws.allowFiles')}</span>
+            <input type="checkbox" role="switch" aria-label={t('settings.ws.allowFiles')} checked={fileApproval === true}
+              disabled={fileBusy || fileApproval === undefined} onChange={e => changeFileApproval(e.target.checked)} />
+          </label>
+          <p>{t('settings.ws.allowFilesScope')} {t('settings.ws.allowFilesOff')}</p>
+          {fileError && <p role="alert">{fileError} <button onClick={loadWorkspaces}>{t('tasks.retry')}</button></p>}
+        </div>
         {workspaces.length > 0 && (
           <div className="space-y-1.5 mb-4">
             {workspaces.map(w => (
-              <div key={w.id} className={`flex items-center gap-2 p-2.5 rounded-lg border text-xs ${activeWsId === w.id ? 'border-brand/40 bg-brand-soft' : 'border-glass-border bg-bg-panel/40'}`}>
-                <FolderOpen className="w-4 h-4 text-brand shrink-0" />
-                <span className="font-medium text-fg-primary">{w.name}</span>
-                <code className="text-fg-muted truncate flex-1">{w.dir}</code>
-                <Tag variant={w.permission === 'readonly' ? 'default' : w.permission === 'auto' ? 'warn' : 'info'}>{w.permission}</Tag>
+              <div key={w.id} className="permission-row">
+                <FolderOpen size={18} />
+                <div className="min-w-0 flex-1">
+                  <p className="font-medium text-fg-primary truncate" title={w.name}>{w.name}</p>
+                  <code className="block text-fg-muted truncate" title={w.dir}>{w.dir}</code>
+                </div>
+                <Select data-permission={w.id} aria-label={w.name + ' · ' + t('chat.permissionTitle')}
+                  value={w.permission} disabled={fileBusy}
+                  onChange={e => changeFileApproval({ id: w.id, permission: e.target.value })}>
+                  <option value="ask">{t(fileApproval ? 'chat.autoGlobal' : 'chat.permAsk')}</option>
+                  <option value="readonly">{t('chat.permReadonly')}</option>
+                  <option value="auto">{t('chat.permAuto')}</option>
+                </Select>
                 {activeWsId === w.id ? <Tag variant="success">{t('settings.ws.current')}</Tag>
                   : <Button size="sm" variant="ghost" onClick={() => handleActivateWorkspace(w.id)}>{t('settings.ws.setCurrent')}</Button>}
-                <button className="text-fg-disabled hover:text-status-danger cursor-pointer" onClick={() => handleDeleteWorkspace(w.id)}><X className="w-3.5 h-3.5" /></button>
+                <button className="chat-icon" disabled={fileBusy} aria-label={t('settings.ws.unbind', { name: w.name })} onClick={() => handleDeleteWorkspace(w.id)}><X className="w-3.5 h-3.5" /></button>
               </div>
             ))}
           </div>
         )}
 
-        <div className="grid grid-cols-1 md:grid-cols-4 gap-3 items-end">
-          <div>
+        <div className="grid grid-cols-1 md:grid-cols-[1fr_2fr_auto] gap-3 items-end">
+          <div className="min-w-0">
             <label className="block text-xs text-fg-muted mb-1">{t('settings.ws.name')}</label>
             <Input value={wsForm.name} onChange={e => setWsForm(f => ({ ...f, name: e.target.value }))} placeholder={t('settings.ws.namePlaceholder')} />
           </div>
-          <div className="md:col-span-2">
+          <div className="min-w-0">
             <label className="block text-xs text-fg-muted mb-1">{t('settings.ws.dir')}</label>
-            <Input value={wsForm.dir} onChange={e => setWsForm(f => ({ ...f, dir: e.target.value }))} placeholder="D:\\projects\\my-notes" />
+            <Input value={wsForm.dir} onChange={e => setWsForm(f => ({ ...f, dir: e.target.value }))} placeholder={t('chat.workspacePath')} />
           </div>
           <div>
             <label className="block text-xs text-fg-muted mb-1">{t('settings.ws.permission')}</label>
-            <Select value={wsForm.permission} onChange={e => setWsForm(f => ({ ...f, permission: e.target.value }))}>
-              <option value="ask">{t('settings.ws.permAsk')}</option>
+            <Select aria-label={t('settings.ws.permission')} value={wsForm.permission} onChange={e => setWsForm(f => ({ ...f, permission: e.target.value }))}>
+              <option value="ask">{t(fileApproval ? 'chat.autoGlobal' : 'settings.ws.permAsk')}</option>
               <option value="readonly">{t('settings.ws.permReadonly')}</option>
               <option value="auto">{t('settings.ws.permAuto')}</option>
             </Select>
           </div>
         </div>
         <div className="mt-3 flex items-center gap-3">
-          <Button onClick={handleCreateWorkspace} icon={<Plus className="w-4 h-4" />}>{t('settings.ws.create')}</Button>
+          <Button onClick={handleCreateWorkspace} disabled={!wsForm.name.trim() || !wsForm.dir.trim()} icon={<Plus className="w-4 h-4" />}>{t('settings.ws.create')}</Button>
           {wsMessage && <p className="text-xs text-fg-muted">{wsMessage}</p>}
         </div>
       </Card>

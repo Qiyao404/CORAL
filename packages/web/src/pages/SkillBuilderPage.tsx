@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { useNavigate, useParams } from 'react-router-dom';
+import { useLocation, useNavigate, useParams } from 'react-router-dom';
 import {
   ArrowLeft, Send, Mic, MicOff, CheckCircle2, Eye, Code2, Loader2,
   FileCode2, AlertTriangle, ChevronDown, ChevronRight,
@@ -42,7 +42,10 @@ export default function SkillBuilderPage() {
   const [showPreview, setShowPreview] = useState(false);
   const [scriptOpen, setScriptOpen] = useState(true);
 
+  const { state, key } = useLocation();
   const [input, setInput] = useState('');
+  const request = useRef(0);
+  const canSend = !urlSessionId || sessionId === urlSessionId;
   const [sending, setSending] = useState(false);
   const [committing, setCommitting] = useState(false);
   const [error, setError] = useState('');
@@ -72,28 +75,36 @@ export default function SkillBuilderPage() {
     if (urlSessionId && sessionId === urlSessionId) return;
     let current = true;
     setSessionId(undefined);
+    if (!urlSessionId) {
+      setDraft({});
+      setFilled([]);
+      setConversation([{ role: 'assistant', content: t('skillbuilder.welcomeMessage'), timestamp: new Date().toISOString() }]);
+      setInput(typeof state?.method === 'string' ? state.method : '');
+      setError('');
+      return;
+    }
     setError('');
     const load = async () => {
       if (!current) return;
       try {
-        const s = urlSessionId ? await api.getBuilderSession(urlSessionId) : await api.createBuilderSession();
+        const s = await api.getBuilderSession(urlSessionId);
         if (!current) return;
-        const id = urlSessionId ?? s.sessionId;
-        setSessionId(id);
+        setSessionId(urlSessionId);
         setDraft(s.draft || {});
         setFilled(s.draftFilledFields || []);
         setPending(s.pendingFields || []);
         setConversation(s.conversation?.length ? s.conversation : [{
           role: 'assistant', content: t('skillbuilder.welcomeMessage'), timestamp: new Date().toISOString(),
         }]);
-        if (!urlSessionId) navigate('/skill-builder/' + encodeURIComponent(id), { replace: true });
       } catch (err: any) {
-        if (current) setError(t(urlSessionId ? 'skillbuilder.readFailed' : 'skillbuilder.createSessionFailed') + ' ' + err.message);
+        if (current) setError(t('skillbuilder.readFailed') + ' ' + err.message);
       }
     };
     queueMicrotask(load);
     return () => { current = false; };
-  }, [urlSessionId, retry]);
+  }, [urlSessionId, retry, key]);
+
+  useEffect(() => () => { request.current++; }, [key]);
 
   useEffect(() => {
     const el = conversationRef.current;
@@ -101,23 +112,31 @@ export default function SkillBuilderPage() {
   }, [conversation, sending]);
 
   const send = async () => {
-    if (!input.trim() || sending || committing || !sessionId) return;
+    if (!input.trim() || sending || committing || !canSend) return;
+    const token = ++request.current;
     const text = input.trim();
     follow.current = true;
     setSending(true);
     setError('');
     try {
-      const res = await api.sendBuilderMessage(sessionId, text);
+      // 首次发送才持久化。请求未送达时保留同一编号和输入，避免反复创建空白草稿。
+      const id = sessionId ?? (await api.createBuilderSession()).sessionId;
+      if (request.current !== token) return;
+      if (!id) throw new Error(t('skillbuilder.createSessionFailed'));
+      setSessionId(id);
+      const res = await api.sendBuilderMessage(id, text);
+      if (request.current !== token) return;
       setInput(value => value.trim() === text ? '' : value);
       setConversation(res.conversation || []);
       setDraft(res.draft || {});
       setFilled(res.draftFilledFields || []);
       setPending(res.pendingFields || []);
       setReadyToPreview(Boolean(res.readyToPreview));
+      if (!urlSessionId) navigate('/skill-builder/' + encodeURIComponent(id), { replace: true });
     } catch (err: any) {
-      setError(err.message || t('skillbuilder.sendFailed'));
+      if (request.current === token) setError(err.message || t('skillbuilder.sendFailed'));
     } finally {
-      setSending(false);
+      if (request.current === token) setSending(false);
     }
   };
 
@@ -214,16 +233,16 @@ export default function SkillBuilderPage() {
       </div>
 
       <div className="mb-5 flex flex-wrap gap-x-5 gap-y-2 items-center text-[13px] text-fg-muted" role="status">
-        {sessionId && <span>{t('skillbuilder.requiredFields', {
+        {canSend && <span>{t('skillbuilder.requiredFields', {
           filled: Object.keys(fields).filter(complete).length, total: Object.keys(fields).length,
         })}</span>}
-        {sessionId && Object.entries(fields).map(([key, label]) => (
+        {canSend && Object.entries(fields).map(([key, label]) => (
           <span key={key} className="flex items-center gap-1.5">
             {complete(key) ? <CheckCircle2 className="w-3.5 h-3.5 text-status-success" /> : <span className="w-3 h-3 border border-fg-muted/45 rounded-full" />}
             {t(label)}
           </span>
         ))}
-        {!sessionId && !error && <span>{t('app.loading')}</span>}
+        {!canSend && !error && <span>{t('app.loading')}</span>}
       </div>
 
       <div className="flex-1 grid grid-cols-2 gap-4 min-h-0">
@@ -261,7 +280,7 @@ export default function SkillBuilderPage() {
           </div>
           <div className="builder-compose">
             <Textarea
-              rows={2}
+              rows={!sessionId && state?.method ? 5 : 2}
               value={input}
               onChange={e => setInput(e.target.value)}
               onKeyDown={e => {
@@ -284,7 +303,7 @@ export default function SkillBuilderPage() {
                 {listening ? t('skillbuilder.stopVoice') : t('skillbuilder.voice')}
               </Button>
             )}
-            <Button onClick={send} disabled={!sessionId || committing || !input.trim()} loading={sending} icon={<Send className="w-4 h-4" />}>{t('skillbuilder.send')}</Button>
+            <Button onClick={send} disabled={!canSend || committing || !input.trim()} loading={sending} icon={<Send className="w-4 h-4" />}>{t('skillbuilder.send')}</Button>
           </div>
         </Card>
 
@@ -359,7 +378,7 @@ export default function SkillBuilderPage() {
       {error && (
         <div className="work-error" role="alert">
           {error}
-          {!sessionId && <button onClick={() => setRetry(n => n + 1)}>{t('tasks.retry')}</button>}
+          {!canSend && <button onClick={() => setRetry(n => n + 1)}>{t('tasks.retry')}</button>}
         </div>
       )}
 

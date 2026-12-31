@@ -2,6 +2,7 @@ import React from 'react';
 import ReactDOM from 'react-dom/client';
 import App from './App';
 import './index.css';
+import './desk.css';
 import { bootstrapTheme, ThemeProvider } from './contexts/ThemeContext';
 import { I18nProvider } from './i18n';
 

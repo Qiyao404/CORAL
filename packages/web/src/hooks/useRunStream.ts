@@ -199,7 +199,7 @@ export function deriveRunView(events: RunEventItem[], snapshot?: { status: strin
     evidence?: { id: string; chars: number };
   }> = [];
   /** alwaysConfirm = 必须人工确认的审批（每次都要用户本人批准，不吃"总是允许"） */
-  const pendingApprovals: Array<{ approvalId: string; callId?: string; tool: string; diff: string | null; input: any; alwaysConfirm?: boolean }> = [];
+  const pendingApprovals: Array<{ approvalId: string; callId?: string; tool: string; diff: string | null; input: any; alwaysConfirm?: boolean; workspaceName?: string; fileAction?: 'create' | 'modify' }> = [];
   let finalContent: string | null = null;
   // 归档后可能只剩运行记录；有终态事件时仍由下方的事件覆盖。
   let runStatus: string | null = snapshot && ['completed', 'failed', 'cancelled'].includes(snapshot.status) ? snapshot.status : null;
@@ -260,7 +260,9 @@ export function deriveRunView(events: RunEventItem[], snapshot?: { status: strin
         break;
       }
       case 'tool.approval_required':
-        pendingApprovals.push({ approvalId: p.approvalId, ...(p.callId ? { callId: p.callId } : {}), tool: p.tool, diff: p.diff ?? null, input: p.input, ...(p.alwaysConfirm ? { alwaysConfirm: true } : {}) });
+        pendingApprovals.push({ approvalId: p.approvalId, ...(p.callId ? { callId: p.callId } : {}), tool: p.tool, diff: p.diff ?? null, input: p.input,
+          ...(p.fileAction ? { fileAction: p.fileAction } : {}), ...(p.workspace?.name ? { workspaceName: p.workspace.name } : {}),
+          ...(p.alwaysConfirm ? { alwaysConfirm: true } : {}) });
         break;
       case 'tool.approval_resolved': {
         const idx = pendingApprovals.findIndex(a => a.approvalId === p.approvalId);
@@ -271,7 +273,8 @@ export function deriveRunView(events: RunEventItem[], snapshot?: { status: strin
         runStatus = 'completed';
         endReason = events.some(e => e.type === 'run.budget_exceeded') ? 'budget_exceeded'
           : events.some(e => e.type === 'run.network_down') ? 'network_down'
-          : 'final_answer';
+          : events.some(e => e.type === 'run.verified' && e.payload?.passed === false && e.payload?.totalCount > 0) ? 'verification_failed'
+          : typeof p.endReason === 'string' ? p.endReason : (endReason ?? 'final_answer');
         if (typeof p.finalContentPreview === 'string') finalContent = p.finalContentPreview;
         break;
       case 'run.failed': {

@@ -130,7 +130,7 @@ it('统计不可用时仍能打开最近任务，待办仍然独立取数', asyn
   expect(el.querySelector('[data-testid="pending-partial"]')).toBeTruthy();
 });
 
-it('侧栏按执行中的任务数统计，重连后忽略旧连接的关闭和迟到响应', async () => {
+it('仅订阅状态，重连后忽略过期连接的事件，聊天侧栏不拉取整站统计', async () => {
   vi.useFakeTimers();
   const sockets: any[] = [];
   vi.stubGlobal('WebSocket', class {
@@ -138,12 +138,9 @@ it('侧栏按执行中的任务数统计，重连后忽略旧连接的关闭和�
     close() {}
   });
   listTasks.mockResolvedValue({ total: 0, items: [] });
-  let finish!: (value: any) => void;
-  stats.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
-  stats.mockResolvedValueOnce({ tasks: { byStatus: { planning: 1, executing: 2, completed: 6 } } });
   function Counter() {
-    const { runningTasks, wsConnected, revision } = useGlobalStream();
-    return <MemoryRouter><span data-count>{String(wsConnected)}/{runningTasks}</span><TasksPage revision={revision} /></MemoryRouter>;
+    const { wsConnected, revision } = useGlobalStream();
+    return <MemoryRouter><span data-count>{String(wsConnected)}/{revision}</span><TasksPage revision={revision} /></MemoryRouter>;
   }
   await act(async () => root.render(<Counter />));
   expect(sockets[0].url).toMatch(/\/ws\/events\?scope=tasks$/);
@@ -152,17 +149,20 @@ it('侧栏按执行中的任务数统计，重连后忽略旧连接的关闭和�
   await act(async () => { await vi.advanceTimersByTimeAsync(3000); });
   expect(sockets).toHaveLength(2);
   await act(async () => sockets[1].onopen());
-  await act(async () => finish({ tasks: { byStatus: { executing: 120 } } }));
-  expect(el.querySelector('[data-count]')?.textContent).toBe('true/3');
+  await act(async () => {
+    sockets[0].onclose();
+    sockets[0].onmessage({ data: JSON.stringify({ type: 'run.completed' }) });
+    await vi.advanceTimersByTimeAsync(500);
+  });
+  expect(el.querySelector('[data-count]')?.textContent).toBe('true/1');
   expect(listTasks).toHaveBeenCalled();
   listTasks.mockClear();
   listTasks.mockResolvedValue({ total: 1, items: [{ taskId: 'r', status: 'completed', goal: '更新后的任务' }] });
-  stats.mockResolvedValueOnce({ tasks: { byStatus: { executing: 2 } } });
   await act(async () => {
     for (const type of ['run.completed', 'loop.delta', 'loop.delta']) sockets[1].onmessage({ data: JSON.stringify({ type, taskId: 'r' }) });
     await vi.advanceTimersByTimeAsync(500);
   });
-  expect(stats).toHaveBeenCalledTimes(3);
+  expect(stats).not.toHaveBeenCalled();
   expect(el.querySelector('[data-count]')?.textContent).toBe('true/2');
   expect(listTasks).toHaveBeenCalledOnce();
   expect(el.textContent).toContain('更新后的任务');

@@ -163,7 +163,7 @@ export const fsEditTool: Tool = {
   name: 'fs_edit',
   description:
     'Edit a UTF-8 text file in the bound workspace by replacing an exact text snippet. ' +
-    'old_text must appear exactly once unless replace_all=true. Returns a unified diff.',
+    'old_text must appear exactly once unless replace_all=true. Combine independent edits to this original version in additional_edits for a single review. Returns a unified diff.',
   inputSchema: {
     type: 'object',
     required: ['path', 'old_text', 'new_text'],
@@ -172,6 +172,8 @@ export const fsEditTool: Tool = {
       old_text: { type: 'string', description: 'Exact text to find' },
       new_text: { type: 'string', description: 'Replacement text' },
       replace_all: { type: 'boolean', description: 'Replace every occurrence (default false)' },
+      additional_edits: { type: 'array', items: { type: 'object', required: ['old_text', 'new_text'],
+        properties: { old_text: { type: 'string' }, new_text: { type: 'string' } } } },
     },
   },
   source: 'builtin',
@@ -179,28 +181,14 @@ export const fsEditTool: Tool = {
   effects: { writesFilesystem: true, idempotent: false }, // 替换过一次 old_text 就不在了：结果未知时必须先核对（B5）
 
   async invoke(input: any, ctx): Promise<ToolResult> {
-    if (typeof input?.old_text !== 'string' || typeof input?.new_text !== 'string') {
-      return toolError('BAD_INPUT', 'old_text / new_text 必须为字符串');
-    }
-    if (input.old_text === '') {
-      return toolError('BAD_INPUT', 'old_text 不能为空');
-    }
     const r = resolveWorkspacePath(ctx.workspaceDir, String(input?.path ?? ''));
-        if (!r.ok) return toolError(r.code, r.message);
+    if (!r.ok) return toolError(r.code, r.message);
     if (!existsFile(r.absPath)) return toolError('FILE_NOT_FOUND', `文件不存在: ${input?.path}`);
 
     const before = readFileSync(r.absPath, 'utf-8');
-    const count = countOccurrences(before, input.old_text);
-    if (count === 0) {
-      return toolError('MATCH_NOT_FOUND', 'old_text 在文件中未找到（须完全一致，含缩进与换行）');
-    }
-    if (count > 1 && !input?.replace_all) {
-      return toolError('MATCH_AMBIGUOUS', `old_text 出现 ${count} 次：请提供更长且唯一的片段，或设 replace_all=true`);
-    }
-
-    const after = input.replace_all
-      ? before.split(input.old_text).join(input.new_text)
-      : before.replace(input.old_text, input.new_text);
+    const edit = planTextEdits(before, input);
+    if (!edit.ok || !edit.data) return edit;
+    const { after, count } = edit.data;
     writeFileSync(r.absPath, after, 'utf-8');
 
     // 产物事件（修改也计入 — UI 的"本次产出文件"清单含改动）
@@ -211,21 +199,37 @@ export const fsEditTool: Tool = {
 
     return toolOk({
       path: String(input?.path),
-      replacements: input.replace_all ? count : 1,
+      replacements: count,
       diff: unifiedDiff(before, after, String(input.path)),
-    }, `编辑 ${String(input?.path)}：替换 ${input.replace_all ? count : 1} 处`);
+    }, `编辑 ${String(input?.path)}：替换 ${count} 处`);
   },
 };
 
-function countOccurrences(haystack: string, needle: string): number {
-  if (!needle) return 0;
-  let count = 0;
-  let idx = haystack.indexOf(needle);
-  while (idx !== -1) {
-    count++;
-    idx = haystack.indexOf(needle, idx + needle.length);
+/** 预览和写入共用。所有位置均以原文为准，重叠或依赖上次修改的片段必须分开确认。 */
+export function planTextEdits(before: string, input: any): ToolResult<{ after: string; count: number }> {
+  const extra = input?.additional_edits ?? [];
+  if (!Array.isArray(extra)) return toolError('BAD_INPUT', 'additional_edits 必须是数组');
+  const changes: Array<{ start: number; end: number; text: string }> = [];
+  for (const edit of [input, ...extra]) {
+    const old = edit?.old_text;
+    if (typeof old !== 'string' || !old || typeof edit.new_text !== 'string') return toolError('BAD_INPUT', '替换须提供非空 old_text 和字符串 new_text');
+    const first = before.indexOf(old);
+    if (first < 0) return toolError('MATCH_NOT_FOUND', 'old_text 在文件中未找到（须完全一致，含缩进与换行）');
+    if (edit === input && edit.replace_all) {
+      if (extra.length) return toolError('BAD_INPUT', '批量替换和多处独立替换需分开提交');
+      const parts = before.split(old);
+      return toolOk({ after: parts.join(edit.new_text), count: parts.length - 1 });
+    }
+    if (before.indexOf(old, first + old.length) >= 0) return toolError('MATCH_AMBIGUOUS', 'old_text 不唯一，请提供更长且唯一的片段，或设 replace_all=true');
+    changes.push({ start: first, end: first + old.length, text: edit.new_text });
   }
-  return count;
+  let after = '', cursor = 0;
+  for (const { start, end, text } of changes.sort((a, b) => a.start - b.start)) {
+    if (start < cursor) return toolError('MATCH_AMBIGUOUS', '多处修改范围重叠，请先合并为一个片段');
+    after += before.slice(cursor, start) + text;
+    cursor = end;
+  }
+  return toolOk({ after: after + before.slice(cursor), count: changes.length });
 }
 
 function existsFile(p: string): boolean {

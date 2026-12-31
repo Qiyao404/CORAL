@@ -8,14 +8,21 @@ import { WorkspaceService } from '../services/workspace-service.js';
 export function registerWorkspaceRoutes(app: FastifyInstance): void {
   const service = new WorkspaceService();
 
-  app.get('/api/workspaces', async () => service.list());
+  app.get('/api/workspaces', async () => ({ ...service.list(), autoApproveFiles: service.autoApproveFiles() }));
+
+  app.put('/api/settings/file-approval', async (request, reply) => {
+    const enabled = (request.body as { autoApproveFiles?: unknown } | null)?.autoApproveFiles;
+    if (typeof enabled !== 'boolean') return reply.status(400).send({ error: 'autoApproveFiles 须为布尔值' });
+    service.setAutoApproveFiles(enabled);
+    return { autoApproveFiles: service.autoApproveFiles() };
+  });
 
   app.post('/api/workspaces', async (request, reply) => {
     const body = (request.body || {}) as { name?: string; dir?: string; permission?: string };
     try {
       const ws = service.create({
         name: String(body.name ?? ''),
-        dir: String(body.dir ?? ''),
+        dir: body.dir ?? '',
         permission: body.permission as any,
       });
       return reply.status(201).send(ws);

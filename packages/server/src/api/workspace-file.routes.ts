@@ -1,6 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { writeFileSync, mkdirSync, readdirSync, statSync, existsSync, readFileSync, openSync, readSync, closeSync, fstatSync, createReadStream } from 'fs';
 import { join } from 'path';
+import { attachmentDisposition } from './download.js';
 import { WorkspaceService } from '../services/workspace-service.js';
 import { resolveWorkspacePath } from '../tools/workspace-path.js';
 import { extractDocxText } from '../tools/builtin/docx.js';
@@ -56,7 +57,7 @@ export function registerWorkspaceFileRoutes(
     const ws = workspaceService.get(id);
     if (!ws) return reply.status(404).send({ error: '工作区不存在' });
 
-    const body = (request.body || {}) as { path?: string; content?: string; encoding?: string };
+    const body = (request.body || {}) as { path?: string; content?: string; encoding?: string; createOnly?: boolean };
     const relPath = String(body.path ?? '').trim();
     const content = typeof body.content === 'string' ? body.content : '';
 
@@ -82,13 +83,14 @@ export function registerWorkspaceFileRoutes(
     try {
       const parent = r.absPath.replace(/[/\\][^/\\]+$/, '') || r.absPath;
       mkdirSync(parent, { recursive: true });
-      writeFileSync(r.absPath, content, isB64 ? ('base64' as any) : 'utf-8');
+      writeFileSync(r.absPath, content, { encoding: isB64 ? 'base64' : 'utf-8', flag: body.createOnly === true ? 'wx' : 'w' });
       return reply.status(201).send({
         written: relPath.replace(/\\/g, '/'),
         bytes: byteLen,
         binary: isB64,
       });
     } catch (err: any) {
+      if (err?.code === 'EEXIST') return reply.status(409).send({ error: '文件已存在，请改名后上传，或用 @ 引用工作区中的文件' });
       return reply.status(500).send({ error: `写入失败: ${err?.message ?? err}` });
     }
   });
@@ -161,12 +163,14 @@ app.get('/api/workspaces/:id/preview', async (request, reply) => {
   const ext = extOf(relPath);
   const size = statSync(r.absPath).size;
 
+  const rawUrl = `/api/workspaces/${encodeURIComponent(id)}/raw?path=${encodeURIComponent(relPath)}`;
+  const file = { name: relPath.split(/[\\/]/).pop(), size, rawUrl };
   // 文本类：直接回内容（docx 走 python 提取全文文本）
   if (TEXT_EXTS.has(ext)) {
     const head = readTextHead(r.absPath, MAX_PREVIEW_READ_BYTES); // 只读开头，不整文件入内存
     const clipped = head.text.length > MAX_PREVIEW_TEXT;
     return {
-      kind: 'text', name: relPath.split(/[\/]/).pop(), size,
+      kind: 'text', ...file,
       content: clipped ? head.text.slice(0, MAX_PREVIEW_TEXT) + '\n\n[...预览截断，全文请下载]' : head.text,
       truncated: head.truncated || clipped,
       ...(head.truncated || clipped ? { note: `文件较大（${formatSize(size)}），预览只显示开头部分；完整内容请下载后查看` } : {}),
@@ -175,18 +179,18 @@ app.get('/api/workspaces/:id/preview', async (request, reply) => {
   if (ext === 'docx') {
     const text = extractDocxText(r.absPath);
     if (text === null) {
-      return { kind: 'binary', name: relPath.split(/[\/]/).pop(), size, note: 'docx 文本提取不可用（需要 Python）— 可下载后用 Word 打开' };
+      return { kind: 'binary', ...file, note: 'docx 文本提取不可用（需要 Python）— 可下载后用 Word 打开' };
     }
     return {
-      kind: 'text', name: relPath.split(/[\/]/).pop(), size,
+      kind: 'text', ...file,
       content: text.length > MAX_PREVIEW_TEXT ? text.slice(0, MAX_PREVIEW_TEXT) + '\n\n[...预览截断]' : text,
     };
   }
   if (ext === 'pdf' || IMAGE_EXTS.has(ext)) {
     // 浏览器原生渲染：前端拿 raw URL 塞 iframe/img
-    return { kind: ext === 'pdf' ? 'pdf' : 'image', name: relPath.split(/[\/]/).pop(), size, rawUrl: `/api/workspaces/${id}/raw?path=${encodeURIComponent(relPath)}` };
+    return { kind: ext === 'pdf' ? 'pdf' : 'image', ...file };
   }
-  return { kind: 'binary', name: relPath.split(/[\/]/).pop(), size, rawUrl: `/api/workspaces/${id}/raw?path=${encodeURIComponent(relPath)}&download=1` };
+  return { kind: 'binary', ...file };
 });
 
 app.get('/api/workspaces/:id/raw', async (request, reply) => {
@@ -206,8 +210,11 @@ app.get('/api/workspaces/:id/raw', async (request, reply) => {
   reply.header('Content-Type', MIME[ext] ?? 'application/octet-stream');
   reply.header('Content-Length', String(size));
   reply.header('Cache-Control', 'no-cache');
-  if (q.download) {
-    reply.header('Content-Disposition', `attachment; filename="${encodeURIComponent(relPath.split(/[\/]/).pop() ?? 'file')}"`);
+  reply.header('X-Content-Type-Options', 'nosniff');
+  if (ext === 'svg') reply.header('Content-Security-Policy', "sandbox; default-src 'none'; style-src 'unsafe-inline'");
+  if (q.download || !MIME[ext] || ext === 'svg') {
+    const name = relPath.split(/[\\/]/).pop() || 'file';
+    reply.header('Content-Disposition', attachmentDisposition(name));
   }
   return reply.send(createReadStream(r.absPath));
 });

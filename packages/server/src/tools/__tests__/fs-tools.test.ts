@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
-import { mkdtempSync, rmSync, mkdirSync, writeFileSync } from 'fs';
+import { mkdtempSync, rmSync, mkdirSync, writeFileSync, readFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { fsListTool, fsReadTool, fsWriteTool, fsEditTool } from '../builtin/fs.js';
@@ -95,6 +95,27 @@ describe('fs_write / fs_edit（approval 权限 + diff 产出）', () => {
     );
     expect(single.ok).toBe(true);
     expect((single.data as any).replacements).toBe(1);
+  });
+
+  it('fs_edit 保存含替换标记的脚本时按原文字面写入，与审批预览一致', async () => {
+    const path = 'page.html';
+    const before = '<code>旧值</code>';
+    writeFileSync(join(ws, path), before);
+    const result = await fsEditTool.invoke({ path, old_text: '旧值', new_text: '$& $$' }, ctx());
+    expect(result.ok).toBe(true);
+    expect(readFileSync(join(ws, path), 'utf8')).toBe('<code>$& $$</code>');
+  });
+
+  it('同一文件多处编辑按同一份原文匹配，冲突或依赖前一次结果时整批不写', async () => {
+    const path = 'edits.txt';
+    const before = '甲乙丙丁';
+    writeFileSync(join(ws, path), before);
+    const edit = (text: string) => fsEditTool.invoke({ path, old_text: '甲乙', new_text: '初稿', additional_edits: [{ old_text: text, new_text: '后半' }] }, ctx());
+    expect((await edit('乙丙')).error?.code).toBe('MATCH_AMBIGUOUS');
+    expect((await edit('初稿')).error?.code).toBe('MATCH_NOT_FOUND');
+    expect(readFileSync(join(ws, path), 'utf8')).toBe(before);
+    expect((await edit('丙丁')).data).toMatchObject({ replacements: 2 });
+    expect(readFileSync(join(ws, path), 'utf8')).toBe('初稿后半');
   });
 
   it('fs_edit 未命中 → MATCH_NOT_FOUND；空 old_text → BAD_INPUT', async () => {

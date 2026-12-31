@@ -56,6 +56,8 @@ export interface Tool {
   /** JSON Schema（openai parameters ↔ 主流 chat API 的 input_schema） */
   inputSchema: Record<string, any>;
   source: ToolSource;
+  /** 仅控制本轮发送给模型的参数定义，不作为授权依据。 */
+  showDefinition?: () => boolean;
   permission: ToolPermission;
   /** 效果声明：未声明视为只读无副作用；与 permission 冲突时取更严者（注册期强制） */
   effects?: ToolEffects;
@@ -124,7 +126,7 @@ export function toolOk<T>(data: T, display?: string): ToolResult<T> {
   return display ? { ok: true, data, display } : { ok: true, data };
 }
 
-export function toolError(code: string, message: string, retryable = false): ToolResult {
+export function toolError(code: string, message: string, retryable = false): ToolResult<never> {
   return { ok: false, error: { code, message, retryable } };
 }
 

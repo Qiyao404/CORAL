@@ -5,10 +5,10 @@ import { useI18n } from '../i18n';
 
 type Configs = {
   activeProfileId: string;
-  items: Array<{ profileId: string; name: string; model: string }>;
+  items: Array<{ profileId: string; name: string; model: string; hasApiKey?: boolean }>;
 };
 
-export function ModelPicker() {
+export function ModelPicker({ onNeedsSetup }: { onNeedsSetup?: (needs: boolean) => void }) {
   const { t } = useI18n();
   const [profiles, setProfiles] = useState<Configs>();
   const [switching, setSwitching] = useState(false);
@@ -38,6 +38,12 @@ export function ModelPicker() {
     } catch (err: any) { alert(t('app.model.switchFailed') + ' · ' + err.message); }
     finally { setSwitching(false); }
   };
+
+  useEffect(() => {
+    if (!profiles) return;
+    const active = profiles.items?.find(p => p.profileId === profiles.activeProfileId);
+    onNeedsSetup?.(!active || active.hasApiKey === false);
+  }, [profiles, onNeedsSetup]);
 
   if (!profiles) return null;
   if (!profiles.items?.length) return <Link to="/settings" className="text-xs text-fg-muted">{t('app.model.none')}</Link>;

@@ -203,6 +203,19 @@ describe('REG-24 · 取消检查覆盖循环体内部', () => {
     expect(saved.some(m => m.role === 'tool')).toBe(false);
   });
 
+  it('守卫明确要求人审时，自动和本就需要审批的工具都必须由人确认，且只审一次', async () => {
+    const asks: unknown[] = [];
+    const called: string[] = [];
+    const { run } = runLoop(makeLLM([{ toolCalls: [{ id: 'one', name: 'A', input: {} }, { id: 'two', name: 'B', input: {} }] }, { content: '完成' }]),
+      ['A', 'B'].map(name => makeTool(name, async () => { called.push(name); return toolOk({}); }, { permission: name === 'A' ? 'auto' : 'approval' })), {
+        approveTool: async tool => { asks.push([tool.name, tool.alwaysConfirm]); return !tool.alwaysConfirm; },
+        hooks: { run: async event => ({ decision: event === 'pre_tool_use' ? 'ask' : 'allow', matched: 1, failed: 0 }) },
+      });
+    expect((await run()).status).toBe('completed');
+    expect(asks).toEqual([['A', true], ['B', true]]);
+    expect(called).toEqual([]);
+  });
+
   it('守卫把工具升级为审批时：已取消的 run 不再发起审批', async () => {
     let approvals = 0;
     const { run, controller } = runLoop(makeLLM([multi]), ['A', 'B', 'C'].map(name => makeTool(name, async () => {

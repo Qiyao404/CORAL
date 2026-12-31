@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
 import { Check, Copy, ThumbsUp, X } from 'lucide-react';
-import { motion, useMotionValueEvent, useReducedMotion, useSpring } from 'motion/react';
+import { useMotionValueEvent, useReducedMotion, useSpring } from 'motion/react';
 import { useI18n } from '../i18n';
 
 export function PaneHandle({ preview = false }: { preview?: boolean }) {
   const { t } = useI18n();
-  const [min, max, initial, direction] = preview ? [300, 1200, 460, -1] : [200, 480, 256, 1];
+  const [min, max, initial, direction] = preview ? [300, 1200, 460, -1] : [200, 480, 272, 1];
   const handle = useRef<HTMLDivElement>(null);
   const start = useRef({ x: 0, width: initial });
   const [width, setWidth] = useState(initial);
@@ -67,6 +67,11 @@ export function ReplyActions({ runId, text }: { runId: string; text: string }) {
   const [status, setStatus] = useState<'copy' | 'copied' | 'copyFailed'>('copy');
   const timer = useRef<number>(undefined);
   const reduced = useReducedMotion();
+  const thumb = useRef<HTMLSpanElement>(null);
+  const scale = useSpring(liked ? 1.16 : 1, { stiffness: 380, damping: 18 });
+  useMotionValueEvent(scale, 'change', value => {
+    if (thumb.current) thumb.current.style.scale = String(value);
+  });
   useEffect(() => () => window.clearTimeout(timer.current), []);
   async function copy() {
     try { await copyText(text); setStatus('copied'); }
@@ -83,14 +88,15 @@ export function ReplyActions({ runId, text }: { runId: string; text: string }) {
         <Icon className={`w-4 h-4 ${status === 'copied' ? 'text-status-success' : ''}`} />
       </button>
       <button title={likeLabel} aria-label={likeLabel} aria-pressed={liked} onClick={() => {
+        if (reduced) scale.jump(liked ? 1 : 1.16);
+        else scale.set(liked ? 1 : 1.16);
         setLiked(!liked);
         if (liked) localStorage.removeItem(key);
         else localStorage.setItem(key, '1');
       }}>
-        <motion.span className="block" initial={false} animate={{ scale: liked ? 1.16 : 1 }}
-          transition={reduced ? { duration: 0 } : { type: 'spring', stiffness: 380, damping: 18 }}>
+        <span ref={thumb} className="block" style={{ scale: String(scale.get()) }}>
           <ThumbsUp className="w-4 h-4" fill={liked ? 'currentColor' : 'none'} />
-        </motion.span>
+        </span>
       </button>
       <span role="status" className={status === 'copyFailed' ? 'text-xs text-status-danger' : 'sr-only'}>{status !== 'copy' && label}</span>
     </div>

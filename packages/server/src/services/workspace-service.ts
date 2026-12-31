@@ -25,6 +25,7 @@ export interface Workspace {
 
 const LIST_KEY = 'workspaces.v1';
 const ACTIVE_KEY = 'workspaces.active';
+const AUTO_FILES_KEY = 'workspaces.autoApproveFiles';
 
 const PERMISSIONS: ReadonlySet<string> = new Set(['readonly', 'ask', 'auto']);
 
@@ -47,6 +48,14 @@ export class WorkspaceService {
       .run(key, JSON.stringify(value));
   }
 
+  autoApproveFiles(): boolean {
+    return this.kvGet(AUTO_FILES_KEY) === true;
+  }
+
+  setAutoApproveFiles(enabled: boolean): void {
+    this.kvSet(AUTO_FILES_KEY, enabled);
+  }
+
   list(): { items: Workspace[]; activeId: string | null } {
     const items: Workspace[] = this.kvGet(LIST_KEY) ?? [];
     const activeId: string | null = this.kvGet(ACTIVE_KEY) ?? null;
@@ -59,11 +68,11 @@ export class WorkspaceService {
 
   create(input: { name: string; dir: string; permission?: WorkspacePermission }): Workspace {
     const name = String(input.name ?? '').trim();
-    const dir = resolve(String(input.dir ?? '').trim());
     const permission = (PERMISSIONS.has(String(input.permission)) ? input.permission : 'ask') as WorkspacePermission;
 
     if (!name) throw new Error('name 必填');
-    if (!dir) throw new Error('dir 必填');
+    if (typeof input.dir !== 'string' || !input.dir.trim()) throw new Error('dir 必填');
+    const dir = resolve(input.dir.trim());
     if (!existsSync(dir) || !statSync(dir).isDirectory()) {
       throw new Error(`目录不存在（请先创建文件夹再绑定）: ${dir}`);
     }

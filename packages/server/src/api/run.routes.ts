@@ -1,3 +1,5 @@
+import { attachmentDisposition } from './download.js';
+import { MAX_PREVIEW_TEXT } from './workspace-file.routes.js';
 import { createHash } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import type { RunEngine } from '../kernel/run-engine.js';
@@ -459,18 +461,20 @@ export function registerRunRoutes(app: FastifyInstance, engine: RunEngine, graph
   });
 
   // M1-10：审批流 — 解决一个待审批（diff 卡片的 通过/拒绝；
-  // scope='session' = 本服务会话内同工作区同工具总是允许；
+  // scope='session' = 本对话内同工作区同工具总是允许；
   // reason = 拒绝时留的说明，原样交给运行引擎，由它回给模型——"拒绝并说明"）
   app.post('/api/runs/:runId/approvals/:approvalId', async (request, reply) => {
     const { runId, approvalId } = request.params as any;
     const body = (request.body || {}) as { approved?: boolean; input?: Record<string, any>; scope?: 'once' | 'session'; reason?: unknown };
     const run = engine.store.get(runId);
+    if (typeof body.approved !== 'boolean') return reply.status(400).send({ error: 'approved 必须是布尔值' });
     // 说明：只认文字；去首尾空白；留空当作没写（文案与原来一样）；太长截到 500 字——用户要的是"拒绝"这个动作先成立
     const reason = typeof body.reason === 'string' && body.reason.trim() ? body.reason.trim().slice(0, 500) : undefined;
     // M2-4：graph 节点审批支持改参数后继续（input 覆盖节点输入）
     const ok = run?.mode === 'graph' && graphSvc
-      ? graphSvc.resolveApproval(runId, approvalId, Boolean(body.approved), body.input, reason)
-      : engine.resolveApproval(runId, approvalId, Boolean(body.approved), body.scope === 'session' ? 'session' : 'once', reason);
+      ? graphSvc.resolveApproval(runId, approvalId, body.approved, body.input, reason)
+      : engine.resolveApproval(runId, approvalId, body.approved, body.scope === 'session' ? 'session' : 'once', reason);
+    if (ok === 'stale') return reply.status(409).send({ error: '原文件或工作区已变化，本次未写入。请重新审核最新内容。' });
     if (!ok) return reply.status(404).send({ error: '审批不存在或已处理' });
     return { success: true, approved: Boolean(body.approved), ...(body.scope ? { scope: body.scope } : {}), ...(reason ? { reason } : {}) };
   });
@@ -556,6 +560,25 @@ export function registerRunRoutes(app: FastifyInstance, engine: RunEngine, graph
     }
     return out;
   };
+
+  app.get('/api/runs/:runId/download', async (request, reply) => {
+    const { runId } = request.params as { runId: string };
+    const run = engine.store.get(runId);
+    const file = engine.events.listArtifacts(runId).find(e => e.payload.action === 'download')?.payload;
+    const text = run?.final_content;
+    if (!text || run?.status !== 'completed' || !file || !Number.isInteger(file.start) || !Number.isInteger(file.end)
+      || file.start < 0 || file.end <= file.start || file.end > text.length || typeof file.name !== 'string') {
+      return reply.code(404).send({ error: '没有可下载的交付文件' });
+    }
+    const content = text.slice(file.start, file.end);
+    reply.header('Cache-Control', 'no-store');
+    if ((request.query as { preview?: string }).preview === '1') {
+      return { kind: 'text', name: file.name, content: content.slice(0, MAX_PREVIEW_TEXT), truncated: content.length > MAX_PREVIEW_TEXT,
+        size: Buffer.byteLength(content), rawUrl: '/api/runs/' + encodeURIComponent(runId) + '/download' };
+    }
+    return reply.type('application/octet-stream').header('X-Content-Type-Options', 'nosniff')
+      .header('Content-Disposition', attachmentDisposition(file.name)).send(Buffer.from(content));
+  });
 
   app.get('/api/runs/:runId/artifacts', async (request, reply) => {
     const { runId } = request.params as any;

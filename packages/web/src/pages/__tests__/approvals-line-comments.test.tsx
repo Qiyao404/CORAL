@@ -53,10 +53,10 @@ class Stream {
 
 let mount: HTMLDivElement;
 let root: Root;
-async function renderPage(page: 'approvals' | 'chat') {
+async function renderPage(page: 'approvals' | 'chat', route = '/') {
   mount = document.body.appendChild(document.createElement('div'));
   root = createRoot(mount);
-  await act(async () => root.render(<MemoryRouter>{page === 'approvals' ? <ApprovalsPage /> : <ChatPage />}</MemoryRouter>));
+  await act(async () => root.render(<MemoryRouter initialEntries={[route]}>{page === 'approvals' ? <ApprovalsPage /> : <ChatPage />}</MemoryRouter>));
   for (let i = 0; i < 6; i++) await act(async () => { await new Promise(r => setTimeout(r, 0)); });
 }
 beforeEach(async () => {
@@ -117,26 +117,59 @@ describe('审批中心', () => {
 describe('对话页的审批卡', () => {
   async function openCard() {
     await renderPage('chat');
-    await act(async () => Stream.live.onmessage!({ data: JSON.stringify({ eventId: 'e1', seq: 1, type: 'tool.approval_required', runId: 'live', payload: { approvalId: 'ap1', tool: 'fs_write', input: { path: 'a.md' }, diff: DIFF } }) }));
+    await act(async () => Stream.live.onmessage!({ data: JSON.stringify({ eventId: 'e1', seq: 1, type: 'tool.approval_required', runId: 'live', payload: { approvalId: 'ap1', tool: 'fs_write', fileAction: 'modify', workspace: { name: '文档区' }, input: { path: 'a.md' }, diff: DIFF } }) }));
     await flush();
   }
 
+  it('审阅只突出真实变化，随时可切换到原始差异，不丢失行号', async () => {
+    await openCard();
+    await click(buttonNamed('follow.review'));
+    const sheet = mount.querySelector('dialog[open]')!;
+    expect(sheet.querySelector('pre')!.textContent).toContain('const timeout = 3000;');
+    expect(sheet.querySelector('pre')!.textContent).not.toContain('@@ -10,4');
+    expect(sheet.querySelectorAll('[data-change=add]')).toHaveLength(2);
+    expect(sheet.querySelectorAll('[data-change=del]')).toHaveLength(1);
+    await click(buttonNamed('chat.rawDiff'));
+    expect(sheet.querySelector('pre')!.textContent).toContain('@@ -10,4 +10,5 @@');
+    expect(sheet.querySelector('[data-testid="diff-comment-add-add:12"]')).toBeTruthy();
+    expect(resolveApproval).not.toHaveBeenCalled();
+  });
+
   it('留了意见再拒绝 → 说明 + 逐行意见一起发出去', async () => {
     await openCard();
-    expect(mount.querySelector('[data-testid="diff-with-comments"]')).toBeTruthy(); // 前提：审批卡带着改动预览
+    expect(mount.querySelector('dialog[open]')).toBeNull();
+    expect(mount.textContent).toContain('文档区');
+    expect(mount.textContent).toContain('chat.replaceFile');
+    await click(buttonNamed('follow.review'));
+    expect(mount.querySelector('dialog[open] [data-testid="diff-with-comments"]')).toBeTruthy(); // 前提：审批卡带着改动预览
 
     await click(mount.querySelector('[data-testid="diff-comment-add-add:12"]')!);
     await type(commentInput(), '重试次数太多了');
     await type(reasonBox(), '再改一版');
-    await click(buttonNamed('chat.reject'));
+    await click(buttonNamed('chat.keepFile'));
 
     expect(resolveApproval).toHaveBeenCalledTimes(1);
     expect(resolveApproval).toHaveBeenCalledWith('live', 'ap1', false, undefined, `再改一版\n${FEEDBACK}`);
   });
 
+  it('从跟进定位本次确认直接打开审阅，确认一次只授权当前请求', async () => {
+    await renderPage('chat', '/chat?session=thread&run=live&approval=ap2');
+    await flush();
+    await act(async () => Stream.live.onmessage!({ data: JSON.stringify({ eventId: 'e2', seq: 1, type: 'tool.approval_required', runId: 'live', payload: {
+      approvalId: 'ap2', tool: 'fs_write', fileAction: 'create', input: { path: 'note.txt' }, diff: DIFF,
+    } }) }));
+    await flush();
+    const sheet = mount.querySelector('dialog[open]')!;
+    expect(sheet?.textContent).toContain('note.txt');
+    expect(sheet?.textContent).toContain('chat.createFile');
+    await click([...sheet.querySelectorAll('button')].find(b => b.textContent?.trim() === 'chat.acceptFile')!);
+    expect(resolveApproval).toHaveBeenCalledTimes(1);
+    expect(resolveApproval).toHaveBeenCalledWith('live', 'ap2', true, undefined, undefined);
+  });
+
   it('没留意见、也没写说明 → 和从前一样（第 5 个参数是空的）', async () => {
     await openCard();
-    await click(buttonNamed('chat.reject'));
+    await click(buttonNamed('chat.keepFile'));
     expect(resolveApproval).toHaveBeenCalledWith('live', 'ap1', false, undefined, '');
     expect(mergeReason('', [])).toBe('');
   });

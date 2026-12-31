@@ -72,6 +72,63 @@ it('用量折叠在任务详情里，终态采用主任务的实际合计，子�
   expect(mount.querySelector('.chat-scroll')?.textContent).not.toContain('chat.eventCount');
 });
 
+it('运行时默认折叠细节，只用真实计划标示进度，完成后复用入口只对应已交付轮次', async () => {
+  await emit(1, 'todo.updated', { todos: [{ content: '读取清单', status: 'completed' }, { content: '核对上周结论', status: 'in_progress' }] });
+  const turn = mount.querySelector('[data-turn="live"]')!;
+  expect(turn.querySelector('.run-current')?.textContent).toContain('核对上周结论');
+  expect(turn.querySelector('progress')?.value).toBe(1);
+  expect(turn.querySelector('progress')?.max).toBe(2);
+  const process = turn.querySelector<HTMLButtonElement>('.process-toggle')!;
+  expect(process.getAttribute('aria-expanded')).toBe('false');
+  await act(async () => process.click());
+  expect(process.getAttribute('aria-expanded')).toBe('true');
+  expect(turn.textContent).not.toContain('chat.saveSkill');
+  await emit(2, 'run.completed', { endReason: 'final_answer', finalContentPreview: '核对结论' });
+  expect(turn.textContent).toContain('核对结论');
+  expect(turn.querySelector('.process-toggle')?.getAttribute('aria-expanded')).toBe('false');
+  expect(turn.textContent).toContain('chat.saveSkill');
+  expect(turn.textContent).toContain('repeat.title');
+  expect(turn.querySelector('progress')).toBeNull();
+});
+
+it('未产生约定文件时明确提示，不能以模型声称已保存代替交付，也不提供复用', async () => {
+  await emit(1, 'run.completed', { finalContentPreview: '已写入会议纪要', endReason: 'delivery_missing' });
+  const turn = mount.querySelector('[data-turn="live"]')!;
+  expect(turn.textContent).toContain('已写入会议纪要');
+  expect(turn.querySelector('.turn-identity')?.textContent).toContain('chat.partial');
+  expect(turn.querySelector('[role=alert]')?.textContent).toContain('chat.deliveryMissing');
+  expect(turn.textContent).not.toContain('chat.saveSkill');
+  expect(turn.textContent).not.toContain('chat.finalAnswer');
+});
+
+it('写入未获同意时告诉用户文件未改动，不标为交付成功', async () => {
+  await emit(1, 'run.completed', { finalContentPreview: '保留原件', endReason: 'write_declined' });
+  const turn = mount.querySelector('[data-turn="live"]')!;
+  expect(turn.textContent).toContain('保留原件');
+  expect(turn.querySelector('.turn-identity')?.textContent).toContain('chat.writeDeclined');
+  expect(turn.querySelector('.delivery-warning')?.textContent).toContain('chat.declinedNotice');
+  expect(turn.querySelector('[role=alert]')).toBeNull();
+  expect(turn.textContent).not.toContain('chat.saveSkill');
+});
+
+it('验证未通过时保留原文及检查结果，不标为已完成', async () => {
+  await emit(1, 'run.verified', { passed: false, passedCount: 0, totalCount: 1, results: [{ line: '需包含完整日期', pass: false }] });
+  await emit(2, 'run.completed', { finalContentPreview: '原文保留' });
+  const turn = mount.querySelector('[data-turn="live"]')!;
+  expect(turn.textContent).toContain('原文保留');
+  expect(turn.querySelector('.turn-identity')?.textContent).toContain('chat.partial');
+  expect(turn.textContent).not.toContain('repeat.title');
+  expect(mount.textContent).toContain('需包含完整日期');
+});
+
+it('修改后的要求有直达上一版本的链接，普通续接不提供版本入口', async () => {
+  const turn = mount.querySelector('[data-turn="live"]')!;
+  expect(turn.querySelector('a[href*="?run="]')).toBeNull();
+  await emit(1, 'run.created', { followUp: 'revise', forkFrom: 'r_source' });
+  expect(turn.textContent).toContain('chat.revision');
+  expect(turn.querySelector('a[href="/chat?run=r_source"]')?.textContent).toBe('chat.previousVersion');
+});
+
 it('验证和汇报通知单独占行，汇报不打断任务，终态只展示一份整合答案', async () => {
   await emit(1, 'run.verified', { passed: true, passedCount: 4, totalCount: 4, results: [] });
   const report = Array.from(mount.querySelectorAll('button')).find(b => b.textContent === 'chat.reportNow')!;
@@ -235,6 +292,34 @@ it('紧贴汉字的比较符号和中文标点可加粗，行内代码不改写'
   expect(Array.from(answer.querySelectorAll('strong'), s => s.textContent)).toEqual(['≥80%', '《公报》']);
 });
 
+it('正在生成指定文件时保留说明并收起源码，收到交付回执才可下载，终答不重复铺开', async () => {
+  const turn = mount.querySelector('[data-turn="live"]')!;
+  const text = '邀请函已排版。\n\n```html\n<html><body>内容</body></html>\n```';
+  await emit(1, 'run.started', { requestedFile: '邀请函.html' });
+  await emit(2, 'loop.delta', { step: 1, delta: text.slice(0, -3) });
+  expect(turn.textContent).toContain('邀请函已排版。');
+  expect(turn.querySelector('.run-current')?.textContent).toContain('chat.writingFile');
+  expect(turn.querySelector('pre')).toBeNull();
+  expect(turn.querySelector('a[download]')).toBeNull();
+  await emit(3, 'artifact', { rel: '邀请函.html', action: 'download' });
+  await emit(4, 'run.completed', { endReason: 'final_answer', finalContentPreview: text });
+  expect(turn.querySelector('a[download]')?.getAttribute('href')).toBe('/api/runs/live/download');
+  expect(turn.querySelector('.run-current')).toBeNull();
+  expect(turn.textContent).toContain('邀请函已排版。');
+  expect(turn.querySelector('pre')).toBeNull();
+});
+
+it('文件没有生成完整时仍保留原文，不能提供残缺下载', async () => {
+  const turn = mount.querySelector('[data-turn="live"]')!;
+  const text = '```html\n<html><body>不完整';
+  await emit(1, 'run.started', { requestedFile: '邀请函.html' });
+  await emit(2, 'loop.delta', { step: 1, delta: text });
+  expect(turn.querySelector('pre')).toBeNull();
+  await emit(3, 'run.completed', { endReason: 'delivery_missing', finalContentPreview: text });
+  expect(turn.querySelector('pre')?.textContent).toContain('不完整');
+  expect(turn.querySelector('a[download]')).toBeNull();
+});
+
 it('流式代码块保留缩进，完成后换成有列表和可点击来源的回答', async () => {
   await emit(1, 'loop.delta', { delta: '```py\n  print(1)' });
   expect(mount.textContent).toContain('print(1)');
@@ -334,7 +419,9 @@ it('历史栏支持键盘调宽，执行记录在折叠时仍可完成过渡', a
   const width = Number(handle.getAttribute('aria-valuenow'));
   await act(async () => { handle.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true })); });
   expect(Number(handle.getAttribute('aria-valuenow'))).toBeGreaterThan(width);
-  const toggle = Array.from(mount.querySelectorAll('button')).find(b => b.textContent.includes('chat.executing'))!;
+  const toggle = Array.from(mount.querySelectorAll('button')).find(b => b.textContent.includes('chat.viewProcess'))!;
+  expect(toggle.getAttribute('aria-expanded')).toBe('false');
+  await act(async () => toggle.click());
   expect(toggle.getAttribute('aria-expanded')).toBe('true');
   await act(async () => toggle.click());
   expect(toggle.getAttribute('aria-expanded')).toBe('false');

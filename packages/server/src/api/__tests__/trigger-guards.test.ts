@@ -40,6 +40,36 @@ afterAll(async () => {
 const json = (method: 'GET' | 'POST' | 'PATCH' | 'DELETE', url: string, payload?: unknown) =>
   app.inject({ method, url, headers: { 'content-type': 'application/json' }, payload: payload === undefined ? {} : (payload as any) });
 
+describe('对话重复执行', () => {
+  it('独立计划按服务端时区执行，编辑不复制授权，不复活停用项，非法修改不影响原计划', async () => {
+    const base = { name: '每日摘要', kind: 'cron', spec: '15 8 * * *' };
+    const action = { mode: 'free', goal: '整理摘要', freshSession: true };
+    const zone = (await app.inject({ url: '/api/triggers' })).json();
+    expect(zone.timeZone).toBe(Intl.DateTimeFormat().resolvedOptions().timeZone);
+    for (const incompatible of [{ workspaceId: 'ws_x' }, { sessionId: 'sess_example' }]) {
+      expect((await json('POST', '/api/triggers', { ...base, action: { ...action, ...incompatible } })).statusCode).toBe(400);
+    }
+    const res = await json('POST', '/api/triggers', { ...base, action });
+    expect(res.statusCode).toBe(201);
+    const { id, action_json } = res.json().schedule;
+    expect(JSON.parse(action_json)).toEqual(action);
+    const url = '/api/triggers/' + id;
+    await json('PATCH', url, { enabled: false });
+    const edit = { name: '每周摘要', spec: '15 8 * * 2', goal: '更新摘要' };
+    for (const bad of [{ spec: 'bad' }, { goal: ' ' }, { enabled: true }]) {
+      expect((await json('PATCH', url, { ...edit, ...bad })).statusCode).toBe(400);
+      expect(svc.get(id)).toMatchObject({ enabled: 0, spec: base.spec, action_json });
+    }
+    const changed = await json('PATCH', url, edit);
+    expect(changed.json().schedule).toMatchObject({ id, enabled: 0, next_fire_at: null, spec: edit.spec, name: edit.name });
+    expect(JSON.parse(svc.get(id)!.action_json)).toEqual({ ...action, goal: edit.goal });
+    const on = (await json('PATCH', url, { enabled: true })).json().schedule;
+    expect(new Date(on.next_fire_at).getDay()).toBe(2);
+    expect((await json('DELETE', url)).statusCode).toBe(200);
+    expect(svc.get(id)).toBeNull();
+  });
+});
+
 describe('触发器接口：单轮时限', () => {
   it('创建时可带 maxDurationMin；不合法的值 → 400', async () => {
     const ok = await json('POST', '/api/triggers', { name: '有时限', kind: 'webhook', action: { goal: 'x' }, maxDurationMin: 30 });

@@ -35,6 +35,17 @@ const post = (payload: Record<string, unknown>) => app.inject({
 });
 
 describe('审批接口：拒绝并说明', () => {
+  it('无效的确认值不能变成同意，原文件变更时返回冲突', async () => {
+    engine.resolveApproval.mockClear();
+    for (const approved of ['false', 1, null]) expect((await post({ approved })).statusCode).toBe(400);
+    expect(engine.resolveApproval).not.toHaveBeenCalled();
+    engine.resolveApproval.mockReturnValueOnce('stale');
+    const res = await post({ approved: true });
+    expect(engine.resolveApproval).toHaveBeenCalledWith('r1', 'a1', true, 'once', undefined);
+    expect(res.statusCode).toBe(409);
+    expect(res.json().error).toContain('重新审核');
+  });
+
   it('带说明拒绝 → 说明原样交给运行引擎（去首尾空白）', async () => {
     engine.resolveApproval.mockClear();
     const res = await post({ approved: false, reason: '  别动这个文件，换个名字  ' });

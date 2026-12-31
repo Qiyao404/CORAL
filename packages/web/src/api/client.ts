@@ -116,6 +116,7 @@ export const api = {
   sessionArtifacts: (sessionId: string) =>
     request<{ byRun: Record<string, Array<{ name: string; rel: string; action?: string }>>; filesByRun?: Record<string, string[]> }>(`/sessions/${encodeURIComponent(sessionId)}/artifacts`),
   // 工作区文件预览（文本/docx 提取/pdf 原始流等）
+  previewAnswer: (runId: string) => request<any>(`/runs/${encodeURIComponent(runId)}/download?preview=1`),
   previewFile: (workspaceId: string, path: string) =>
     request<any>(`/workspaces/${workspaceId}/preview?path=${encodeURIComponent(path)}`),
   // 递归列出工作区文件（@ 引用选择器）
@@ -232,8 +233,9 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ goal, constraints }),
     }),
-  listTasks: (params?: { status?: string; limit?: number; offset?: number; q?: string }) => {
+  listTasks: (params?: { follow?: boolean; status?: string; limit?: number; offset?: number; q?: string }) => {
     const qs = new URLSearchParams({ includeRuns: 'true' });
+    if (params?.follow) qs.set('follow', 'true');
     if (params?.q) qs.set('q', params.q);
     if (params?.offset) qs.set('offset', String(params.offset));
     if (params?.status) qs.set('status', params.status);
@@ -440,7 +442,7 @@ export const api = {
       body: JSON.stringify({ fromSeq, ...(instruction ? { instruction } : {}) }),
     }),
   // 触发器（2026-12-18 三条护栏）：创建时可带单轮时限；可改时限；可查逐次执行记录（发射 / 跳过 / 失败 / 超时）
-  createTrigger: (payload: { name: string; kind: string; spec: string; action: { mode: string; goal: string; sessionId?: string }; maxDurationMin?: number | null }) =>
+  createTrigger: (payload: { name: string; kind: string; spec: string; action: { mode: string; goal: string; sessionId?: string; freshSession?: boolean }; maxDurationMin?: number | null }) =>
     request<any>('/triggers', { method: 'POST', body: JSON.stringify(payload) }),
   setTriggerLimit: (id: string, maxDurationMin: number | null) =>
     request<any>(`/triggers/${id}`, { method: 'PATCH', body: JSON.stringify({ maxDurationMin }) }),
@@ -454,6 +456,8 @@ export const api = {
   },
   listTriggerExecutions: (id: string, limit = 20) =>
     request<{ items: Array<{ firedAt: string; runId: string | null; status: string; detail: string | null }> }>(`/triggers/${id}/executions?limit=${limit}`),
+  editRepeat: (id: string, data: { name: string; spec: string; goal: string }) =>
+    request<any>(`/triggers/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(data) }),
   toggleTrigger: (id: string, enabled: boolean) =>
     request<any>(`/triggers/${id}`, { method: 'PATCH', body: JSON.stringify({ enabled }) }),
   deleteTrigger: (id: string) =>
@@ -461,6 +465,9 @@ export const api = {
 
   // ─── M1-10：工作区 ────────────────────────────────────────
   listWorkspaces: () => request<any>('/workspaces'),
+  setFileApproval: (autoApproveFiles: boolean) => request<{ autoApproveFiles: boolean }>('/settings/file-approval', {
+    method: 'PUT', body: JSON.stringify({ autoApproveFiles }),
+  }),
   createWorkspace: (payload: { name: string; dir: string; permission?: string }) =>
     request<any>('/workspaces', { method: 'POST', body: JSON.stringify(payload) }),
   activateWorkspace: (id: string) =>
@@ -472,7 +479,7 @@ export const api = {
 
   // ─── 创新点：上传 / 记忆 / 导出 ──────────────────────────
   uploadWorkspaceFile: (id: string, path: string, content: string, encoding?: 'base64') =>
-    request<any>(`/workspaces/${id}/files`, { method: 'POST', body: JSON.stringify({ path, content, encoding }) }),
+    request<any>(`/workspaces/${id}/files`, { method: 'POST', body: JSON.stringify({ path, content, encoding, createOnly: true }) }),
   listWorkspaceFiles: (id: string) => request<any>(`/workspaces/${id}/files`),
   listMemory: () => request<any>('/memory'),
   getMemory: (name: string) => request<any>(`/memory/${encodeURIComponent(name)}`),

@@ -46,7 +46,7 @@ export function parseDiffRows(diff: string): DiffRow[] {
       out.push({ raw, kind: 'meta', newLine: null, oldLine: null });
       continue;
     }
-    if (raw.startsWith('+++') || raw.startsWith('---') || raw.startsWith('\\') || (!oldLine && !newLine && !/^[ +\-]/.test(raw))) {
+    if (raw.startsWith('\\') || (!oldLine && !newLine && (raw.startsWith('+++') || raw.startsWith('---') || !/^[ +\-]/.test(raw)))) {
       out.push({ raw, kind: 'meta', newLine: null, oldLine: null });
       continue;
     }

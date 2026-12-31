@@ -118,6 +118,98 @@ const fsWriteRound = (path: string, content: string) => ({
 });
 
 describe('M1-10：工作区 + 审批流（run-engine）', () => {
+  it('工具已经提供给模型后切为只读，原自动档也不能再写入', async () => {
+    const file = 'downgrade.md';
+    const llm = engine.deps.llm as any;
+    const original = llm.chat;
+    let offered = false;
+    llm.chat = async (req: any) => {
+      if (!llm.calls) {
+        offered = req.tools.some((t: any) => t.name === 'fs_write');
+        workspaceSvc.update(wsAuto, { permission: 'readonly' });
+      }
+      return original.call(llm, req);
+    };
+    script = [fsWriteRound(file, '旧权限不应生效'), { stopReason: 'end', content: '操作结束' }];
+    llm.calls = 0;
+    try {
+      const { runId } = engine.startRun({ goal: '保存新内容', workspaceId: wsAuto });
+      await waitTerminal(runId);
+      const events = eventStore.listByRun(runId);
+      expect(offered).toBe(true);
+      expect(events.some(e => e.type === 'tool.call_started' && e.toolName === 'fs_write')).toBe(true);
+      expect(workspaceSvc.get(wsAuto)?.permission).toBe('readonly');
+      expect(existsSync(join(autoDir, file))).toBe(false);
+      expect(events.find(e => e.type === 'tool.call_failed')?.payload.error.code).toBe('APPROVAL_DENIED');
+      expect(engine.listPendingApprovals(runId)).toEqual([]);
+    } finally {
+      llm.chat = original;
+      workspaceSvc.update(wsAuto, { permission: 'auto' });
+    }
+  });
+
+  it('快速模式下即使指定了可写工作区也引导给出附件，不提示写入磁盘', async () => {
+    const html = '<html><body>答复</body></html>';
+    script = [{ stopReason: 'end', content: html }];
+    (engine.deps.llm as any).calls = 0;
+    const { runId } = engine.startRun({ goal: '生成答复.html', workspaceId: wsAuto, answerMode: 'quick' });
+    await waitTerminal(runId);
+    const events = eventStore.listByRun(runId);
+    expect(events.find(e => e.type === 'run.created')?.payload.answerMode).toBe('quick');
+    expect(runStore.get(runId)?.final_content).toBe(html);
+    expect(events.find(e => e.type === 'run.started')?.payload.fileHint).toContain('作为附件');
+    expect(eventStore.listArtifacts(runId).map(e => e.payload.action)).toEqual(['download']);
+    expect(existsSync(join(autoDir, '答复.html'))).toBe(false);
+  });
+
+  it('索要 HTML 时其他格式的工作底稿不代表交付，完整网页可以作为附件下载', async () => {
+    for (const attach of [false, true]) {
+      const note = attach ? 'reference.md' : 'reference.txt';
+      const html = '<html><body>邀请函</body></html>';
+      script = [fsWriteRound(note, '素材'), { stopReason: 'end', content: attach ? html : '已经生成了。' }];
+      (engine.deps.llm as any).calls = 0;
+      const { runId } = engine.startRun({ goal: '请生成邀请函.html', workspaceId: wsAuto });
+      await waitTerminal(runId);
+      const files = eventStore.listArtifacts(runId).map(e => e.payload);
+      expect(files[0].rel).toBe(note);
+      const started = eventStore.listByRun(runId).find(e => e.type === 'run.started')!.payload;
+      expect(started.requestedFile).toBe('邀请函.html');
+      expect(started.fileHint).toContain(started.requestedFile);
+      expect(readFileSync(join(autoDir, note), 'utf8')).toBe('素材');
+      const run = runStore.get(runId)!;
+      expect(run.end_reason).toBe(attach ? 'final_answer' : 'delivery_missing');
+      expect(files.length).toBe(attach ? 2 : 1);
+      if (attach) {
+        expect(files[1]).toMatchObject({ action: 'download', name: '邀请函.html' });
+        expect(run.final_content!.slice(files[1].start, files[1].end)).toBe(html);
+      }
+    }
+  });
+
+  it('写入被拦且模型仍声称已保存时标为交付未完成，同目标读后补写成功才解除', async () => {
+    const file = 'blocked.md';
+    writeFileSync(join(autoDir, file), '原文');
+    const run = async (recover: boolean) => {
+      script = [fsWriteRound(file, '盲写'), fsWriteRound(recover ? 'extra.txt' : 'other.txt', '另一个目标')];
+      if (recover) script.push({ stopReason: 'tool_use', toolCalls: [{ id: 'read', name: 'fs_read', input: { path: file } }] }, fsWriteRound(file, '修正版'));
+      script.push({ stopReason: 'end', content: '均已保存' });
+      (engine.deps.llm as any).calls = 0;
+      const { runId } = engine.startRun({ goal: '处理会议记录', workspaceId: wsAuto });
+      await waitTerminal(runId);
+      const events = eventStore.listByRun(runId);
+      expect(events.find(e => e.type === 'tool.call_failed')?.payload.error.code).toBe('FACTS_REQUIRED');
+      expect(events.some(e => e.type === 'artifact' && e.payload.rel !== file)).toBe(true);
+      const row = runStore.get(runId)!;
+      expect(row.final_content).toBe('均已保存');
+      expect(events.find(e => e.type === 'run.completed')?.payload.endReason).toBe(row.end_reason);
+      return row.end_reason;
+    };
+    expect(await run(false)).toBe('delivery_missing');
+    expect(readFileSync(join(autoDir, file), 'utf8')).toBe('原文');
+    expect(await run(true)).toBe('final_answer');
+    expect(readFileSync(join(autoDir, file), 'utf8')).toBe('修正版');
+  });
+
   it('ask 档：fs_write 触发 waiting_human + diff 预览事件 → 批准 → 文件落盘', async () => {
     const ws = workspaceSvc.get(wsAsk)!;
     script = [fsWriteRound('new-report.md', '# 报告\n\n内容'), { stopReason: 'end', content: '已写入报告' }];
@@ -131,6 +223,7 @@ describe('M1-10：工作区 + 审批流（run-engine）', () => {
     expect(reqEvent).toBeTruthy();
     expect(reqEvent!.payload.diff).toContain('+内容');
     expect(reqEvent!.payload.tool).toBe('fs_write');
+    expect(reqEvent!.payload.fileAction).toBe('create');
     expect(runStore.get(runId)!.status).toBe('waiting_human');
     const pending = engine.listPendingApprovals(runId);
     expect(pending).toHaveLength(1);
@@ -153,6 +246,89 @@ describe('M1-10：工作区 + 审批流（run-engine）', () => {
     expect(types.filter(t => t === 'tool.approval_resolved')).toHaveLength(1);
   });
 
+  it('同版本多处修改只审一份差异，等待中原文变化则旧同意失效且不记授权', async () => {
+    const path = 'draft.txt';
+    const file = join(askDir, path);
+    const before = '第一段\n中间\n最后一段';
+    writeFileSync(file, before);
+    const start = async () => {
+      script = [
+        { stopReason: 'tool_use', toolCalls: [{ id: 'read', name: 'fs_read', input: { path } }] },
+        { stopReason: 'tool_use', toolCalls: [{ id: 'edit', name: 'fs_edit', input: {
+          path, old_text: '第一段', new_text: '一', additional_edits: [{ old_text: '最后一段', new_text: '末$&' }],
+        } }] }, { stopReason: 'end', content: '本轮结束' },
+      ];
+      (engine.deps.llm as any).calls = 0;
+      const { runId } = engine.startRun({ goal: '修订两处', workspaceId: wsAsk });
+      await waitStatus(runId, 'waiting_human');
+      const pending = engine.listPendingApprovals(runId, true);
+      expect(pending).toHaveLength(1);
+      expect(pending[0].tool).toBe('fs_edit');
+      expect(eventStore.listByRun(runId).find(e => e.type === 'tool.approval_required')?.payload.fileAction).toBe('modify');
+      return { runId, ...pending[0] };
+    };
+    const stale = await start();
+    writeFileSync(file, before + '\n他人批注');
+    expect(engine.resolveApproval(stale.runId, stale.approvalId, true, 'session')).toBe('stale');
+    await waitTerminal(stale.runId);
+    expect(readFileSync(file, 'utf8')).toBe(before + '\n他人批注');
+    expect(eventStore.listByRun(stale.runId).find(e => e.type === 'tool.approval_resolved')?.payload.approved).toBe(false);
+    const rejected = await start();
+    expect(rejected.diff).toContain('+末$&');
+    expect(engine.resolveApproval(rejected.runId, rejected.approvalId, false)).toBe(true);
+    await waitTerminal(rejected.runId);
+    expect(readFileSync(file, 'utf8')).toBe(before + '\n他人批注');
+    const approved = await start();
+    expect(approved.diff).toContain('+一');
+    expect(approved.diff).toContain('+末$&');
+    expect(engine.resolveApproval(approved.runId, approved.approvalId, true)).toBe(true);
+    await waitTerminal(approved.runId);
+    expect(readFileSync(file, 'utf8')).toBe('一\n中间\n末$&\n他人批注');
+    expect(eventStore.listArtifacts(approved.runId)).toHaveLength(1);
+  });
+
+  it('全局自动写入可跨任务生效，拒绝只读区，关闭后下一次写入必须确认', async () => {
+    const file = 'global.html';
+    const run = (ws: string, name = file) => {
+      script = [fsWriteRound(name, '初版'), { stopReason: 'end', content: '已结束' }];
+      (engine.deps.llm as any).calls = 0;
+      return engine.startRun({ goal: '导出页面', workspaceId: ws }).runId;
+    };
+    expect(workspaceSvc.get(wsAsk)?.permission).toBe('ask');
+    workspaceSvc.setAutoApproveFiles(true);
+    try {
+      expect(new WorkspaceService().autoApproveFiles()).toBe(true);
+      const first = run(wsAsk);
+      await waitTerminal(first);
+      expect(eventStore.listByRun(first).find(e => e.type === 'tool.approval_auto')?.payload)
+        .toMatchObject({ tool: 'fs_write', rule: 'global_files' });
+      expect(readFileSync(join(askDir, file), 'utf8')).toBe('初版');
+      script = [
+        { stopReason: 'tool_use', toolCalls: [{ id: 'r', name: 'fs_read', input: { path: file } }] },
+        { stopReason: 'tool_use', toolCalls: [{ id: 'm', name: 'fs_edit', input: { path: file, old_text: '初版', new_text: '改版' } }] },
+        { stopReason: 'end', content: '修改已保存' },
+      ];
+      (engine.deps.llm as any).calls = 0;
+      const edit = engine.startRun({ goal: '修改页面', workspaceId: wsAsk }).runId;
+      await waitTerminal(edit);
+      expect(eventStore.listByRun(edit).find(e => e.type === 'tool.approval_auto')?.payload.tool).toBe('fs_edit');
+      expect(readFileSync(join(askDir, file), 'utf8')).toBe('改版');
+      const blocked = run(wsReadonly);
+      await waitTerminal(blocked);
+      expect(eventStore.listByRun(blocked).some(e => e.type === 'tool.call_failed' && e.toolName === 'fs_write')).toBe(true);
+      expect(existsSync(join(roDir, file))).toBe(false);
+    } finally {
+      workspaceSvc.setAutoApproveFiles(false);
+    }
+    const last = run(wsAsk, 'after-global.html');
+    await waitStatus(last, 'waiting_human');
+    const [req] = engine.listPendingApprovals(last);
+    expect(req.tool).toBe('fs_write');
+    expect(engine.resolveApproval(last, req.approvalId, false)).toBe(true);
+    await waitTerminal(last);
+    expect(existsSync(join(askDir, 'after-global.html'))).toBe(false);
+  });
+
   it('ask 档：拒绝 → APPROVAL_DENIED 工具结果（模型可见），文件不落盘', async () => {
     script = [fsWriteRound('rejected.md', '不该写入'), { stopReason: 'end', content: '被拒，改用别的方式' }];
     (engine.deps.llm as any).calls = 0;
@@ -165,6 +341,7 @@ describe('M1-10：工作区 + 审批流（run-engine）', () => {
     expect(existsSync(join(askDir, 'rejected.md'))).toBe(false);
     const run = runStore.get(runId)!;
     expect(run.status).toBe('completed'); // 模型收到拒绝后自行收尾
+    expect(run.end_reason).toBe('write_declined'); // 不需要再催用户批准同一次写入
   });
 
   it('readonly 档：fs_write 不在工具集 → TOOL_NOT_FOUND', async () => {
@@ -279,6 +456,44 @@ describe('ESTOP 急停哨兵 + 审批选择记忆（E5/E6）', () => {
     engine.resolveApproval(third.runId, req3.payload.approvalId, false);
     await waitTerminal(third.runId);
     expect(existsSync(join(askDir, 'memo-3.md'))).toBe(false);
+  });
+
+  it('对话内授权只沿用到本对话，另一条对话和定时任务不继承', async () => {
+    engine.clearSessionApprovalRules();
+    const run = (path: string, sessionId: string, unattended = false) => {
+      script = [fsWriteRound(path, '已复核'), { stopReason: 'end', content: '结束' }];
+      (engine.deps.llm as any).calls = 0;
+      return engine.startRun({ goal: '记录本轮结果', workspaceId: wsAsk, sessionId, unattended }).runId;
+    };
+    try {
+      const first = run('allow.md', 'sess_a');
+      await waitStatus(first, 'waiting_human');
+      const [req] = engine.listPendingApprovals(first);
+      expect(req.tool).toBe('fs_write');
+      expect(engine.resolveApproval(first, req.approvalId, true, 'session')).toBe(true);
+      await waitTerminal(first);
+      const again = run('again.md', 'sess_a');
+      await waitTerminal(again);
+      expect(eventStore.listByRun(again).find(e => e.type === 'tool.approval_auto')?.payload.rule).toBe('session_always');
+      expect(readFileSync(join(askDir, 'again.md'), 'utf8')).toBe('已复核');
+
+      for (const session of ['sess_a', 'sess_b']) {
+        const name = 'scheduled-' + session + '.md';
+        const scheduled = run(name, session, true);
+        await waitTerminal(scheduled);
+        const events = eventStore.listByRun(scheduled);
+        expect(events.some(e => e.type === 'tool.call_started' && e.toolName === 'fs_write')).toBe(true);
+        expect(events.find(e => e.type === 'tool.approval_resolved')?.payload).toMatchObject({ approved: false, unattended: true });
+        expect(existsSync(join(askDir, name))).toBe(false);
+      }
+      const other = run('other.md', 'sess_b');
+      await waitStatus(other, 'waiting_human');
+      const [pending] = engine.listPendingApprovals(other);
+      expect(pending?.file).toBe('other.md');
+      engine.resolveApproval(other, pending.approvalId, false);
+      await waitTerminal(other);
+      expect(existsSync(join(askDir, 'other.md'))).toBe(false);
+    } finally { engine.clearSessionApprovalRules(); }
   });
 
   it('斜杠命令：/cmd 在 startRun 内展开（事件带 expandedFrom）', async () => {

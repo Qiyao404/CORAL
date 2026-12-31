@@ -79,7 +79,7 @@ export function registerTaskRoutes(
     const { status, limit, offset, includeRuns, q } = request.query as any;
     if (includeRuns === 'true') {
       return taskOverview(status, Math.max(1, Math.min(200, parseInt(limit) || 50)), Math.max(0, parseInt(offset) || 0),
-        typeof q === 'string' ? q.trim() : '');
+        typeof q === 'string' ? q.trim() : '', (request.query as any).follow === 'true');
     }
     let tasks = taskStore.getAll();
 

@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
-import { mkdtempSync, rmSync, mkdirSync } from 'fs';
+import { mkdtempSync, rmSync, mkdirSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import type { ChatRequest, ChatResponse } from '../../providers/types.js';
@@ -75,11 +75,11 @@ function loopingLLM() {
     isDemoMode: () => false,
   };
 }
-const directLLM = () => {
+const directLLM = (content = '直接回答') => {
   const requests: ChatRequest[] = [];
   return {
     requests,
-    async chat(req: ChatRequest): Promise<ChatResponse> { requests.push(req); return { content: '直接回答', toolCalls: [], usage: { inputTokens: 10, outputTokens: 5 }, stopReason: 'end' } as ChatResponse; },
+    async chat(req: ChatRequest): Promise<ChatResponse> { requests.push(req); return { content, toolCalls: [], usage: { inputTokens: 10, outputTokens: 5 }, stopReason: 'end' } as ChatResponse; },
     async complete() { return { content: '（测试摘要器）' }; },
     isDemoMode: () => false,
   };
@@ -168,6 +168,92 @@ describe('快速模式 · 真引擎', () => {
     await waitTerminal(runStore, runId);
     expect(SYSTEM_OF(llm.requests[0])).not.toContain('ANSWER MODE: QUICK');
     expect(eventsOf(eventStore, runId).find(e => e.type === 'run.created')?.payload.answerMode).toBeUndefined();
+  });
+});
+
+describe('按需提供技能', () => {
+  it('用户点选优先，按内容匹配候选，按需取回未选技能，全部展开后仍能调用，选择对下一次任务隔离', async () => {
+    const dir = join(tmp, 'catalog');
+    for (const [name, desc] of Object.entries({ 'meeting-notes': '会议纪要、整理周会笔记', 'web-search': '联网检索', 'star-log': '天文观测', 'plant-map': '绿植配置', 'tide-table': '潮汐观测' })) {
+      mkdirSync(join(dir, name), { recursive: true });
+      writeFileSync(join(dir, name, 'SKILL.md'), ['---', 'name: ' + name, 'description: ' + desc, 'version: "1.0.0"', 'execution_mode: llm_only', '---', '# ' + name].join('\n'));
+    }
+    const reg = new FilesystemSkillRegistry(dir);
+    await reg.reloadAll();
+    expect(reg.listAll()).toHaveLength(5);
+    const calls: ChatRequest[] = [];
+    const llm = { ...directLLM(), async chat(req: ChatRequest) {
+      calls.push(req);
+      const toolCalls = calls.length <= 2 ? [{ id: 'discover-' + calls.length, name: 'load_skills', input: { names: calls.length === 1 ? ['plant-map'] : ['*'] } }] :
+        calls.length === 3 ? [{ id: 'call-tide', name: 'skill_tide-table', input: {} }] : [];
+      return { content: toolCalls.length ? '' : '已答复', toolCalls, usage: { inputTokens: 10, outputTokens: 10 }, stopReason: toolCalls.length ? 'tool_use' : 'end' } as ChatResponse;
+    } };
+    const executed: string[] = [];
+    const executor = { currentManifest: (name: string) => reg.getByName(name), execute: async (req: any) => {
+      executed.push(req.skillName);
+      return { success: true, data: { level: 1 }, meta: { durationMs: 1, skillVersion: '1', executionMode: 'llm_only' } };
+    } };
+    const runStore = new RunStore(), eventStore = new RunEventStore();
+    const engine = new RunEngine({ llm, skillRegistry: reg, skillExecutor: executor, runStore, eventStore, checkpointStore: new CheckpointStore() } as any);
+    const { runId } = await engine.startRun({ goal: '请使用 star-log 技能，整理会议纪要' });
+    expect((await waitTerminal(runStore, runId)).status).toBe('completed');
+    const skills = (req: ChatRequest) => toolNames(req).filter(x => x.startsWith('skill_')).sort();
+    expect(toolNames(calls[0])).toContain('load_skills');
+    expect(skills(calls[0])).toEqual(['skill_meeting-notes', 'skill_star-log', 'skill_web-search']);
+    expect(skills(calls[1])).toContain('skill_plant-map');
+    expect(skills(calls[1])).not.toContain('skill_tide-table');
+    expect(skills(calls[2])).toHaveLength(5);
+    expect(executed).toEqual(['tide-table']);
+    expect(eventsOf(eventStore, runId).find(e => e.type === 'run.startup_snapshot')?.payload.offeredSkills).toEqual(skills(calls[0]));
+    const next = await engine.startRun({ goal: '你好' });
+    expect((await waitTerminal(runStore, next.runId)).status).toBe('completed');
+    expect(skills(calls.at(-1)!)).toEqual(['skill_web-search']);
+    expect(SYSTEM_OF(calls.at(-1)!)).toContain('skip todo_write');
+  });
+});
+
+describe('对话交付文件', () => {
+  it('完整网页无工作区也能预览、从历史下载，文件字节不混入解释和围栏', async () => {
+    const html = '<!DOCTYPE html>\r\n<html lang="zh"><body>茶会 & $1</body></html>';
+    const llm = directLLM('已整理。\n\n```html\r\n' + html + '\r\n```\n离线打开。');
+    const { engine, runStore, eventStore } = makeEngine(llm);
+    const app = (await import('fastify')).default();
+    registerRunRoutes(app, engine);
+    try {
+      const started = await app.inject({ method: 'POST', url: '/api/runs', payload: { goal: '帮我生成一个网页，文件名为「茶会.html」', sessionId: 'html-demo' } });
+      expect(started.statusCode).toBe(201);
+      const id = started.json().runId;
+      const row = await waitTerminal(runStore, id);
+      expect(row.final_content).toContain(html);
+      expect(SYSTEM_OF(llm.requests[0])).toContain('茶会.html');
+      expect(eventsOf(eventStore, id).find(e => e.type === 'run.started')?.payload.fileHint).toContain('茶会.html');
+      const meta = (await app.inject({ url: '/api/sessions/html-demo/artifacts' })).json().byRun[id];
+      expect(meta).toEqual([{ name: '茶会.html', rel: '茶会.html', action: 'download' }]);
+      const url = '/api/runs/' + id + '/download';
+      const res = await app.inject({ url });
+      expect(res.statusCode).toBe(200);
+      expect(res.rawPayload).toEqual(Buffer.from(html));
+      expect(res.headers['content-type']).toBe('application/octet-stream');
+      expect(res.headers['content-disposition']).toContain("attachment; filename=");
+      expect(res.headers['content-disposition']).toContain("filename*=UTF-8''" + encodeURIComponent('茶会.html'));
+      expect((await app.inject({ url: url + '?preview=1' })).json()).toMatchObject({ kind: 'text', name: '茶会.html', content: html });
+    } finally { await app.close(); }
+  });
+
+  it('只有说明或半截内容时不产生虚假的可下载文件', async () => {
+    const llm = directLLM('已生成 report.html\n```html\n<html>');
+    const { engine, runStore, eventStore } = makeEngine(llm);
+    const app = (await import('fastify')).default();
+    registerRunRoutes(app, engine);
+    try {
+      const { runId } = await engine.startRun({ goal: '请生成 report.html' });
+      const row = await waitTerminal(runStore, runId);
+      expect(row.final_content).toContain('<html>');
+      expect(row.end_reason).toBe('delivery_missing');
+      expect(eventStore.listArtifacts(runId)).toEqual([]);
+      expect((await app.inject({ url: '/api/runs/' + runId + '/download' })).statusCode).toBe(404);
+      expect((await app.inject({ url: '/api/runs/' + runId + '/download' })).json()).toEqual({ error: '没有可下载的交付文件' });
+    } finally { await app.close(); }
   });
 });
 

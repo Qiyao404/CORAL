@@ -1,18 +1,21 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import {
   X, ArrowUp, FolderOpen, CheckCircle2, XCircle, Loader2, ChevronDown, ChevronRight,
-  Pause, Wrench, ShieldAlert, ListTodo, Paperclip, Type, Trash2,
-  Search, PanelLeft, SquarePen, AtSign, Slash, Pin, PinOff, ChevronsDownUp,
-  FolderPlus, Activity, ChevronDown as ChevronDownIcon, GitBranch, Database, Coins, FileText, Download, Wand2, Zap, Inbox, HelpCircle, PenLine, ShieldCheck, Square,
+  Pause, Wrench, ShieldAlert, ListTodo, Plus, Type, Trash2,
+  Search, ListFilter, AtSign, Slash, Pin, PinOff, ChevronsDownUp,
+  NotebookText, Copy, List, SlidersHorizontal, GitBranch, Database, Coins, FileText, Download, Wand2, Zap, Inbox, HelpCircle, PenLine, ShieldCheck, Square,
 } from 'lucide-react';
+import { DeliveryFiles, deliveredText } from '../components/DeliveryFiles';
+import { AssistantDialog } from '../components/AssistantDialog';
+import { AssistantNav } from '../components/AssistantNav';
 import { ComposerChoices, findChoices, useComposerChoices } from '../components/ComposerChoices';
-import { DiffWithComments } from '../components/DiffWithComments';
+import { ReuseActions } from '../components/ReuseActions';
+import { ReviewCard } from '../components/ReviewCard';
 import { EvidencePreview } from '../components/EvidencePreview';
-import { mergeReason, reasonRoom, type LineComment } from '../components/diff-comments';
 import { collectionActivity, groupCollections, readStoredSessionPrefs, writeSessionPrefs, togglePinned, setCollapsed as setSessionCollapsed, AUTO_COLLAPSE_CHOICES, type SessionPrefs } from './session-groups';
 import { api } from '../api/client';
-import { Button, Card, Select, EmptyState, Modal, Input, Fold } from '../components/ui';
+import { Button, Select, Input, Fold } from '../components/ui';
 import { describeAction, ExecutionLogView } from '../components/ExecutionLog';
 import { Markdown } from '../components/Markdown';
 import { ModelPicker } from '../components/ModelPicker';
@@ -149,7 +152,9 @@ function WaitForRun({ runId, visibleEvents, onFinish }: {
   return null;
 }
 
-export default function ChatPage({ visible = true, onRetain }: { visible?: boolean; onRetain?: (keep: boolean) => void }) {
+export default function ChatPage({ visible = true, revision, attention, connectedGlobal, children }: {
+  visible?: boolean; revision?: number; attention?: number; connectedGlobal?: boolean; children?: ReactNode;
+}) {
   const navigate = useNavigate();
   const { t, lang } = useI18n();
   const [params] = useSearchParams();
@@ -161,17 +166,20 @@ export default function ChatPage({ visible = true, onRetain }: { visible?: boole
   const submitRun = useRunSubmit(api.createRun);
   const [collapsed, setCollapsed] = useState(false);
   const [search, setSearch] = useState('');
-  const runParam = params.get('run');
+  const [recentOpen, setRecentOpen] = useState(true);
+  const runParam = visible ? params.get('run') : null;
   const selectedRun = runParam && /^[\w-]+$/.test(runParam) ? runParam : null;
   const standalone = !params.has('session') && !params.has('new') ? selectedRun : null;
   const [activeRunId, setActiveRunId] = useState<string | null>(standalone);
   const [currentSessionId, setCurrentSessionId] = useState<string | null>(() =>
-    params.has('new') ? 'sess_' + newClientId() : params.get('session'));
+    !visible ? null : params.has('new') ? 'sess_' + newClientId() : params.get('session'));
   const selection = useRef({ sessionId: currentSessionId, runId: activeRunId, visible });
   selection.current = { sessionId: currentSessionId, runId: activeRunId, visible };
   const { index, refresh: loadSessions, error: historyFailed, more, hasMore, loading: loadingSessions } = useSessionIndex();
   const { supportsFollowUp } = index;
   const { sessions, collections } = useMemo(() => groupSessions(index), [index]);
+  const [needsSetup, setNeedsSetup] = useState(false);
+  const [uploadChoice, setUploadChoice] = useState<File[]>([]);
   const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
   const [wsModal, setWsModal] = useState<{ open: boolean; name: string; dir: string; permission: string; error: string }>({ open: false, name: '', dir: '', permission: 'ask', error: '' });
   // 附件暂存（staging）语义：uploadedFiles 只代表"将随下一条消息发送"的文件 —
@@ -184,7 +192,7 @@ export default function ChatPage({ visible = true, onRetain }: { visible?: boole
   const [earlier, setEarlier] = useState<'idle' | 'loading' | 'failed'>('idle');
   const [sessionRuns, setSessionRuns] = useState<Array<Branch & {
     id: string; goal: string; older?: boolean; workspace_id?: string | null;
-    automation_session?: boolean; final_content?: string | null; status: string; created_at: string;
+    automation_session?: boolean; final_content?: string | null; end_reason?: string | null; status: string; created_at: string;
   }>>([]);
 
   const session = sessions.find(s => s.sessionId === currentSessionId);
@@ -209,6 +217,7 @@ export default function ChatPage({ visible = true, onRetain }: { visible?: boole
   const goal = draft?.text ?? '';
   const uploadedFiles = draft?.files ?? [];
   const [defaultWorkspace] = useState(() => localStorage.getItem('coral.workspaceId') ?? '');
+  const [autoFiles, setAutoFiles] = useState(false);
   const [workspacesReady, setWorkspacesReady] = useState(false);
   const requestedWorkspace = draft?.workspaceId ?? (sourceWorkspace === undefined ? defaultWorkspace : sourceWorkspace ?? '');
   const workspaceId = workspacesReady && !workspaces.some(w => w.id === requestedWorkspace) ? '' : requestedWorkspace;
@@ -228,7 +237,7 @@ export default function ChatPage({ visible = true, onRetain }: { visible?: boole
     if (!el) return;
     el.style.height = 'auto';
     el.style.height = el.scrollHeight + 'px';
-  }, [goal, visible]);
+  }, [goal, visible, activeRunId]);
 
   const { commands, skills } = useComposerChoices(visible);
   const [slashIndex, setSlashIndex] = useState(0);
@@ -362,18 +371,23 @@ export default function ChatPage({ visible = true, onRetain }: { visible?: boole
 
   // 右侧预览抽屉
   const [preview, setPreview] = useState<{ open: boolean; loading?: boolean; name?: string; kind?: string; content?: string; rawUrl?: string; note?: string; error?: string } | null>(null);
-  const openPreview = async (rel: string, source?: string | null) => {
+  const openPreview = async (rel: string, source?: string | null, runId?: string) => {
     const name = rel.split('/').pop();
-    if (!source) { setPreview({ open: true, name, error: t('chat.previewNoWorkspace') }); return; }
+    if (!source && !runId) { setPreview({ open: true, name, error: t('chat.previewNoWorkspace') }); return; }
     const request = { open: true, loading: true, name };
     setPreview(request);
     try {
-      const d = await api.previewFile(source, rel);
-      setPreview(prev => prev === request ? { open: true, name: d.name ?? name, kind: d.kind, content: d.content, rawUrl: d.rawUrl, note: d.note } : prev);
+      const d = runId ? await api.previewAnswer(runId) : await api.previewFile(source!, rel);
+      setPreview(prev => prev === request ? { open: true, name: d.name ?? name, kind: d.kind, content: d.content, rawUrl: d.rawUrl, note: d.truncated ? t('chat.previewHead') : d.note } : prev);
     } catch (err: any) {
       setPreview(prev => prev === request ? { open: true, name, error: err?.message ?? t('chat.previewFailed') } : prev);
     }
   };
+
+  const delivery = (id: string, source?: string | null) => <DeliveryFiles items={allArtifacts[id]} runId={id}
+    source={source} workspace={workspaces.find(w => w.id === source)?.name} preview={openPreview} />;
+  const previewDownload = preview?.rawUrl?.endsWith('/download') ? preview.rawUrl
+    : preview?.rawUrl && preview.rawUrl + (preview.rawUrl.includes('?') ? '&' : '?') + 'download=1';
 
   const streamingText = useMemo(() => {
     const reported = new Set(events.filter(e => e.type === 'loop.progress_report').map(e => e.payload.step));
@@ -396,6 +410,7 @@ export default function ChatPage({ visible = true, onRetain }: { visible?: boole
       setWsModal({ open: false, name: '', dir: '', permission: 'ask', error: '' });
       await loadWorkspaces();
       setWorkspaceId(ws.id);
+      if (uploadChoice.length) void handleUpload(uploadChoice, ws.id);
     } catch (err: any) {
       setWsModal(m => ({ ...m, error: err.message }));
     }
@@ -409,35 +424,38 @@ export default function ChatPage({ visible = true, onRetain }: { visible?: boole
     } catch (err: any) { alert(t('chat.permissionChangeFailed', { message: err.message })); }
   };
 
-  const handleUpload = async (file: File) => {
-    if (!workspaceId || uploading) { if (!workspaceId) alert(t('chat.uploadNeedWorkspace')); return; }
-    if (file.size > 1024 * 1024) { alert(t('chat.uploadFileTooLarge')); return; }
+  const [dragging, setDragging] = useState(false);
+  const handleUpload = async (files: File[], target = workspaceId) => {
+    if (uploading || !files.length) return;
+    if (!target || workspaces.find(w => w.id === target)?.permission === 'readonly') {
+      if (workspaceLocked) setInjectNote(t('chat.workspaceLock'));
+      else setUploadChoice(files);
+      return;
+    }
+    setUploadChoice([]);
     setUploading(true);
+    setPending(null);
+    const errors: string[] = [];
     try {
-      // 二进制类型走 base64 保真通道（.docx/.xlsx 等）；文本直传
-      const binaryExts = /\.(docx|xlsx|pptx|pdf|zip|png|jpe?g|gif|webp|woff2?|ttf|mp3|mp4|sqlite)$/i;
-      const isBinary = binaryExts.test(file.name);
-      if (isBinary) {
-        // 分块 base64（展开运算符对大文件会栈溢出）
-        const buf = new Uint8Array(await file.arrayBuffer());
-        let b64 = '';
-        for (let i = 0; i < buf.length; i += 0x8000) {
-          b64 += String.fromCharCode(...buf.subarray(i, i + 0x8000));
-        }
-        await api.uploadWorkspaceFile(workspaceId, file.name, btoa(b64), 'base64');
-      } else {
-        await api.uploadWorkspaceFile(workspaceId, file.name, await file.text());
+      for (const file of files) {
+        if (file.size > 1024 * 1024) { errors.push(file.name + ' · ' + t('chat.uploadFileTooLarge')); continue; }
+        try {
+          // 按原字节上传，保留文档、非 UTF-8 文本以及字节序标记。
+          const bytes = new Uint8Array(await file.arrayBuffer());
+          let data = '';
+          for (let i = 0; i < bytes.length; i += 0x8000) data += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+          await api.uploadWorkspaceFile(target, file.name, btoa(data), 'base64');
+          updateDraft(d => ({ ...d, workspaceId: target, retry: undefined, files: [...new Set([...d.files, file.name])] }));
+          if (selection.current.sessionId === currentSessionId) {
+            setWsFiles(prev => [...prev.filter(f => f.rel !== file.name), { name: file.name, rel: file.name, size: file.size }]);
+          }
+        } catch (err: any) { errors.push(file.name + ' · ' + err.message); }
       }
-      updateDraft(d => ({ ...d, workspaceId, files: [...new Set([...d.files, file.name])] }));
       if (selection.current.sessionId === currentSessionId) {
-        setWsFiles(prev => [...prev.filter(f => f.rel !== file.name), { name: file.name, rel: file.name, size: file.size }]);
+        setInjectNote(errors.length ? t('chat.uploadFailed', { message: errors.join(' / ') }) : null);
         focusComposer();
       }
-    } catch (err: any) {
-      alert(t('chat.uploadFailed', { message: err.message }));
-    } finally {
-      setUploading(false);
-    }
+    } finally { setUploading(false); }
   };
 
   const [expandedSets, setExpandedSets] = useState<Set<string>>(new Set()); // 对话集折叠状态
@@ -451,21 +469,26 @@ export default function ChatPage({ visible = true, onRetain }: { visible?: boole
   const threadSeq = useRef(0);
   const [threadFailed, setThreadFailed] = useState(false);
 
+  const workspaceSeq = useRef(0);
   const loadWorkspaces = useCallback(async () => {
+    const id = ++workspaceSeq.current;
     try {
       const res = await api.listWorkspaces();
+      if (id !== workspaceSeq.current) return;
       const items = res.items ?? [];
       setWorkspaces(items);
+      setAutoFiles(res.autoApproveFiles === true);
       setWorkspacesReady(true);
     } catch { /* 静默 */ }
   }, []);
 
   useEffect(() => {
+    void loadSessions();
     if (!visible) return;
-    // 导航/刷新恢复：自动续接最近会话的逻辑在下方 effect（sessions 变化时）
-    loadSessions();
-    loadWorkspaces();
-  }, [loadSessions, loadWorkspaces, visible]);
+    void loadWorkspaces();
+    window.addEventListener('focus', loadWorkspaces);
+    return () => window.removeEventListener('focus', loadWorkspaces);
+  }, [loadSessions, loadWorkspaces, visible, revision]);
 
   const [targetUnavailable, setTargetUnavailable] = useState(false);
   const target = visible && params.get('session') === currentSessionId ? selectedRun : null;
@@ -492,7 +515,7 @@ export default function ChatPage({ visible = true, onRetain }: { visible?: boole
         } else missing = true;
       }
       const items = rows
-        .map((r: any) => ({ id: r.id, goal: promptText(r.goal), older: r.id === older, workspace_id: r.workspace_id, automation_session: r.automation_session, final_content: r.final_content, status: r.status, created_at: r.created_at, parent_run_id: r.parent_run_id, fork_from_seq: r.fork_from_seq }))
+        .map((r: any) => ({ id: r.id, goal: promptText(r.goal), older: r.id === older, workspace_id: r.workspace_id, automation_session: r.automation_session, final_content: r.final_content, end_reason: r.end_reason, status: r.status, created_at: r.created_at, parent_run_id: r.parent_run_id, fork_from_seq: r.fork_from_seq }))
         .reverse();
       // 将来源与提问分开，编辑只会带入这一轮的新要求。
       const enriched = await Promise.all(items.map(async (r: any) => {
@@ -581,11 +604,11 @@ export default function ChatPage({ visible = true, onRetain }: { visible?: boole
   // 评测 / 基准这类自动化会话不自动选中：在里面接着提问会把最近一道评测题的完整过程带进新任务；
   // 只有自动化会话时一个都不选，停在"新建任务"
   useEffect(() => {
-    if (!currentSessionId && !activeRunId) {
+    if (visible && !currentSessionId && !activeRunId) {
       const pick = pickAutoSession(sessions);
       if (pick?.sessionId) setCurrentSessionId(pick.sessionId);
     }
-  }, [sessions, currentSessionId, activeRunId]);
+  }, [sessions, currentSessionId, activeRunId, visible]);
 
 
   // ── 验证判决卡（A2）：从事件流取 run.verified — 级别 + 逐行结果；失败行可人工采纳进 CHECKS.md ──
@@ -648,7 +671,6 @@ export default function ChatPage({ visible = true, onRetain }: { visible?: boole
   // run 执行中发送不再静默开并行第二个 run —— 弹选择条由用户定夺
   const [pending, setPending] = useState<ChatMessageDraft | null>(null);
   const [queue, setQueue] = useState<ChatMessageDraft[]>([]);
-  const [sendingQueued, setSendingQueued] = useState(0);
   const [injectNote, setInjectNote] = useState<string | null>(null);
   const [reportRequest, setReportRequest] = useState<{ previous?: string; sent: boolean } | null>(null);
   // 回答模式（2026-12-30）：默认详细；切到快速后，之后发出的任务带 answerMode: 'quick'。不写浏览器存储——重开页面回到详细，
@@ -658,16 +680,13 @@ export default function ChatPage({ visible = true, onRetain }: { visible?: boole
   const queuedFollowUp = queue.find(m => m.runId === activeRunId);
   const runExecuting = Boolean(activeRunId) && !view.runStatus && !unreadable;
   const unsent = [...drafts].filter(([, d]) => d.text.trim() || d.files.length);
-  const keep = Boolean(unsent.length || queue.length || sendingQueued || submitting || uploading);
-  // 仅有未发内容或在途操作时保留页面。草稿不写入浏览器存储。
-  useLayoutEffect(() => { onRetain?.(keep); }, [keep, onRetain]);
-
   useEffect(() => {
     setOptimizer(null);
     setPending(null);
     setInjectNote(null);
     setReportRequest(null);
     setPreview(null);
+    setUploadChoice([]);
     setPromotedLines(new Set());
     setShowChecks(null);
     setActiveQIdx(0);
@@ -697,14 +716,7 @@ export default function ChatPage({ visible = true, onRetain }: { visible?: boole
     }
   };
 
-  const chooseFile = () => {
-    if (workspaceId) { filePicker.current?.click(); return; }
-    if (!workspaces.length) setWsModal({ open: true, name: '', dir: '', permission: 'ask', error: '' });
-    else {
-      setInjectNote(t('chat.uploadNeedWorkspace'));
-      document.querySelector<HTMLSelectElement>('.workspace-choice')?.focus();
-    }
-  };
+  const newWorkspace = () => setWsModal({ open: true, name: '', dir: '', permission: 'ask', error: '' });
 
   const newThread = (skill?: string) => {
     const sid = 'sess_' + newClientId();
@@ -760,8 +772,7 @@ export default function ChatPage({ visible = true, onRetain }: { visible?: boole
 
   const sendGoal = async (message: ChatMessageDraft, queued = false) => {
     const { request } = message;
-    if (queued) setSendingQueued(n => n + 1);
-    else setSubmitting(true);
+    if (!queued) setSubmitting(true);
     try {
       const res = await submitRun(request, request.sessionId);
       const files = request.files;
@@ -779,12 +790,11 @@ export default function ChatPage({ visible = true, onRetain }: { visible?: boole
       updateDraft(d => ({ ...d, retrySession: request.sessionId, sendError: reason, retry: message }),
         queued ? request.sessionId : currentSessionId);
     } finally {
-      if (queued) setSendingQueued(n => n - 1);
-      else setSubmitting(false);
+      if (!queued) setSubmitting(false);
     }
   };
 
-  const submit = () => {
+  const submit = (queueOnly = false) => {
     if (!goal.trim() || submitting || uploading || unreadable) return;
     if (!automation && view.runStatus === 'cancelled' && /^(继续|继续任务|继续执行|resume|continue(?: task)?)[。！!]?$/i.test(goal.trim()) && !uploadedFiles.length) {
       void continueRun(true);
@@ -792,7 +802,8 @@ export default function ChatPage({ visible = true, onRetain }: { visible?: boole
     }
     const message = prepareMessage(goal);
     if (runExecuting && message.request.sessionId === currentSessionId) {
-      setPending(message);
+      if (queueOnly) enqueue(message);
+      else setPending(message);
       return;
     }
     void sendGoal(message);
@@ -829,10 +840,10 @@ export default function ChatPage({ visible = true, onRetain }: { visible?: boole
     } finally { setSubmitting(false); }
   };
 
-  const chooseQueue = () => {
-    if (!pendingSend || queuedFollowUp) return;
-    setQueue(prev => [...prev, pendingSend]);
-    consumeDraft(pendingSend);
+  const enqueue = (message: ChatMessageDraft) => {
+    if (queuedFollowUp) return;
+    setQueue(prev => [...prev, message]);
+    consumeDraft(message);
     setPending(null);
   };
 
@@ -999,7 +1010,7 @@ export default function ChatPage({ visible = true, onRetain }: { visible?: boole
   /** 侧栏单条会话条目（集合内嵌入时缩进）；col = 它所在的对话集（有它才给图钉 / 收起） */
   const renderSessionItem = (s: SessionItem, nested = false, col?: { root: string; sessions: SessionItem[] }) => {
     const isSession = Boolean(s.sessionId);
-    const active = isSession ? currentSessionId === s.sessionId : activeRunId === s.runs[0]?.id;
+    const active = visible && (isSession ? currentSessionId === s.sessionId : activeRunId === s.runs[0]?.id);
     const status = (s.runs[0]?.id === activeRunId && view.runStatus) || s.runs[0]?.status || '';
     const match = query ? s.runs.find(r => r.goal.toLowerCase().includes(query)) : undefined;
     const turns = s.count ?? s.runs.length;
@@ -1013,11 +1024,11 @@ export default function ChatPage({ visible = true, onRetain }: { visible?: boole
       >
         <button className="flex-1 min-w-0 text-left py-2.5 pl-3 cursor-pointer rounded-xl" title={title}
           aria-current={active ? 'true' : undefined} onClick={() => {
-            if (match && s.sessionId) navigate('/chat?' + new URLSearchParams({ session: s.sessionId, run: match.id }));
+            if ((match || !visible) && s.sessionId) navigate('/chat?' + new URLSearchParams({ session: s.sessionId, ...(match ? { run: match.id } : {}) }));
             else openThread(s.sessionId, s.runs[0]?.id ?? null);
           }}>
-          <p className={`truncate text-[13px] ${active ? 'text-fg-primary font-medium' : 'text-fg-secondary'}`}>{title}</p>
-          <p className="flex items-center gap-1.5 mt-1 text-[11px] text-fg-muted">
+          <p className={`truncate text-[13px] ${active ? 'text-fg-primary font-medium' : 'text-fg-secondary'}`}>{nested && !match && col?.root === s.sessionId ? t('chat.originalThread') : title}</p>
+          <p className="session-meta" data-status={status}>
             <span className={`status-dot ${status}`} />
             {unsent.some(([id]) => id === s.sessionId) && <span className="text-brand">{t('chat.draft')}</span>}
             {t(statusLabel(status))}
@@ -1048,7 +1059,7 @@ export default function ChatPage({ visible = true, onRetain }: { visible?: boole
     const expanded = Boolean(query) || expandedSets.has(col.root);
     const totalRuns = col.sessions.reduce((n, s) => n + (s.count ?? s.runs.length), 0);
     return (
-      <div key={col.root} className="rounded-lg border border-glass-border/60 overflow-hidden">
+      <div key={col.root} className="thread-set">
         <div className="group session-row flex items-center bg-bg-elev/40 hover:bg-bg-elev/60">
           <button
             title={col.topic}
@@ -1073,7 +1084,6 @@ export default function ChatPage({ visible = true, onRetain }: { visible?: boole
         </div>
         <Fold open={expanded}>
           <div className="pb-1">
-            <p className="px-3 pt-1 text-[10px] text-fg-muted">{t('chat.threadListHint')}</p>
             {col.sessions.map(s => renderSessionItem(s, true, col))}
           </div>
         </Fold>
@@ -1082,24 +1092,22 @@ export default function ChatPage({ visible = true, onRetain }: { visible?: boole
   };
 
   return (
-    <div className="chat-shell flex h-dvh">
+    <div className="assistant-desk">
       {queue.map(message => (
         <WaitForRun key={message.runId} runId={message.runId!} visibleEvents={message.runId === activeRunId ? events : undefined} onFinish={() => {
           setQueue(prev => prev.filter(item => item !== message));
           void sendGoal(message, true);
         }} />
       ))}
-      {/* 左侧：历史会话 */}
-      <aside aria-label={t('chat.history')} className={`history-pane shrink-0 bg-bg-panel flex-col relative ${collapsed ? 'hidden' : 'flex'}`}>
-        <PaneHandle />
-        <div className="px-4 h-16 flex items-center justify-between shrink-0">
-          <span className="text-sm font-semibold">{t('chat.history')}</span>
-          <button className="chat-icon" title={t('chat.hideHistory')} aria-label={t('chat.hideHistory')} onClick={() => setCollapsed(true)}><PanelLeft className="w-4 h-4" /></button>
-        </div>
-        <div className="px-3 space-y-2 pb-3">
-          <button onClick={() => newThread()} className="w-full flex items-center gap-2 py-2.5 px-3 rounded-xl bg-brand-soft text-brand hover:bg-brand/15 text-sm font-medium" title={t('chat.startNewSession')}>
-            <SquarePen className="w-4 h-4" />{t('chat.new')}
+      <AssistantNav compact={collapsed} collapse={() => setCollapsed(v => !v)} attention={attention} connected={connectedGlobal}
+        empty={visible && !activeRunId} onNew={() => visible ? newThread() : navigate('/chat?new=1')}>
+        <div className="recent-heading">
+          <button aria-expanded={recentOpen} onClick={() => setRecentOpen(v => !v)}>
+            {t('app.recentChats')}<ChevronDown size={15} />
           </button>
+          <details className="pop-menu history-options">
+            <summary aria-label={t('app.historyOptions')} title={t('app.historyOptions')}><ListFilter size={16} /></summary>
+            <div>
           <label className="relative flex items-center">
             <Search className="pointer-events-none absolute left-3 w-3.5 h-3.5 text-fg-muted" />
             <input type="search" placeholder={t('chat.searchHistory')} aria-label={t('chat.searchHistory')} className="min-w-0 w-full text-xs py-2.5 pl-9 pr-3 rounded-xl" value={search} onChange={e => setSearch(e.target.value)} />
@@ -1118,12 +1126,16 @@ export default function ChatPage({ visible = true, onRetain }: { visible?: boole
               ))}
             </select>
           </label>
+            </div>
+          </details>
         </div>
-        <div className="flex-1 overflow-y-auto px-2 pb-3 space-y-1">
+        <div className="recent-clip" data-open={recentOpen} inert={!recentOpen}>
+        <div className="recent-list">
+          {query && <button className="history-query" onClick={() => setSearch('')}>{search}<X size={14} /></button>}
           {newDrafts.map(([id, d]) => (
             <button key={id} className="w-full text-left py-2.5 px-3 rounded-xl hover:bg-bg-raise aria-[current=true]:bg-bg-elev"
               aria-current={currentSessionId === id ? 'true' : undefined}
-              onClick={() => { openThread(id, null); focusComposer(); }}>
+              onClick={() => { if (visible) { openThread(id, null); focusComposer(); } else navigate('/chat?' + new URLSearchParams({ session: id! })); }}>
               <p className="text-[13px] truncate">{d.text.trim() || d.files[0]}</p>
               <span className="text-brand text-[11px]">{t('chat.draft')}</span>
             </button>
@@ -1169,18 +1181,28 @@ export default function ChatPage({ visible = true, onRetain }: { visible?: boole
             ))}
           {hasMore && <button disabled={loadingSessions} onClick={more} className="block w-full py-3 text-xs text-brand">{t('chat.moreSessions')}</button>}
         </div>
-      </aside>
-
-      {/* 主区 */}
-      <div className="chat-main flex-1 flex flex-col min-w-0" data-empty={!activeRunId}>
+        </div>
+      </AssistantNav>
+      <main className={`flex-1 min-w-0 h-dvh ${visible ? 'overflow-hidden' : 'overflow-auto'}`}>
+        {!visible ? children : <div className="chat-shell flex h-dvh">
+      <div className="chat-main flex-1 flex flex-col min-w-0" data-empty={!activeRunId} data-dragging={dragging}
+        onDragOver={e => {
+          if (!e.dataTransfer.types.includes('Files')) return;
+          e.preventDefault(); setDragging(true);
+        }}
+        onDragLeave={e => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDragging(false); }}
+        onDrop={e => {
+          setDragging(false);
+          if (!e.dataTransfer.files.length) return;
+          e.preventDefault();
+          void handleUpload(Array.from(e.dataTransfer.files));
+        }}>
+        {dragging && <div className="file-drop">{t(workspaceId ? 'chat.dropFiles' : 'chat.uploadNeedWorkspace')}</div>}
         <div className="chat-heading">
-          {collapsed && <button className="chat-icon" title={t('chat.showHistory')} aria-label={t('chat.showHistory')} onClick={() => setCollapsed(false)}>
-            <PanelLeft className="w-4 h-4" />
-          </button>}
-          <div className="min-w-0 flex-1">
+          <div className="conversation-title">
             <h1 className="text-sm font-semibold text-fg-primary truncate" title={heading}>{heading || t('chat.title')}</h1>
             <div className="flex items-center gap-2 text-xs text-fg-muted mt-0.5">
-              {activeRunId && !unreadable && <span className="shrink-0" title={connected ? t('chat.liveConnected') : undefined}>{t(statusLabel(view.runStatus || (checking ? 'waiting_human' : activeSummary?.status || 'running')))}</span>}
+              {activeRunId && !unreadable && <span className="sr-only" title={connected ? t('chat.liveConnected') : undefined}>{t(statusLabel(view.runStatus || (checking ? 'waiting_human' : activeSummary?.status || 'running')))}</span>}
               {view.answerMode === 'quick' && (
                 <span className="ml-2 inline-flex items-center gap-1 text-brand" data-testid="answer-mode-badge" title={t('chat.answerMode.tip')}>
                   <Zap className="w-3 h-3" />
@@ -1192,7 +1214,7 @@ export default function ChatPage({ visible = true, onRetain }: { visible?: boole
                   onBlur={e => { if (!e.currentTarget.contains(e.relatedTarget)) e.currentTarget.open = false; }}
                   onKeyDown={e => { if (e.key === 'Escape') e.currentTarget.open = false; }}>
                   <summary className="inline-flex items-center gap-1 hover:text-brand cursor-pointer">
-                    {t('chat.usage')}
+                  <span className="sr-only">{t('chat.usage')}</span>
                     {tokenUsage && tokenUsage.percent >= 85 && <span className="text-status-warn">{tokenUsage.percent}%</span>}
                     <ChevronDown className="w-3 h-3" />
                   </summary>
@@ -1217,25 +1239,27 @@ export default function ChatPage({ visible = true, onRetain }: { visible?: boole
           </div>
           {/* 工作区选择器 + 快捷新建 + 权限快改 */}
           <div className="workspace-controls" title={workspaceLocked ? t('chat.workspaceLock') : t('chat.workspace')}>
-            <FolderOpen className="w-4 h-4 text-fg-muted" />
+            {needsSetup && <Link className="setup-model" to="/settings?section=models">{t('chat.setupModel')}</Link>}
+            <FolderOpen size={18} />
             <Select
               value={workspaceId}
               aria-label={t('chat.workspace')}
               disabled={workspaceLocked}
               onChange={e => {
-                if (e.target.value === '__new__') { setWsModal({ open: true, name: '', dir: '', permission: 'ask', error: '' }); return; }
+                if (e.target.value === '__new__') { newWorkspace(); return; }
                 setPending(null);
                 setWorkspaceId(e.target.value);
               }}
               className="workspace-choice min-w-0 !text-xs"
             >
-              <option value="">{workspaces.length === 0 ? t('chat.workspaceUnbound') : t('chat.workspaceDontBind')}</option>
+              <option value="">{t(workspaceId ? 'chat.workspaceDontBind' : 'chat.workspaceUnbound')}</option>
               {workspaces.map(w => (
                 <option key={w.id} value={w.id}>{w.name}</option>
               ))}
               <option value="__new__">{t('chat.newWorkspaceOption')}</option>
             </Select>
-            {workspaceId && (
+            {workspaceId && <>
+              <Link to="/settings?section=workspaces" title={t('chat.managePermission')} aria-label={t('chat.managePermission')}><ShieldCheck size={19} /></Link>
               <Select
                 value={workspaces.find(w => w.id === workspaceId)?.permission ?? 'ask'}
                 onChange={e => changePermission(e.target.value)}
@@ -1244,20 +1268,11 @@ export default function ChatPage({ visible = true, onRetain }: { visible?: boole
                 title={t('chat.permissionTitle')}
               >
                 <option value="readonly">{t('chat.permReadonly')}</option>
-                <option value="ask">{t('chat.permAsk')}</option>
+                <option value="ask">{t(autoFiles ? 'chat.autoGlobal' : 'chat.permAsk')}</option>
                 <option value="auto">{t('chat.permAuto')}</option>
               </Select>
-            )}
-            <button
-              disabled={workspaceLocked}
-              onClick={() => setWsModal({ open: true, name: '', dir: '', permission: 'ask', error: '' })}
-              className="chat-icon"
-              title={t('chat.newWorkspaceTitle')}
-            >
-              <FolderPlus className="w-4 h-4" />
-            </button>
+            </>}
           </div>
-          {collapsed && <button className="chat-icon" onClick={() => newThread()} title={t('chat.new')} aria-label={t('chat.new')}><SquarePen className="w-4 h-4" /></button>}
         </div>
 
         {/* 运行视图 */}
@@ -1267,13 +1282,8 @@ export default function ChatPage({ visible = true, onRetain }: { visible?: boole
           </div>}
           {!activeRunId && !threadFailed && !targetUnavailable && (
             <div className="chat-welcome">
+              <img src="/coral-branch.svg" alt="" />
               <h2>{t('chat.emptyGoalTitle')}</h2>
-              {!goal && <div className="welcome-actions">
-                {[t('chat.exampleSummarize'), t('chat.exampleWorkspaceFiles'), t('chat.exampleNotesToTable')].map(ex => (
-                  <button key={ex} onClick={() => { setGoal(ex); focusComposer(); }}>{ex}</button>
-                ))}
-                <Link to="/skills">{t('chat.openSkills')}<ChevronRight className="w-3.5 h-3.5" /></Link>
-              </div>}
             </div>
           )}
 
@@ -1285,43 +1295,22 @@ export default function ChatPage({ visible = true, onRetain }: { visible?: boole
               <div key={r.id} data-turn={r.id} className={`space-y-3 msg-enter ${r.fork_from_seq != null ? 'ml-8 border-l-2 border-brand/30 pl-3' : ''}`}>
                 {r.id === selectedRun && <p className="text-xs text-brand font-medium">{t('chat.taskTarget')}</p>}
                 <BranchSource run={r} />
-                <PromptBubble goal={r.goal}
+                <PromptBubble goal={r.goal} attachments={<SentAttachments names={runAttachments[r.id]} preview={name => openPreview(name, r.workspace_id)} />}
                   save={!supportsFollowUp || automation ? undefined : value => followUp(r.id, 'revise', value)} />
-                <SentAttachments names={runAttachments[r.id]} preview={name => openPreview(name, r.workspace_id)} />
-                <ProcessSection runId={r.id} defaultOpen={false} />
+                <TurnIdentity status={r.status} endReason={r.end_reason} />
                 {r.status === 'cancelled' && r.final_content
                   ? <ProgressNote text={r.final_content} label={t('chat.earlierDraft')} />
                   : r.final_content?.trim() && (
                   <div className="flex justify-start">
                     <div className="min-w-0 w-full chat-bubble-ai">
-                      <Markdown text={r.final_content} />
+                      <Markdown text={deliveredText(r.final_content, allArtifacts[r.id], t('chat.delivered'))} />
                       <ReplyActions runId={r.id} text={r.final_content} />
                     </div>
                   </div>
                 )}
-                {(() => {
-                  const arts = allArtifacts[r.id];
-                  if (!arts?.length) return null;
-                  return (
-                    <div className="flex justify-start">
-                      <div className="flex flex-wrap gap-1.5 max-w-[85%] items-center">
-                        <span className="text-[10px] text-fg-muted">{t('chat.artifactsProduced')}</span>
-                        {arts.map(a => (
-                          <button
-                            key={a.rel}
-                            onClick={() => openPreview(a.rel, r.workspace_id)}
-                            title={t('chat.clickToPreview', { file: a.rel })}
-                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs bg-brand-soft/50 text-brand border border-brand/25 hover:bg-brand-soft cursor-pointer"
-                          >
-                            <FileText className="w-3 h-3 shrink-0" />
-                            <span className="truncate max-w-40">{a.name}</span>
-                            {a.action === 'modify' && <span className="text-[9px] opacity-70">{t('chat.actionModify')}</span>}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-                  );
-                })()}
+                {delivery(r.id, r.workspace_id)}
+                <ProcessSection runId={r.id} actions={r.status === 'completed' && (!r.end_reason || r.end_reason === 'final_answer') && !automation && r.final_content?.trim()
+                  ? <ReuseActions goal={r.goal} /> : null} />
                 {r.older && earlierButton}
               </div>
             ))}
@@ -1332,7 +1321,14 @@ export default function ChatPage({ visible = true, onRetain }: { visible?: boole
             onEdit={!currentSessionId || !supportsFollowUp || automation ? undefined : value => followUp(activeRunId, 'revise', value)}
             goal={activeGoal} attachments={runAttachments[activeRunId]} branch={activeRun}
             preview={name => openPreview(name, sourceWorkspace)}
-            view={view} events={events} streamingText={streamingText} replay={!deltas.at(-1)?.receivedAt} fullFinal={fullFinal} thinking={thinking} rateLimit={rateLimit}
+            delivery={delivery(activeRunId, sourceWorkspace)} allowReuse={!automation} checking={checking}
+            controls={runExecuting && <>
+              {!checking && view.answerMode !== 'quick' && <button onClick={reportNow} disabled={pendingReport} title={t('chat.reportNowSent')}>
+                <FileText size={16} />{t(pendingReport ? 'chat.interimPending' : 'chat.reportNow')}
+              </button>}
+              <button onClick={cancel} title={t('chat.pause')} aria-label={t('chat.pause')}><Pause size={16} />{t('chat.compactPause')}</button>
+            </>}
+            view={view} events={events} streamingText={streamingText} replay={!deltas.at(-1)?.receivedAt} fullFinal={fullFinal} artifacts={allArtifacts[activeRunId]} thinking={thinking} rateLimit={rateLimit}
             reasoning={thinking && reasoning && reasoning.step === thinking.step ? reasoning : null}
             onDecide={decide} onContinue={automation || !currentSessionId ? undefined : () => continueRun()}
             onRestoreInput={automation ? undefined : text => {
@@ -1340,23 +1336,6 @@ export default function ChatPage({ visible = true, onRetain }: { visible?: boole
               updateDraft(d => ({ ...d, text: d.text.trim() ? `${d.text}\n${text}` : text }));
               composer.current?.focus();
             }} />}
-          {/* 活跃 run 的产物 chips（实时 — 事件流派生，不等终态刷新） */}
-          {(() => {
-            const arts = activeRunId ? allArtifacts[activeRunId] : null;
-            if (!arts?.length) return null;
-            return (
-              <div className="flex justify-start">
-                <div className="flex flex-wrap gap-1.5 items-center">
-                  <span className="text-[10px] text-fg-muted">{t(view.runStatus ? 'chat.artifactsProduced' : 'chat.artifactsInProgress')}</span>
-                  {arts.map(a => (
-                    <button key={a.rel} onClick={() => openPreview(a.rel, sourceWorkspace)} title={t('chat.clickToPreview', { file: a.rel })} className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs bg-brand-soft/50 text-brand border border-brand/25 hover:bg-brand-soft cursor-pointer">
-                      <FileText className="w-3 h-3 shrink-0" /><span className="truncate max-w-40">{a.name}</span>
-                    </button>
-                  ))}
-                </div>
-              </div>
-            );
-          })()}
           {/* 验证判决卡：级别徽章 + 逐行结果；失败行一键采纳为永久检查（一错一规） */}
           {verifyVerdict && verifyVerdict.totalCount > 0 && (
             <div className={`p-2.5 rounded-xl [overflow-wrap:anywhere] ${verifyVerdict.passed ? 'border-emerald-400/40 bg-emerald-400/5' : 'border-orange-400/40 bg-orange-400/5'}`}>
@@ -1402,7 +1381,7 @@ export default function ChatPage({ visible = true, onRetain }: { visible?: boole
               <FileText className="w-4 h-4 text-brand shrink-0" />
               <span className="text-sm font-medium text-fg-primary truncate flex-1" title={preview.name}>{preview.name}</span>
               {preview.rawUrl && (
-                <a href={`${preview.rawUrl}${preview.rawUrl.includes('?') ? '&' : '?'}download=1`} download className="text-xs text-fg-muted hover:text-brand flex items-center gap-1 shrink-0">
+                <a href={previewDownload} download={preview.name} className="text-xs text-fg-muted hover:text-brand flex items-center gap-1 shrink-0">
                   <Download className="w-3.5 h-3.5" /> {t('chat.download')}
                 </a>
               )}
@@ -1417,6 +1396,7 @@ export default function ChatPage({ visible = true, onRetain }: { visible?: boole
                 </div>
               )}
               {preview.error && <p className="p-4 text-xs text-status-danger">{preview.error}</p>}
+              {preview.note && preview.kind === 'text' && <p className="text-xs mb-3">{preview.note}</p>}
               {!preview.loading && !preview.error && preview.kind === 'text' && (
                 /\.(md|markdown)$/i.test(preview.name ?? '')
                   ? <div className="p-4"><Markdown text={preview.content ?? ''} /></div>
@@ -1431,7 +1411,6 @@ export default function ChatPage({ visible = true, onRetain }: { visible?: boole
               {!preview.loading && !preview.error && preview.kind === 'binary' && (
                 <div className="p-6 text-center text-xs text-fg-muted space-y-2">
                   <p>{preview.note ?? t('chat.previewUnsupported')}</p>
-                  {preview.rawUrl && <a href={`${preview.rawUrl}&download=1`} download className="inline-flex items-center gap-1 text-brand hover:underline"><Download className="w-3 h-3" /> {t('chat.downloadToView')}</a>}
                 </div>
               )}
             </div>
@@ -1452,18 +1431,6 @@ export default function ChatPage({ visible = true, onRetain }: { visible?: boole
             {t('chat.threadFailed')}
             <button className="underline" onClick={() => loadSessionThread(currentSessionId)}>{t('tasks.retry')}</button>
           </div>}
-          {runExecuting && (
-            <div className="chat-column run-controls">
-              <span role="status" className="flex items-center gap-2 min-w-0">
-                <span className={`status-dot ${checking ? 'waiting_human' : 'running'}`} />
-                <span className="truncate">{t(checking ? 'chat.needsInput' : 'chat.inProgress')}</span>
-              </span>
-              {/* 快速模式本来就该很快结束：不提供"先汇报阶段性结论" */}
-              {!checking && view.answerMode !== 'quick' && <button onClick={reportNow} disabled={pendingReport} className="shrink-0 rounded-lg px-2 py-1.5 hover:bg-bg-raise">
-                {t(pendingReport ? 'chat.interimPending' : 'chat.reportNow')}
-              </button>}
-            </div>
-          )}
           {uploadedFiles.length > 0 && (
             <div className="chat-column max-h-[12dvh] overflow-y-auto mb-2 flex flex-wrap gap-1.5 items-center">
               {uploadedFiles.map(name => (
@@ -1617,7 +1584,7 @@ export default function ChatPage({ visible = true, onRetain }: { visible?: boole
                 <div className="flex items-center gap-2 flex-wrap">
                   <Button size="sm" disabled={sourceWorkspace !== undefined && (sourceWorkspace ?? '') !== workspaceId} onClick={chooseInject} icon={<Zap className="w-3.5 h-3.5" />}>{t('chat.injectNow')}</Button>
                   <Button size="sm" variant="ghost" disabled={sourceWorkspace !== undefined && (sourceWorkspace ?? '') !== workspaceId} onClick={chooseInterrupt} icon={<Square className="w-3.5 h-3.5" />} title={t('chat.interruptHint')}>{t('chat.injectInterrupt')}</Button>
-                  <Button size="sm" variant="ghost" disabled={Boolean(queuedFollowUp)} onClick={chooseQueue} icon={<Inbox className="w-3.5 h-3.5" />}>{t('chat.injectQueue')}</Button>
+                  <Button size="sm" variant="ghost" disabled={Boolean(queuedFollowUp)} onClick={() => enqueue(pendingSend)} icon={<Inbox className="w-3.5 h-3.5" />}>{t('chat.injectQueue')}</Button>
                   <Button size="sm" variant="ghost" onClick={cancelPendingSend}>{t('chat.injectCancel')}</Button>
                   <span className="ml-auto text-[11px] text-fg-muted">{t(sourceWorkspace !== undefined && (sourceWorkspace ?? '') !== workspaceId ? 'chat.workspaceMismatch' : 'chat.injectHint')}</span>
                 </div>
@@ -1676,45 +1643,74 @@ export default function ChatPage({ visible = true, onRetain }: { visible?: boole
                 }
                 if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); submit(); }
               }}
-              placeholder={t(automation ? 'chat.goalPlaceholderAutomation' : 'chat.goalPlaceholder')}
+              placeholder={t(automation ? 'chat.goalPlaceholderAutomation' : activeRunId ? 'chat.addMore' : 'chat.goalPlaceholder')}
               rows={2}
               className="chat-input w-full resize-none"
             />
             <div className="composer-tools">
-              <input ref={filePicker} type="file" hidden onChange={e => { const f = e.target.files?.[0]; if (f) void handleUpload(f); e.target.value = ''; }} />
-              <button className="chat-icon" disabled={uploading} onClick={chooseFile} aria-label={t('chat.file')}
+              <input ref={filePicker} type="file" multiple hidden onChange={e => { void handleUpload(Array.from(e.target.files ?? [])); e.target.value = ''; }} />
+              <button className="chat-icon add-file" disabled={uploading} onClick={() => filePicker.current?.click()} aria-label={t('chat.file')}
                 title={t(uploading ? 'chat.uploading' : workspaceId ? 'chat.uploadToWorkspace' : 'chat.uploadNeedWorkspaceFirst')}>
-                {uploading ? <Loader2 className="w-[18px] h-[18px] animate-spin" /> : <Paperclip className="w-[18px] h-[18px]" />}
+                {uploading ? <Loader2 className="w-[18px] h-[18px] animate-spin" /> : <Plus size={21} />}
               </button>
-              {commands.length + skills.length > 0 && <button className="chat-icon" aria-controls="composer-choices" title={t('chat.commands')} aria-label={t('chat.commands')} aria-expanded={slashOpen} onClick={() => {
+              {commands.length + skills.length > 0 && <button className="choose-skill" aria-controls="composer-choices" title={t('chat.commands')} aria-label={t('chat.commands')} aria-expanded={slashOpen} onClick={() => {
                 setCommandPicker(!slashOpen); setSlashDismissed(slashOpen); setAtDismissed(true); setOptimizer(null); focusComposer();
-              }}><Slash className="w-4 h-4" /></button>}
-              {workspaceId && wsFiles.length > 0 && <button className="chat-icon" title={t('chat.reference')} aria-label={t('chat.reference')} onClick={() => {
-                setGoal(goal + (goal && !goal.endsWith(' ') ? ' @' : '@')); setAtDismissed(false); setCommandPicker(false); setOptimizer(null); focusComposer();
-              }}><AtSign className="w-[18px] h-[18px]" /></button>}
-              <button onClick={runOptimize} disabled={submitting || !goal.trim() || optimizer?.loading}
-                className="chat-icon" title={t('chat.optimizeButtonTitle')} aria-label={t('chat.optimize')}>
-                {optimizer?.loading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Wand2 className="w-[18px] h-[18px]" />}
-              </button>
-              {visible && <AnswerModePicker value={answerMode} onChange={setAnswerMode} />}
-              {visible && <ModelPicker />}
+              }}><Slash size={13} />{t('chat.skillButton')}</button>}
+              <details className="pop-menu composer-options" key={currentSessionId}
+                onBlur={e => { if (!e.currentTarget.contains(e.relatedTarget)) e.currentTarget.open = false; }}
+                onKeyDown={e => { if (e.key === 'Escape') e.currentTarget.open = false; }}>
+                <summary aria-label={t('chat.moreOptions')} title={t('chat.moreOptions')}><SlidersHorizontal size={16} />
+                  {answerMode === 'quick' && <span>{t('chat.answerMode.badge')}</span>}
+                </summary>
+                <div>
+                  {workspaceId && wsFiles.length > 0 && <button className="chat-icon" title={t('chat.reference')} aria-label={t('chat.reference')} onClick={() => {
+                    setGoal(goal + (goal && !goal.endsWith(' ') ? ' @' : '@')); setAtDismissed(false); setCommandPicker(false); setOptimizer(null); focusComposer();
+                  }}><AtSign size={16} />{t('chat.reference')}</button>}
+                  <button onClick={runOptimize} disabled={submitting || !goal.trim() || optimizer?.loading}
+                    className="chat-icon" title={t('chat.optimizeButtonTitle')} aria-label={t('chat.optimize')}>
+                    {optimizer?.loading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Wand2 size={16} />}{t('chat.optimize')}
+                  </button>
+                  {visible && <AnswerModePicker value={answerMode} onChange={setAnswerMode} />}
+                  {visible && <ModelPicker onNeedsSetup={setNeedsSetup} />}
+                  {runExecuting && activeRunId && <RunModelSwitch runId={activeRunId} onNote={setInjectNote} />}
+                  <Link to="/settings?section=workspaces"><ShieldCheck size={16} />{t('chat.globalShortcut')}</Link>
+                  <Link to="/skills"><ListTodo size={16} />{t('chat.openSkills')}</Link>
+                </div>
+              </details>
               <span className="flex-1" />
-              <span className="composer-hint">{t('chat.hint')}</span>
-              {/* 中途换模型（B9）：任务执行中，从下一个步边界起改用另一份模型配置 */}
-              {runExecuting && activeRunId && <RunModelSwitch runId={activeRunId} onNote={setInjectNote} />}
-              {runExecuting && <button onClick={cancel} title={t('chat.pause')} aria-label={t('chat.pause')} className="pause-button"><Pause className="w-4 h-4" fill="currentColor" /></button>}
-              <button onClick={submit} title={t('chat.send')} aria-label={t('chat.send')} disabled={!goal.trim() || submitting || uploading || unreadable} className="send-button">
+              {runExecuting && !automation && !queuedFollowUp && !pendingSend &&
+                <button className="queue-button" disabled={!goal.trim() || submitting || uploading} onClick={() => submit(true)}>{t('chat.readyToSend')}</button>}
+              <button onClick={() => submit()} title={t('chat.send')} aria-label={t('chat.send')} disabled={!goal.trim() || submitting || uploading || unreadable} className="send-button">
                 {submitting ? <Loader2 className="w-4 h-4 animate-spin" /> : <ArrowUp className="w-5 h-5" strokeWidth={2.4} />}
               </button>
             </div>
             </div>
           </div>
+            {!activeRunId && !threadFailed && !targetUnavailable && <div className="welcome-actions">
+              {!goal && <>
+                <button onClick={() => { setGoal(t('chat.notesSeed')); focusComposer(); }}><NotebookText />{t('chat.exampleSummarize')}</button>
+                <button onClick={() => { setGoal(t('chat.compareSeed')); focusComposer(); }}><Copy />{t('chat.exampleWorkspaceFiles')}</button>
+                <button onClick={() => { setGoal(t('chat.outlineSeed')); focusComposer(); }}><List />{t('chat.exampleOutline')}</button>
+              </>}
+            </div>}
         </div>
 
+        {uploadChoice.length > 0 && !wsModal.open && <AssistantDialog title={t('chat.uploadNeedWorkspace')}
+          close={() => setUploadChoice([])} footer={<button className="soft-action" onClick={() => setUploadChoice([])}>{t('chat.cancel')}</button>}>
+          <div className="upload-choice">
+            <p>{uploadChoice.map(f => f.name).join(' · ')}</p>
+            {workspaces.filter(w => w.permission !== 'readonly').map(w => (
+              <button key={w.id} data-upload-to={w.id} onClick={() => {
+                setWorkspaceId(w.id);
+                void handleUpload(uploadChoice, w.id);
+              }}><FolderOpen size={18} />{w.name}<span>{t('chat.uploadHere')}</span></button>
+            ))}
+            <button onClick={newWorkspace}>{t('chat.newWorkspaceOption')}</button>
+          </div>
+        </AssistantDialog>}
         {/* 新建工作区弹窗 */}
-        <Modal
-          open={wsModal.open}
-          onClose={() => setWsModal(m => ({ ...m, open: false }))}
+        {wsModal.open && <AssistantDialog
+          close={() => setWsModal(m => ({ ...m, open: false }))}
           title={t('chat.newWorkspaceTitle')}
           footer={
             <>
@@ -1730,21 +1726,23 @@ export default function ChatPage({ visible = true, onRetain }: { visible?: boole
             </div>
             <div>
               <label className="block text-xs text-fg-muted mb-1">{t('chat.workspaceDirLabel')}</label>
-              <Input value={wsModal.dir} onChange={e => setWsModal(m => ({ ...m, dir: e.target.value }))} placeholder="D:\\projects\\my-notes" />
+              <Input value={wsModal.dir} onChange={e => setWsModal(m => ({ ...m, dir: e.target.value }))} placeholder={t('chat.workspacePath')} />
               <p className="text-[10px] text-fg-muted mt-1">{t('chat.workspaceDirHint')}</p>
             </div>
             <div>
               <label className="block text-xs text-fg-muted mb-1">{t('chat.permissionLabel')}</label>
-              <Select value={wsModal.permission} onChange={e => setWsModal(m => ({ ...m, permission: e.target.value }))}>
-                <option value="ask">{t('chat.permAskFull')}</option>
-                <option value="readonly">{t('chat.permReadonly')}</option>
+              <Select aria-label={t('chat.permissionLabel')} value={wsModal.permission} onChange={e => setWsModal(m => ({ ...m, permission: e.target.value }))}>
+                <option value="ask">{t(autoFiles ? 'chat.autoGlobal' : 'chat.permAskFull')}</option>
+                <option value="readonly" disabled={!!uploadChoice.length}>{t('chat.permReadonly')}</option>
                 <option value="auto">{t('chat.permAutoFull')}</option>
               </Select>
             </div>
             {wsModal.error && <p className="text-xs text-status-danger">{wsModal.error}</p>}
           </div>
-        </Modal>
+        </AssistantDialog>}
       </div>
+        </div>}
+      </main>
     </div>
   );
 }
@@ -1756,13 +1754,15 @@ export default function ChatPage({ visible = true, onRetain }: { visible?: boole
 function ProcessSection({
   runId,
   liveView,
-  defaultOpen = false,
+  actions,
+  children,
 }: {
   runId?: string;
   liveView?: ReturnType<typeof deriveRunView>;
-  defaultOpen?: boolean;
+  actions?: ReactNode;
+  children?: ReactNode;
 }) {
-  const [open, setOpen] = useState(defaultOpen);
+  const [open, setOpen] = useState(false);
   const [loaded, setLoaded] = useState<RunEventItem[] | null>(null);
   const [eventError, setEventError] = useState(false);
   const [retry, setRetry] = useState(0);
@@ -1788,34 +1788,17 @@ function ProcessSection({
   }, [isTerminal]);
 
   const v = useMemo(() => liveView ?? (loaded && deriveRunView(loaded)), [liveView, loaded]);
-  const toolCount = v?.toolCards.length ?? 0;
-  const running = Boolean(liveView && !liveView.runStatus && !liveView.pendingApprovals.length);
-
   return (
-    <div className="glass rounded-xl border border-glass-border overflow-hidden">
-      <div className="flex items-center">
-      <button
-        className="flex-1 min-w-0 flex items-center gap-2 px-3 py-2 text-xs cursor-pointer text-left hover:bg-bg-elev/30"
-        aria-expanded={open}
-        onClick={() => setOpen(o => !o)}
-      >
-        {running
-          ? <Loader2 className="w-3.5 h-3.5 text-status-info animate-spin shrink-0" />
-          : <Activity className="w-3.5 h-3.5 text-fg-muted shrink-0" />}
-        <span className="text-fg-secondary font-medium">{running ? t('chat.executing') : t('chat.executionProcess')}</span>
-        {v && (toolCount > 0 || v.todos.length > 0) && (
-          <span className="text-fg-muted">
-            {[toolCount > 0 && t('chat.toolCallsCount', { count: toolCount }),
-              v.todos.length > 0 && t('chat.todosProgress', { done: v.todos.filter(td => td.status === 'completed').length, total: v.todos.length }),
-            ].filter(Boolean).join(' · ')}
-          </span>
-        )}
-        <span className="flex-1" />
-        {open ? <ChevronDownIcon className="w-3.5 h-3.5 text-fg-muted" /> : <ChevronRight className="w-3.5 h-3.5 text-fg-muted" />}
-      </button>
+    <div className="process-section">
+      <div className="turn-actions">
+        <button className="process-toggle" aria-expanded={open} onClick={() => setOpen(o => !o)}>
+          <ChevronDown size={17} />{t(liveView && !isTerminal ? 'chat.viewProcess' : 'chat.executionProcess')}
+        </button>
+        {actions}
       </div>
       <Fold open={open}>
         <div className="px-3 pb-3 space-y-2 max-h-[min(45dvh,480px)] overflow-y-auto">
+          {children}
           {eventError && <div role="alert" className="work-error">{t('chat.eventsFailed')}<button onClick={() => setRetry(n => n + 1)}>{t('tasks.retry')}</button></div>}
           {!v && !eventError && <p className="text-xs text-fg-muted py-2">{t('chat.loadingEvents')}</p>}
           {runId && (!liveView || isTerminal) && <Link className="inline-flex items-center gap-1.5 text-xs text-brand hover:underline"
@@ -1899,11 +1882,11 @@ function SentAttachments({ names, preview }: { names?: string[]; preview: (name:
   if (!names || names.length === 0) return null;
   return (
     <div className="flex justify-end">
-      <div className="flex flex-wrap gap-1.5 justify-end">
+      <div className="sent-attachments">
         {names.map(name => (
           <button key={name} onClick={() => preview(name)}
             className="inline-flex items-center gap-1 px-2 py-1 rounded-full text-xs text-fg-secondary bg-bg-panel hover:text-brand cursor-pointer break-all">
-            <Paperclip className="w-3 h-3" /> {name}
+            <FileText size={16} /> {name}
           </button>
         ))}
       </div>
@@ -1916,62 +1899,6 @@ function statusLabel(s: string): string {
   return ({ created: 'chat.statusCreated', running: 'chat.statusRunning', waiting_human: 'chat.statusWaitingApproval', completed: 'chat.statusCompleted', failed: 'chat.statusFailed', cancelled: 'chat.statusCancelled' } as Record<string, string>)[s] ?? s;
 }
 
-/** 单个 run 的直播视图（goal + todo + 工具卡 + 审批 + 最终回答） */
-/** 待审批卡片：拒绝时可以留一句说明——模型据此改做法，而不是硬失败或放弃（"拒绝并说明"） */
-function PendingApprovalCard({ a, onDecide }: {
-  a: { approvalId: string; tool: string; input: unknown; diff?: string | null; alwaysConfirm?: boolean };
-  onDecide: (approvalId: string, approved: boolean, reason?: string) => Promise<void>;
-}) {
-  const { t } = useI18n();
-  const [reason, setReason] = useState('');
-  const [submitting, setSubmitting] = useState(false);
-  const [failure, setFailure] = useState('');
-  const action = describeAction({ tool: a.tool, inputPreview: JSON.stringify(a.input) }, t).text;
-  const submit = async (approved: boolean) => {
-    setSubmitting(true);
-    setFailure('');
-    try {
-      await onDecide(a.approvalId, approved, approved ? undefined : mergeReason(reason, lineComments));
-    } catch (err: any) {
-      setFailure(t('chat.approvalFailed', { message: err.message }));
-      setSubmitting(false);
-    }
-  };
-  // 逐行意见（2026-12-25）：拒绝时和说明合成一条带行号的反馈；批准时不发
-  const [lineComments, setLineComments] = useState<LineComment[]>([]);
-  return (
-    <Card className="!p-4 border-status-warn/40">
-      <h3 className="text-sm font-semibold text-status-warn mb-2 flex items-center gap-1.5">
-        <ShieldAlert className="w-4 h-4 shrink-0" />
-        <span className="break-all">{t('chat.approvalNeeded', { tool: action })}</span>
-        {action !== a.tool && <code className="ml-auto text-xs font-normal text-fg-muted">{a.tool}</code>}
-      </h3>
-      {/* 必须人工确认的审批（如把记忆标成"你已确认"）：写明它每次都要本人批准，不会自动放行 */}
-      {a.alwaysConfirm && <p className="text-[11px] text-fg-muted mb-2">{t('chat.approvalHumanOnly')}</p>}
-      {a.diff ? (
-        <DiffWithComments diff={a.diff} comments={lineComments} onChange={setLineComments} />
-      ) : (
-        <pre className="bg-bg-panel/60 rounded-lg p-3 text-[11px] font-mono text-fg-secondary overflow-auto max-h-40 whitespace-pre-wrap break-all">
-          {JSON.stringify(a.input, null, 2)}
-        </pre>
-      )}
-      <input
-        value={reason}
-        disabled={submitting} aria-label={t('chat.rejectReasonPlaceholder')}
-        maxLength={reasonRoom(lineComments)}
-        onChange={e => setReason(e.target.value)}
-        placeholder={t('chat.rejectReasonPlaceholder')}
-        className="w-full glass border border-glass-border rounded-lg px-2 py-1.5 text-xs text-fg-primary outline-none focus:border-brand/40"
-      />
-      {failure && <p role="alert" className="mt-2 text-sm text-status-danger">{failure}</p>}
-      <div className="flex items-center gap-2 mt-3 justify-end">
-        {submitting && <span role="status" className="mr-auto text-xs text-fg-muted">{t('approvals.sending')}</span>}
-        <Button size="sm" variant="ghost" disabled={submitting} onClick={() => submit(false)}>{t('chat.reject')}</Button>
-        <Button size="sm" disabled={submitting} onClick={() => submit(true)}>{t('chat.approveExecution')}</Button>
-      </div>
-    </Card>
-  );
-}
 
 /**
  * 任务中途补充（2026-12-30，用户反馈：补充确实成功了，回答也覆盖了，但界面上看不出来）。
@@ -2061,9 +1988,42 @@ function EvolutionNotes({ events }: { events: RunEventItem[] }) {
   );
 }
 
+function CurrentProgress({ view, file }: { view: ReturnType<typeof deriveRunView>; file?: string }) {
+  const { t } = useI18n();
+  const todo = view.todos.find(td => td.status === 'in_progress');
+  const running = view.toolCards.find(card => card.status === 'running');
+  const done = view.todos.filter(td => td.status === 'completed').length;
+  const label = file ? t('chat.writingFile', { file }) : todo?.content || (running ? describeAction(running, t).text : t('chat.simpleProgress'));
+  return <div className="run-current">
+    <p>{label}</p>
+    {view.todos.length ? <progress aria-label={label} max={view.todos.length} value={done} /> : <div className="indeterminate" />}
+  </div>;
+}
+
+function TurnIdentity({ status, checking, endReason }: { status?: string | null; checking?: boolean; endReason?: string | null }) {
+  const { t } = useI18n();
+  const incomplete = status === 'completed' && endReason && endReason !== 'final_answer';
+  const complete = status === 'completed' && !incomplete;
+  return <>
+    <div className="turn-identity" data-state={checking ? 'waiting' : incomplete ? 'partial' : complete ? 'done' : status || 'running'}>
+      <img src="/coral-branch.svg" alt="" /><strong>CORAL</strong>
+      <span role="status">{complete ? <CheckCircle2 size={16} /> : !checking && !status && <i aria-hidden="true" />}
+        {t(checking ? 'chat.needsInput' : endReason === 'write_declined' ? 'chat.writeDeclined' : incomplete ? 'chat.partial' : status ? statusLabel(status) : 'chat.inProgress')}
+      </span>
+    </div>
+    {endReason === 'write_declined' && <p className="delivery-warning">{t('chat.declinedNotice')}</p>}
+    {endReason === 'delivery_missing' && <p role="alert" className="delivery-warning">{t('chat.deliveryMissing')}</p>}
+    {endReason === 'verification_failed' && <p role="alert" className="delivery-warning">{t('chat.verifyFailed')}</p>}
+  </>;
+}
+
 function RunLiveView({
   runId,
   onEdit,
+  delivery,
+  checking,
+  controls,
+  allowReuse,
   goal,
   attachments,
   preview,
@@ -2073,6 +2033,7 @@ function RunLiveView({
   streamingText,
   replay,
   fullFinal,
+  artifacts,
   thinking,
   rateLimit,
   reasoning,
@@ -2082,6 +2043,10 @@ function RunLiveView({
 }: {
   runId: string;
   onEdit?: (text: string) => Promise<void>;
+  delivery: ReactNode;
+  controls: ReactNode;
+  allowReuse: boolean;
+  checking: boolean;
   goal: string;
   attachments?: string[];
   preview: (name: string) => void;
@@ -2091,6 +2056,7 @@ function RunLiveView({
   streamingText: string;
   replay: boolean;
   fullFinal: string | null;
+  artifacts?: Array<{ name: string; rel: string; action?: string }>;
   /** 模型调用在途（思考计时）；null = 不在思考 / 已终态 */
   thinking?: { since: number; step: number } | null;
   /** 主循环正卡在模型限流的重试上；null = 没有 */
@@ -2110,7 +2076,8 @@ function RunLiveView({
     return next;
   });
 
-  const follow = events.find(e => e.type === 'run.created')?.payload.followUp;
+  const created = events.find(e => e.type === 'run.created')?.payload;
+  const follow = created?.followUp;
   const reports = events.filter(e => e.type === 'loop.progress_report' && e.payload.text);
   const paused = view.runStatus === 'cancelled' && view.endReason !== 'time_limit';
   const draft = fullFinal && fullFinal.length >= streamingText.length ? fullFinal : streamingText;
@@ -2119,7 +2086,10 @@ function RunLiveView({
   const final = fullFinal || (waitingForAnswer ? null : view.finalContent);
   const partial = Boolean(view.endReason && view.endReason !== 'final_answer');
   // 终态到全文之间保留原文和滚动高度，避免长回答突然缩成一行而重新跟到底部。
-  const body = view.runStatus && final ? final : streamingText;
+  const file = (!view.runStatus || waitingForAnswer) && events.find(e => e.type === 'run.started')?.payload.requestedFile;
+  const start = file ? streamingText.search(/^ {0,3}(?:\x60{3,}|~{3,}|<!doctype\s+html|<(?:html|svg)\b)/im) : -1;
+  const body = view.runStatus && final ? deliveredText(final, artifacts, t('chat.delivered'))
+    : start >= 0 ? streamingText.slice(0, start).trimEnd() : streamingText;
 
   // 失败原因归类成人话：用户先看到"额度用完了"，原始报错另起一行（认不出的原样显示）
   const failureClass = view.runStatus === 'failed' ? classifyRunError(view.runError) : null;
@@ -2127,7 +2097,16 @@ function RunLiveView({
   const continueAfterFailure = failureClass === 'quota' || failureClass === 'network' || failureClass === 'timeout' || failureClass === 'interrupted';
 
   return (
-    <div className="space-y-4" data-turn={runId}>
+    <div className="live-turn" data-turn={runId}>
+      <BranchSource run={branch} />
+      <PromptBubble goal={goal} save={onEdit} attachments={<SentAttachments names={attachments} preview={preview} />} />
+      <MidRunInputs events={events} />
+      {follow && <p className="revision-note">{t(follow === 'revise' ? 'chat.revision' : 'chat.resuming')}
+        {follow === 'revise' && created.forkFrom &&
+          <Link to={'/chat?' + new URLSearchParams({ run: created.forkFrom })}>{t('chat.previousVersion')}</Link>}
+      </p>}
+      <TurnIdentity status={view.runStatus} checking={checking} endReason={view.endReason} />
+      {view.toolCards.some(card => card.status === 'unknown') && <p className="work-error">{t('chat.risky')}</p>}
       {/* 失败原因（服务重启被中断 / 原地打转被终止 / 模型报错 — 原因都在这个事件的 error 里） */}
       {view.runError && (
         <div className="text-xs text-status-danger whitespace-pre-wrap break-words">
@@ -2142,23 +2121,14 @@ function RunLiveView({
       <UndeliveredInputs events={events} onRestore={onRestoreInput} />
       {/* 复盘留痕：任务跑完后模型看过、决定不改 */}
       <EvolutionNotes events={events} />
-      <BranchSource run={branch} />
-      <PromptBubble goal={goal} save={onEdit} />
-      {/* 任务中途补充（常驻的用户侧气泡）：写了什么、送没送达——按事件对账，重开页面照样还原 */}
-      <MidRunInputs events={events} />
-      <SentAttachments names={attachments} preview={preview} />
-      {follow && <p className="text-xs text-fg-muted">{t(follow === 'revise' ? 'chat.revision' : 'chat.resuming')}</p>}
-
-      {/* 执行过程（深度思考式：运行中实时展开，完成后折叠可回看）；runId 给"查看全文"按编号去证据库取 */}
-      <ProcessSection runId={runId} liveView={view} defaultOpen={!view.runStatus} />
+      {!view.runStatus && !checking && <CurrentProgress view={view} file={start >= 0 ? file : undefined} />}
       {reports.map(e => <ProgressNote key={e.eventId + (view.runStatus ?? 'live')} text={e.payload.text}
         label={t('chat.interim')} expanded={!view.runStatus} />)}
 
-      {/* 等待可见：模型调用在途时显示"思考中 · N 秒"与思考过程直播 */}
-      {thinking && !view.runStatus && !view.pendingApprovals.length && <ThinkingIndicator since={thinking.since} reasoning={reasoning ?? null} rateLimit={rateLimit ?? null} />}
+      {rateLimit && thinking && !view.runStatus && <ThinkingIndicator since={thinking.since} reasoning={null} rateLimit={rateLimit} />}
       {/* 审批卡片 */}
       {view.pendingApprovals.map(a => (
-        <PendingApprovalCard key={a.approvalId} a={a} onDecide={onDecide} />
+        <ReviewCard key={a.approvalId} a={a} onDecide={onDecide} />
       ))}
 
       {/* 最终回答 */}
@@ -2172,7 +2142,7 @@ function RunLiveView({
       {!paused && (body || partial || waitingForAnswer) && (
         <div className="flex justify-start">
           <div className="min-w-0 w-full chat-bubble-ai text-sm leading-relaxed">
-            {view.runStatus && <p role="status" className="mb-2 text-xs font-medium text-fg-muted">
+            {view.runStatus && <p role="status" className={waitingForAnswer ? "text-xs text-fg-muted" : "sr-only"}>
               {t(waitingForAnswer ? 'chat.pendingFullAnswer' : view.endReason === 'final_answer' && final ? 'chat.finalAnswer' : 'chat.partial')}
             </p>}
             {body && <Markdown text={body} streaming={!view.runStatus} replay={replay} />}
@@ -2214,9 +2184,11 @@ function RunLiveView({
         </div>
       )}
 
-      {events.length === 0 && !view.runStatus && (
-        <EmptyState title={t('chat.waitingEvents')} description={t('chat.waitingEventsDesc')} />
-      )}
+      {delivery}
+      <ProcessSection runId={runId} liveView={view} actions={view.runStatus === 'completed' && !partial && allowReuse && final
+        ? <ReuseActions goal={created?.taskGoal || goal} /> : controls}>
+        {thinking && !view.runStatus && !checking && !rateLimit && <ThinkingIndicator since={thinking.since} reasoning={reasoning ?? null} rateLimit={null} />}
+      </ProcessSection>
     </div>
   );
 }

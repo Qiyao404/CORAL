@@ -12,6 +12,7 @@ import { ThemeProvider } from '../../contexts/ThemeContext';
  * 与进程（进程号、启动时刻）。数据来自健康接口；老版本的服务没有这些字段 → 这两行不显示。
  */
 
+const { setFileApproval, listWorkspaces, updateWorkspace } = vi.hoisted(() => ({ setFileApproval: vi.fn(), listWorkspaces: vi.fn(), updateWorkspace: vi.fn() }));
 const { health, getRunBudget, listLlmConfigs, saveLlmConfig, deleteLlmConfig, activateLlmConfig, saveRunBudget, savePersonalization } = vi.hoisted(() => ({
   health: vi.fn(), getRunBudget: vi.fn(), listLlmConfigs: vi.fn(), saveLlmConfig: vi.fn(), deleteLlmConfig: vi.fn(), activateLlmConfig: vi.fn(), saveRunBudget: vi.fn(), savePersonalization: vi.fn(),
 }));
@@ -20,6 +21,7 @@ vi.mock('../../api/client', () => {
   const generic = async () => ({ items: [], proposals: [], profiles: [], settings: {}, effective: {}, usage: [] });
   const special: Record<string, unknown> = {
     health, getRunBudget, listLlmConfigs, saveLlmConfig, deleteLlmConfig, activateLlmConfig, saveRunBudget, savePersonalization,
+    setFileApproval, listWorkspaces, updateWorkspace,
     getHttpFetchPolicy: async () => ({ allowPrivate: false, allowedHosts: [] }),
     getMemory: async () => ({ content: '# 内容' }),
     getEvolutionProposals: async () => ({ proposals: [] }),
@@ -50,6 +52,7 @@ const flush = async () => { await act(async () => { await new Promise(r => setTi
 
 beforeEach(async () => {
   vi.clearAllMocks();
+  listWorkspaces.mockResolvedValue({ items: [], autoApproveFiles: false });
   getRunBudget.mockResolvedValue({ verificationEnabled: false });
   listLlmConfigs.mockResolvedValue({ items: [] });
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
@@ -196,6 +199,87 @@ it('常用模型表单与保存按钮直接可用，证书和费用选项独立�
   const save = [...mount.querySelectorAll('button')].find(b => b.textContent?.includes('settings.llm.save'))!;
   expect(save).toBeTruthy();
   expect(save.closest('details')).toBeNull();
+});
+
+it('设置里只填工作区名称或空白目录不能提交，填入路径后才可创建', async () => {
+  health.mockResolvedValue({ version: '2.8.7' });
+  await render();
+  await act(async () => mount.querySelector<HTMLAnchorElement>('a[href*="section=workspaces"]')!.click());
+  const section = mount.querySelector('section:not([hidden])')!;
+  const create = [...section.querySelectorAll('button')].find(b => b.textContent?.includes('settings.ws.create'))!;
+  const [name, dir] = section.querySelectorAll<HTMLInputElement>('input:not([type="checkbox"])');
+  const fill = async (el: HTMLInputElement, value: string) => act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(el, value);
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  await fill(name, '项目');
+  expect(name.value).toBe('项目');
+  expect(create.disabled).toBe(true);
+  await fill(dir, '   ');
+  expect(create.disabled).toBe(true);
+  await fill(dir, '项目文件夹');
+  expect(create.disabled).toBe(false);
+});
+
+it('新建工作区时显示全局开关下的实际写入权限，关闭后恢复询问', async () => {
+  health.mockResolvedValue({ version: '2.8.7' });
+  listWorkspaces.mockResolvedValueOnce({ items: [], autoApproveFiles: true });
+  await render();
+  await act(async () => mount.querySelector<HTMLAnchorElement>('a[href*="section=workspaces"]')!.click());
+  const select = mount.querySelector<HTMLSelectElement>('section:not([hidden]) select')!;
+  expect(select.value).toBe('ask');
+  expect(select.selectedOptions[0].textContent).toBe('chat.autoGlobal');
+  setFileApproval.mockResolvedValueOnce({ autoApproveFiles: false });
+  await act(async () => mount.querySelector<HTMLInputElement>('.file-permission input')!.click());
+  expect(select.value).toBe('ask');
+  expect(select.selectedOptions[0].textContent).toBe('settings.ws.permAsk');
+});
+
+it('工作区原有权限可单独调整，全局设置只影响原先需要询问的工作区', async () => {
+  health.mockResolvedValue({ version: '2.8.7' });
+  const items = ['auto', 'ask', 'readonly'].map((permission, i) => ({ id: String(i), name: '项目' + i, dir: '项目' + i, permission }));
+  listWorkspaces.mockResolvedValueOnce({ items, autoApproveFiles: true });
+  await render();
+  await act(async () => mount.querySelector<HTMLAnchorElement>('a[href*="section=workspaces"]')!.click());
+  const selects = [...mount.querySelectorAll<HTMLSelectElement>('select[data-permission]')];
+  expect(selects.map(x => x.value)).toEqual(['auto', 'ask', 'readonly']);
+  expect(selects.map(x => x.selectedOptions[0].textContent)).toEqual(['chat.permAuto', 'chat.autoGlobal', 'chat.permReadonly']);
+  const change = () => act(async () => {
+    selects[0].value = 'readonly';
+    selects[0].dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  updateWorkspace.mockRejectedValueOnce(new Error('设置未送达'));
+  await change();
+  expect(updateWorkspace).toHaveBeenCalledWith('0', { permission: 'readonly' });
+  expect(selects[0].value).toBe('auto');
+  expect(mount.textContent).toContain('设置未送达');
+  updateWorkspace.mockResolvedValueOnce({ ...items[0], permission: 'readonly' });
+  await change();
+  expect(selects[0].value).toBe('readonly');
+  expect(setFileApproval).not.toHaveBeenCalled();
+  setFileApproval.mockResolvedValueOnce({ autoApproveFiles: false });
+  await act(async () => mount.querySelector<HTMLInputElement>('.file-permission input')!.click());
+  expect(selects.map(x => x.selectedOptions[0].textContent)).toEqual(['chat.permReadonly', 'chat.permAsk', 'chat.permReadonly']);
+});
+
+it('工作区全局文件权限显示服务端状态，保存失败不改变开关，明确全站及只读范围', async () => {
+  health.mockResolvedValue({ version: '2.8.7' });
+  listWorkspaces.mockResolvedValueOnce({ items: [], autoApproveFiles: true });
+  await render();
+  await act(async () => mount.querySelector<HTMLAnchorElement>('a[href*="section=workspaces"]')!.click());
+  expect(listWorkspaces).toHaveBeenCalled();
+  const box = mount.querySelector<HTMLInputElement>('[aria-label="settings.ws.allowFiles"]')!;
+  expect(box.checked).toBe(true);
+  expect(box.closest('[hidden]')).toBeNull();
+  expect(mount.textContent).toContain('settings.ws.allowFilesScope');
+  setFileApproval.mockRejectedValueOnce(new Error('保存未送达'));
+  await act(async () => box.click());
+  expect(setFileApproval).toHaveBeenCalledWith(false);
+  expect(box.checked).toBe(true);
+  expect(mount.textContent).toContain('保存未送达');
+  setFileApproval.mockResolvedValueOnce({ autoApproveFiles: false });
+  await act(async () => box.click());
+  expect(box.checked).toBe(false);
 });
 
 it('设置直达模型，分区可切换，交付验证显示已保存状态，写入出错不谎报', async () => {

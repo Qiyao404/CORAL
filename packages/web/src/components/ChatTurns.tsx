@@ -58,7 +58,7 @@ export function ConversationScroll({ runId, targetRunId, children }: { runId: st
   );
 }
 
-export function PromptBubble({ goal, save }: { goal: string; save?: (value: string) => Promise<void> }) {
+export function PromptBubble({ goal, save, attachments }: { goal: string; attachments?: ReactNode; save?: (value: string) => Promise<void> }) {
   const { t } = useI18n();
   const [draft, setDraft] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -81,8 +81,8 @@ export function PromptBubble({ goal, save }: { goal: string; save?: (value: stri
     </div>
   );
   return (
-    <div className="flex flex-col items-end gap-1">
-      <div className="max-w-[80%] bg-bg-raise text-fg-primary rounded-3xl px-5 py-3 text-sm whitespace-pre-wrap break-words">{goal}</div>
+    <div className="prompt-group">
+      <div className="user-prompt">{attachments}{goal}</div>
       {save && <button className="flex items-center gap-1 text-xs text-fg-muted hover:text-brand cursor-pointer py-1 px-2"
         title={t('chat.editPrompt')} onClick={() => setDraft(goal)}>
         <PenLine className="w-3.5 h-3.5" />{t('chat.editPrompt')}

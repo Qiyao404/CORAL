@@ -41,7 +41,7 @@ vi.mock('../../api/client', () => {
     ] }),
     workspaceFiles: async () => ({ items: [{ rel: '材料/季度 报表.csv', name: '季度 报表.csv' }] }),
     sessionArtifacts: async () => ({ filesByRun: { b: ['参考资料.md'] }, byRun: { b: [{ rel: 'report.md', name: 'report.md' }] } }),
-    previewFile, optimizePrompt,
+    previewFile, optimizePrompt, previewAnswer: vi.fn(), listTriggers: async () => ({ items: [] }),
     uploadWorkspaceFile: async () => ({}),
     getSessionContextUsage: async () => ({}),
     createRun, injectRunInput,
@@ -105,6 +105,112 @@ async function button(key: string) {
   expect(item, key).toBeTruthy();
   await act(async () => item!.click());
 }
+
+it('新对话快捷入口先填草稿，执行中可直接选择完成后再发', async () => {
+  await button('chat.new');
+  await button('chat.exampleSummarize');
+  expect(mount.querySelector('textarea')!.value).toBe('chat.notesSeed');
+  expect(createRun).not.toHaveBeenCalled();
+  await openSession('a');
+  await typeMessage('完成后再核对一次');
+  await button('chat.readyToSend');
+  expect(mount.querySelector('textarea')!.value).toBe('');
+  expect(mount.textContent).toContain('chat.withdraw');
+  expect(injectRunInput).not.toHaveBeenCalled();
+  expect(createRun).not.toHaveBeenCalled();
+  await button('chat.withdraw');
+  expect(mount.querySelector('textarea')!.value).toBe('完成后再核对一次');
+});
+
+it('回到窗口刷新全局权限，切换与新建工作区显示同一写入规则', async () => {
+  await button('chat.new');
+  const permission = mount.querySelector<HTMLSelectElement>('.workspace-permission')!;
+  expect(permission.selectedOptions[0].textContent).toBe('chat.permAsk');
+  const list = vi.spyOn(api, 'listWorkspaces').mockResolvedValue({
+    activeId: 'ws-a', autoApproveFiles: true,
+    items: [{ id: 'ws-a', name: 'A', dir: 'A', permission: 'ask' }],
+  });
+  try {
+    await act(async () => { window.dispatchEvent(new Event('focus')); });
+    expect(list).toHaveBeenCalledTimes(1);
+    expect(permission.selectedOptions[0].textContent).toBe('chat.autoGlobal');
+    const choose = mount.querySelector<HTMLSelectElement>('.workspace-choice')!;
+    await act(async () => {
+      choose.value = '__new__';
+      choose.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    const creation = mount.querySelector<HTMLSelectElement>('dialog select')!;
+    expect(creation.value).toBe('ask');
+    expect(creation.selectedOptions[0].textContent).toBe('chat.autoGlobal');
+    await button('chat.cancel');
+    expect(mount.querySelector('dialog')).toBeNull();
+  } finally { list.mockRestore(); }
+});
+
+it('未绑定工作区时先保留拖入的文件，取消不写入，选好后只上传到指定位置', async () => {
+  const upload = vi.spyOn(api, 'uploadWorkspaceFile');
+  await button('chat.new');
+  const choose = mount.querySelector<HTMLSelectElement>('.workspace-choice')!;
+  await act(async () => {
+    choose.value = '';
+    choose.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  expect(choose.value).toBe('');
+  const drop = async () => {
+    const event = Object.assign(new Event('drop', { bubbles: true, cancelable: true }), {
+      dataTransfer: { files: [new File(['测试'], '备注.txt')] },
+    });
+    await act(async () => { mount.querySelector('textarea')!.dispatchEvent(event); });
+    expect(event.defaultPrevented).toBe(true);
+    expect(upload).not.toHaveBeenCalled();
+    expect(mount.querySelector('dialog')?.textContent).toContain('备注.txt');
+  };
+  try {
+    await drop();
+    await button('chat.cancel');
+    expect(mount.querySelector('dialog')).toBeNull();
+    expect(upload).not.toHaveBeenCalled();
+    await drop();
+    const target = mount.querySelector<HTMLButtonElement>('dialog [data-upload-to="ws-b"]')!;
+    expect(target.textContent).toContain('B');
+    await act(async () => target.click());
+    expect(upload.mock.calls).toEqual([['ws-b', '备注.txt', '5rWL6K+V', 'base64']]);
+    expect(choose.value).toBe('ws-b');
+    await submit('核对文本');
+    expect(createRun.mock.calls.at(-1)?.[0]).toMatchObject({ files: ['备注.txt'], workspaceId: 'ws-b' });
+  } finally { upload.mockRestore(); }
+});
+
+it('没有可用模型时新对话直接给设置入口，配置完成后隐藏', async () => {
+  await button('chat.new');
+  const changed = (items: any[]) => act(async () => {
+    window.dispatchEvent(new CustomEvent('coral:models-changed', { detail: { activeProfileId: 'first', items } }));
+  });
+  expect(mount.querySelector('details select[aria-label="app.model.switchTip"]')).toBeTruthy();
+  await changed([]);
+  const link = () => mount.querySelector('main .setup-model');
+  expect(link()?.getAttribute('href')).toBe('/settings?section=models');
+  const model = { profileId: 'first', name: '远程', model: 'default' };
+  await changed([{ ...model, hasApiKey: false }]);
+  expect(link()).toBeTruthy();
+  await changed([{ ...model, hasApiKey: true }]);
+  expect(link()).toBeNull();
+});
+
+it('拖入多份材料后同轮发送，每份都绑定到当前工作区', async () => {
+  const upload = vi.spyOn(api, 'uploadWorkspaceFile');
+  try {
+    await openSession('b');
+    const drop = Object.assign(new Event('drop', { bubbles: true, cancelable: true }), {
+      dataTransfer: { files: [new File(['p'], 'P.txt'), new File(['q'], 'Q.txt')] },
+    });
+    await act(async () => { mount.querySelector('textarea')!.dispatchEvent(drop); });
+    expect(drop.defaultPrevented).toBe(true);
+    expect(upload.mock.calls.map(call => call.slice(0, 2))).toEqual([['ws-b', 'P.txt'], ['ws-b', 'Q.txt']]);
+    await submit('对比材料');
+    expect(createRun.mock.calls.at(-1)?.[0]).toMatchObject({ files: ['P.txt', 'Q.txt'], workspaceId: 'ws-b' });
+  } finally { upload.mockRestore(); }
+});
 
 it('斜杠可用日常名称选技能，实际调用仍使用登记的标识', async () => {
   await button('chat.new');
@@ -266,6 +372,10 @@ it('原对话追加新消息后仍排在分支前面，组标题保留最初的�
     expect([...mount.querySelectorAll('[data-session]')].map(r => r.getAttribute('data-session'))).toEqual(['session-b', 'copy']);
     expect(group?.getAttribute('title')).toBe('分组整理会议纪要');
     expect(group?.textContent).toContain('分组整理会议纪要');
+    const origin = mount.querySelector('[data-session="session-b"] button')!;
+    expect(origin.getAttribute('title')).toBe('分组整理会议纪要');
+    expect(origin.querySelector('p')?.textContent).toBe('chat.originalThread');
+    expect(mount.querySelector('[data-session="copy"] button p')?.textContent).toBe('核对日期');
   } finally { list.mockRestore(); }
 });
 
@@ -412,6 +522,24 @@ it('重新进入运行中任务只接收游标后的新事件，断线重连时�
   expect(mount.querySelector('.chat-bubble-ai')?.textContent).toBe('甲乙丙');
 });
 
+it('终稿直接生成的网页按任务编号下载，预览只展示源码，跨工作区不会误取同名文件', async () => {
+  const art = { name: '茶会.html', rel: '茶会.html', action: 'download' };
+  const source = '<html><body><script>window.alert(1)</script></body></html>';
+  const spy = vi.spyOn(api, 'sessionArtifacts').mockResolvedValue({ byRun: { b: [art] } });
+  vi.mocked(api.previewAnswer).mockResolvedValueOnce({ name: art.name, kind: 'text', content: source, rawUrl: '/api/runs/b/download' });
+  try {
+    await openSession('b');
+    expect(spy).toHaveBeenCalledWith('session-b');
+    expect(mount.querySelector('a[download="茶会.html"]')?.getAttribute('href')).toBe('/api/runs/b/download');
+    await button('茶会.html');
+    expect(api.previewAnswer).toHaveBeenCalledWith('b');
+    expect(previewFile).not.toHaveBeenCalled();
+    expect(mount.querySelector('.preview-pane')?.textContent).toContain(source);
+    expect(mount.querySelector('.preview-pane script')).toBeNull();
+    expect(mount.querySelector('.preview-pane a[download]')?.getAttribute('href')).toBe('/api/runs/b/download');
+  } finally { spy.mockRestore(); }
+});
+
 it('来回切换会话隔离草稿、附件和工作区，预览跟随产物来源', async () => {
   await openSession('a');
   await typeMessage('只给 A');
@@ -427,6 +555,7 @@ it('来回切换会话隔离草稿、附件和工作区，预览跟随产物来�
   expect(mount.querySelector<HTMLSelectElement>('.chat-main select')?.value).toBe('ws-b');
   const ws = mount.querySelector<HTMLSelectElement>('.chat-main select')!;
   await act(async () => { ws.value = 'ws-a'; ws.dispatchEvent(new Event('change', { bubbles: true })); });
+  expect(mount.querySelector('a[download="report.md"]')?.getAttribute('href')).toBe('/api/workspaces/ws-b/raw?path=report.md&download=1');
   await button('report.md');
   expect(previewFile).toHaveBeenCalledWith('ws-b', 'report.md');
   await openSession('a');

@@ -14,14 +14,15 @@ import { HOOK_SIGNATURE_HEADER, type TriggerService } from '../services/trigger-
  *                                              x-coral-signature（不对 → 401）；上一轮没跑完 / 回声 → 409（这次没触发）
  */
 export function registerTriggerRoutes(app: FastifyInstance, triggers: TriggerService): void {
-  app.get('/api/triggers', async () => ({ items: triggers.list() }));
+  app.get('/api/triggers', async () => ({ items: triggers.list(),
+    timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone, offsetMinutes: new Date().getTimezoneOffset() }));
 
   app.post('/api/triggers', async (request, reply) => {
     const body = (request.body || {}) as {
       name?: string;
       kind?: 'interval' | 'cron' | 'webhook';
       spec?: string;
-      action?: { mode?: 'free' | 'graph'; goal?: string; graph?: string; workspaceId?: string; sessionId?: string };
+      action?: { mode?: 'free' | 'graph'; goal?: string; graph?: string; workspaceId?: string; sessionId?: string; freshSession?: boolean };
       maxDurationMin?: unknown;
       /** web 钩子的验签密钥（B13）：不填 = 不验签 */
       secret?: unknown;
@@ -42,6 +43,7 @@ export function registerTriggerRoutes(app: FastifyInstance, triggers: TriggerSer
         workspaceId: body.action?.workspaceId,
         // 续写既有会话（持久 inbox）：fire 不开新对话，投递到该会话续接上下文
         sessionId: body.action?.sessionId,
+        freshSession: body.action?.freshSession,
       },
       maxDurationMin: readMaxDuration(body.maxDurationMin),
       ...(body.secret === undefined ? {} : { secret: body.secret as string | null }),
@@ -57,7 +59,14 @@ export function registerTriggerRoutes(app: FastifyInstance, triggers: TriggerSer
 
   app.patch('/api/triggers/:id', async (request, reply) => {
     const { id } = request.params as any;
-    const body = (request.body || {}) as { enabled?: unknown; maxDurationMin?: unknown; secret?: unknown; echoWindowSec?: unknown };
+    const body = (request.body || {}) as { name?: unknown; spec?: unknown; goal?: unknown; enabled?: unknown; maxDurationMin?: unknown; secret?: unknown; echoWindowSec?: unknown };
+    if ('spec' in body || 'goal' in body || 'name' in body) {
+      if (Object.keys(body).length !== 3 || typeof body.name !== 'string' || typeof body.goal !== 'string' ||
+        typeof body.spec !== 'string' || !triggers.editRepeat(id, body.name, body.spec, body.goal)) {
+        return reply.status(400).send({ error: '请核对独立计划的名称、周期和任务要求' });
+      }
+      return { success: true, schedule: triggers.get(id) };
+    }
     const hasEnabled = 'enabled' in body;
     const hasLimit = 'maxDurationMin' in body;
     const hasSecret = 'secret' in body;

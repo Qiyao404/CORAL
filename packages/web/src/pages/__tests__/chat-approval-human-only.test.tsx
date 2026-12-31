@@ -101,6 +101,7 @@ async function typeInto(el: HTMLInputElement, value: string) {
 it('待审批时不显示正在执行或猜测的计划，审批提交期间不重复发送，失败后保留意见', async () => {
   await openRunningSession();
   await pushApproval({ approvalId: 'ap6', tool: 'fs_write', input: { path: 'review.md' }, diff: '+ x' });
+  await act(async () => buttonNamed('follow.review').click());
   await typeInto(reasonBox(), '保留原稿');
   expect(mount.textContent).toContain('chat.approvalNeeded');
   expect(mount.textContent).not.toContain('chat.executing');
@@ -110,9 +111,9 @@ it('待审批时不显示正在执行或猜测的计划，审批提交期间不�
   resolveApproval.mockReturnValueOnce(new Promise((_, r) => { reject = r; }));
   await act(async () => buttonNamed('chat.reject').click());
   expect(resolveApproval).toHaveBeenCalledWith('a', 'ap6', false, undefined, '保留原稿');
-  expect(buttonNamed('chat.approveExecution').disabled).toBe(true);
+  expect(buttonNamed('chat.acceptFile').disabled).toBe(true);
   expect(buttonNamed('chat.reject').disabled).toBe(true);
-  await act(async () => buttonNamed('chat.approveExecution').click());
+  await act(async () => buttonNamed('chat.acceptFile').click());
   expect(resolveApproval).toHaveBeenCalledOnce();
   await act(async () => reject(new Error('超时')));
   expect(mount.querySelector('[role="alert"]')?.textContent).toContain('chat.approvalFailed');
@@ -124,6 +125,7 @@ it('拒绝并说明：写了理由再点拒绝 → 理由随请求发出去（�
   resolveApproval.mockClear();
   await openRunningSession();
   await pushApproval({ approvalId: 'ap3', tool: 'fs_write', input: { path: 'a.md' }, diff: '+ x' });
+  await act(async () => buttonNamed('follow.review').click());
   expect(reasonBox()).toBeTruthy(); // 前提：卡片上有理由框
   await typeInto(reasonBox(), '换个文件名，别覆盖原文件');
   await act(async () => buttonNamed('chat.reject').click());
@@ -143,7 +145,8 @@ it('批准不看理由框：即使写了字，也不随"批准"发出去', async
   resolveApproval.mockClear();
   await openRunningSession();
   await pushApproval({ approvalId: 'ap5', tool: 'fs_write', input: { path: 'c.md' }, diff: '+ z' });
+  await act(async () => buttonNamed('follow.review').click());
   await typeInto(reasonBox(), '随便写的');
-  await act(async () => buttonNamed('chat.approveExecution').click());
+  await act(async () => buttonNamed('chat.acceptFile').click());
   expect(resolveApproval).toHaveBeenCalledWith('a', 'ap5', true, undefined, undefined);
 });

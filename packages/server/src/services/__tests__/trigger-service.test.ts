@@ -81,6 +81,26 @@ describe('TriggerService — 定时与 webhook（M3-5）', () => {
     expect(notDueRow.fire_count).toBe(0);
   });
 
+  it('定时复用每次都发到新的可访问对话，不续接上次材料或权限', async () => {
+    const created = svc.create({ name: '日历', kind: 'cron', spec: '0 8 * * *', action: { mode: 'free', goal: '日报', freshSession: true } });
+    expect(created.ok).toBe(true);
+    const id = created.schedule!.id;
+    const { getDb } = await import('../../store/db.js');
+    const ids = new Set<string>();
+    for (let i = 0; i < 2; i++) {
+      getDb().prepare('UPDATE schedules SET next_fire_at = ? WHERE id = ?').run('2000-01-01T00:00:00.000Z', id);
+      expect(await svc.tick()).toBe(1);
+      const { action } = fired.at(-1)!;
+      expect(action.goal).toBe('日报');
+      expect(action.workspaceId).toBeUndefined();
+      expect(action.sessionId).toMatch(/^sess_/);
+      ids.add(action.sessionId);
+    }
+    expect(ids.size).toBe(2);
+    expect(svc.get(id)?.fire_count).toBe(2);
+    svc.remove(id);
+  });
+
   it('启停：disable 后 tick 不再触发', async () => {
     const r = svc.create({ name: 'stop', kind: 'interval', spec: '60', action: { mode: 'free', goal: 'x' } });
     const { getDb } = await import('../../store/db.js');

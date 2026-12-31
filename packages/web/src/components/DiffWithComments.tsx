@@ -10,16 +10,20 @@ import {
  * 对话页的审批卡和审批中心共用。意见怎么发给模型由调用方决定（拒绝时 mergeReason 合成一条带行号的说明）。
  * 只有一行一行都算得出文件行号的 diff 才能留意见（降级显示的那种没有行号，没法说"第几行"）。
  */
-export function DiffWithComments({ diff, comments, onChange, maxHeight = 'max-h-64' }: {
+export function DiffWithComments({ diff, comments, onChange, compact = false, maxHeight = 'max-h-64' }: {
   diff: string;
   comments: LineComment[];
   onChange: (next: LineComment[]) => void;
   maxHeight?: string;
+  compact?: boolean;
 }) {
   const { t } = useI18n();
   /** 正在写意见的那一行（意见键）；没在写 = null */
   const [editing, setEditing] = useState<string | null>(null);
   const rows = parseDiffRows(diff);
+  const [raw, setRaw] = useState(false);
+  const changes = compact ? rows.filter((row, i) => commentable(row) && (i === 0 || !commentable(rows[i - 1]))).length : 0;
+  const brief = changes > 0 && !raw;
   const byKey = new Map(comments.map(c => [commentKey(c), c.text]));
   const limitReached = comments.length >= MAX_LINE_COMMENTS;
 
@@ -36,17 +40,24 @@ export function DiffWithComments({ diff, comments, onChange, maxHeight = 'max-h-
 
   return (
     <div data-testid="diff-with-comments">
+      {changes > 0 && <div className="review-summary">
+        <strong>{t('chat.reviewCount', { n: changes })}</strong>
+        <button type="button" aria-pressed={raw} onClick={() => setRaw(!raw)}>{t(raw ? 'chat.readDiff' : 'chat.rawDiff')}</button>
+      </div>}
       <pre className={`bg-bg-panel/60 rounded-lg p-3 text-[11px] font-mono overflow-auto ${maxHeight} whitespace-pre-wrap break-all border border-glass-border`}>
         {rows.map((row, i) => {
+          if (brief && (row.kind === 'meta' || !row.raw.trim())) return null;
           const key = keyOf(row);
+          const heading = brief && row.kind === 'context' && /^ #{1,6} /.test(row.raw);
           const note = key ? byKey.get(key) : undefined;
           return (
             <div key={i} className="group/diff">
-              <div className={
+              <div data-change={brief ? (heading ? 'heading' : row.kind) : undefined} className={
                 row.kind === 'add' ? 'flex text-status-success bg-status-success/5' :
                 row.kind === 'del' ? 'flex text-status-danger bg-status-danger/5' : 'text-fg-secondary'
               }>
-                <span className="flex-1 min-w-0">{row.raw || ' '}</span>
+                {brief && key && <span aria-hidden="true">{row.kind === 'add' ? '+' : '−'}</span>}
+                <span className="flex-1 min-w-0">{heading ? row.raw.replace(/^ #{1,6} /, '') : (brief ? row.raw.slice(1) : row.raw) || ' '}</span>
                 {key && (
                   <button
                     type="button"

@@ -200,6 +200,49 @@ describe('运行列表 · 自动化会话标记', () => {
     taskStore.delete('legacy');
   });
 
+  it('跟进只列在办和还可续办的末轮，续接、修订或计时停止不留下过期待办', async () => {
+    const rows = [
+      ['source', 'work', 'cancelled'], ['next', 'work', 'completed'],
+      ['old', 'revised', 'cancelled'], ['branch', 'new', 'running'],
+      ['hold', 'hold', 'cancelled'], ['ask', 'question', 'waiting_human'],
+      ['incomplete', 'file', 'completed'], ['time', 'schedule', 'cancelled'], ['part', 'incomplete', 'completed'],
+      ['hidden', 'eval-queue', 'running'], ['pausedAgain', 'work', 'cancelled'],
+    ];
+    for (const [id, sessionId, status] of rows) {
+      store.insert({ id, goal: id, mode: 'free', sessionId, ...(id === 'branch' ? { parentRunId: 'old' } : {}) });
+      store.update(id, { status, endReason: id === 'time' ? 'time_limit' : id === 'part' ? 'budget_exceeded' : id === 'incomplete' ? 'delivery_missing' : null });
+    }
+    try {
+      const url = '/api/tasks?includeRuns=true';
+      expect((await collect(url + '&status=paused')).map(r => r.taskId)).toContain('source');
+      const all = await collect(url + '&follow=true');
+      expect(all.map(r => r.taskId).sort()).toEqual(['ask', 'branch', 'hold', 'incomplete', 'part', 'pausedAgain']);
+      expect(all.find(r => r.taskId === 'part').endReason).toBe('budget_exceeded');
+      const page = (await app.inject(url + '&follow=true&limit=2&offset=2')).json();
+      expect(page.total).toBe(6);
+      expect(page.items).toEqual(all.slice(2, 4));
+    } finally { for (const [id] of rows.reverse()) store.delete(id); }
+  });
+
+  it('跟进只显示主任务最新计划里的在做事项，已过期和子代理步骤不抢占', async () => {
+    const id = 'progress';
+    store.insert({ id, sessionId: 'progress', goal: '整理文件', mode: 'free' });
+    store.update(id, { status: 'running' });
+    try {
+      const note = (seq: number, agentId: string, content: string, status = 'in_progress') => engine.events.insert({
+        runId: id, seq, type: 'todo.updated', agentId, payload: { todos: [{ status, content }] },
+      });
+      note(1, 'main', '读取文件');
+      note(2, 'main', '核对上次版本');
+      note(3, 'other', '另一件事');
+      const load = async () => (await collect('/api/tasks?includeRuns=true&follow=true')).find(r => r.taskId === id);
+      expect((await load()).status).toBe('executing');
+      expect((await load()).currentStep).toBe('核对上次版本');
+      note(4, 'main', '核对上次版本', 'completed');
+      expect((await load()).currentStep).toBeNull();
+    } finally { store.delete(id); }
+  });
+
   it('任务搜索在筛选和分页前按标题匹配，大小写无关，百分号和下划线按原文查找', async () => {
     const url = '/api/tasks?includeRuns=true';
     for (const [id, goal] of [['a', 'QA_100% 报告'], ['b', 'qa_100% 图表'], ['c', 'QA-1000 总表']]) {

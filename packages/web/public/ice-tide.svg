@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1440 170" preserveAspectRatio="none">
+  <defs>
+    <linearGradient id="ice" x2="0" y2="1">
+      <stop stop-color="#cdfff5" stop-opacity=".47"/><stop offset="1" stop-color="#a9e6ff" stop-opacity=".23"/>
+    </linearGradient>
+    <linearGradient id="foam" x2="1" y2=".1">
+      <stop stop-color="#c8f8ff"/><stop offset=".77" stop-color="#f3fdff"/><stop offset="1" stop-color="#abfdf1"/>
+    </linearGradient>
+  </defs>
+  <g fill="url(#ice)" stroke="white" stroke-width="1.4">
+    <path d="M-5 43C56 46 120 117 391 179H-5Z"/>
+    <path d="M-5 90C120 95 294 107 550 176H-5Z" fill="url(#foam)" fill-opacity=".62"/>
+    <path d="M760 180Q946 137 1202 141L1444 175Z"/>
+    <path d="M1001 200C1145 126 1293 20 1443 8V186Z"/>
+    <path d="M921 188Q1060 111 1448 95V189Z" fill="url(#foam)" fill-opacity=".5"/>
+    <path d="M1188 177Q1291 108 1446 95V184Z" fill="#9cf6f0" fill-opacity=".44"/>
+  </g>
+</svg>

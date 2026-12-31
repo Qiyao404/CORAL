@@ -110,15 +110,18 @@ it('读取钩子配置失败时先重试，不从空配置覆盖原内容，保�
   expect(el.textContent).toContain('检查命令');
 });
 
-it('进入技能创建只开一个会话，准备好后只有一处预览和保存，生成中不能误存旧稿', async () => {
-  await render(<StrictMode><SkillBuilderPage /></StrictMode>);
-  expect(calls.createBuilderSession).toHaveBeenCalledOnce();
+it('进入技能创建不建空白草稿，首次发送才开一个会话，准备好后只有一处预览和保存，生成中不能误存旧稿', async () => {
+  await render(<StrictMode><Routes><Route path="/skill-builder/:sessionId?" element={<SkillBuilderPage />} /></Routes></StrictMode>, '/skill-builder');
+  expect(calls.createBuilderSession).not.toHaveBeenCalled();
   expect(el.textContent?.match(/skillbuilder.fieldName/g)).toHaveLength(1);
   const area = el.querySelector('textarea')!;
   await input(area, '创建纪要处理技能');
+  expect(calls.createBuilderSession).not.toHaveBeenCalled();
   const draft = { name: 'notes', description: '总结访谈', executionMode: 'llm_only' };
   calls.sendBuilderMessage.mockResolvedValueOnce({ draft, draftFilledFields: ['name', 'description', 'execution_mode', 'input_schema', 'output_schema', 'tags'], readyToPreview: true });
   await click('skillbuilder.send');
+  expect(calls.createBuilderSession).toHaveBeenCalledOnce();
+  expect(calls.sendBuilderMessage).toHaveBeenCalledWith('builder', '创建纪要处理技能');
   expect(calls.sendBuilderMessage).toHaveBeenCalledOnce();
   const buttons = (key: string) => [...el.querySelectorAll('button')].filter(x => x.textContent?.trim() === key);
   expect(buttons('skillbuilder.preview')).toHaveLength(1);
@@ -127,6 +130,7 @@ it('进入技能创建只开一个会话，准备好后只有一处预览和保�
   await input(area, '加一个输出条件');
   calls.sendBuilderMessage.mockReturnValueOnce(new Promise(() => {}));
   await click('skillbuilder.send');
+  expect(calls.createBuilderSession).toHaveBeenCalledOnce();
   expect(buttons('skillbuilder.submit')[0].disabled).toBe(true);
   expect(buttons('skillbuilder.preview')[0].disabled).toBe(true);
 });

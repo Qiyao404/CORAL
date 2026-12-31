@@ -161,6 +161,23 @@ describe('memory_review — 工具声明', () => {
 });
 
 describe('memory_review — 走人工审批', () => {
+  it('全局文件自动放行仍需人工确认记忆信任变更', async () => {
+    writeMemory('manual.md');
+    script = [reviewRound('global', 'manual.md'), { stopReason: 'end', content: '不改' }];
+    workspaceSvc.setAutoApproveFiles(true);
+    try {
+      const { runId } = start('核查偏好', { workspaceId: wsAsk });
+      await waitStatus(runId, 'waiting_human');
+      const req = approvalRequests(runId)[0];
+      expect(req.payload).toMatchObject({ tool: 'memory_review', alwaysConfirm: true });
+      expect(engine.resolveApproval(runId, req.payload.approvalId, false)).toBe(true);
+      await waitTerminal(runId);
+      expect(head('manual.md')).toContain('trust: unreviewed');
+    } finally {
+      workspaceSvc.setAutoApproveFiles(false);
+    }
+  });
+
   it('auto 档工作区：仍然进人工审批；批准前文件不变，批准后才标为已审（正文不动）', async () => {
     writeMemory('auto-a.md');
     script = [reviewRound('c1', 'auto-a.md'), { stopReason: 'end', content: '已确认' }];
