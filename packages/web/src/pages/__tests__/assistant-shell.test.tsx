@@ -6,6 +6,9 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { Layout } from '../../App';
 import { ThemeProvider } from '../../contexts/ThemeContext';
 
+// 整份文件都在挂载整个应用外壳、连着点好几步：满载时单条用例会超过 5 秒的默认上限（实测 2027-01-01：整套并行跑时两次超时，单跑稳定通过）
+vi.setConfig({ testTimeout: 30_000 });
+
 const mocks = vi.hoisted(() => ({
   listPendingApprovals: vi.fn(), listPendingQuestions: vi.fn(), listRuns: vi.fn(),
   listTasks: vi.fn(), cancelRun: vi.fn(), listTriggers: vi.fn(), toggleTrigger: vi.fn(), editRepeat: vi.fn(),
@@ -21,7 +24,7 @@ let root: Root;
 const click = async (el: HTMLElement) => { expect(el).toBeTruthy(); await act(async () => el.click()); };
 const find = (selector: string) => mount.querySelector<HTMLElement>(selector)!;
 const waitFor = async (selector: string) => {
-  await vi.waitFor(async () => { await act(async () => {}); expect(find(selector)).toBeTruthy(); }, { timeout: 3500 });
+  await vi.waitFor(async () => { await act(async () => {}); expect(find(selector)).toBeTruthy(); }, { timeout: 15_000 });
   return find(selector);
 };
 function Path() {

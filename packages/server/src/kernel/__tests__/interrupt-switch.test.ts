@@ -1,10 +1,13 @@
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import { mkdtempSync, rmSync, mkdirSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import type { ChatRequest, ChatResponse } from '../../providers/types.js';
 import type { Tool, ToolContext, ToolEffects } from '../../tools/types.js';
 import { toolOk } from '../../tools/types.js';
+
+// 等真实的打断信号与审批落定：满载时单条用例会超过 5 秒的默认上限（实测 2027-01-01：整套并行跑时一次 5.5 秒，单跑稳定通过）
+vi.setConfig({ testTimeout: 30_000 });
 
 /**
  * B8 · 运行中输入的第三态「打断」+ B9 · 同一任务中途换模型（2026-12-30）

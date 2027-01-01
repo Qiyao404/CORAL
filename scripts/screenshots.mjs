@@ -8,7 +8,7 @@
  * 不装任何依赖：用的是本机已经装好的浏览器（Windows 上默认找 Edge，也可以用环境变量 CORAL_SCREENSHOT_BROWSER
  * 或 --browser 指到别的 Chromium 系浏览器）。所以不需要给仓库加开发依赖。
  *
- *   node scripts/screenshots.mjs                         默认 5 个页面 × 中英 = 10 张，存到 data/screenshots/<日期>/
+ *   node scripts/screenshots.mjs                         默认 6 个页面 × 中英 = 12 张，存到 data/screenshots/<日期>/
  *   node scripts/screenshots.mjs --out docs/evidence/…   存到别处（进仓库的目录里只收不含私人内容的截图）
  *   node scripts/screenshots.mjs --pages dashboard,chat --lang zh
  *   node scripts/screenshots.mjs --list                  只列页面，不起实例
@@ -17,7 +17,7 @@
  * 临时实例与冒烟脚本同一套隔离：环境变量先把数据目录、技能库、模型配置占住（config.ts 启动时会读仓库根的真实 .env）。
  */
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -25,17 +25,18 @@ import { fileURLToPath } from 'node:url';
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SERVER_DIR = path.join(ROOT, 'packages', 'server');
 
-/** 页面清单：键 → 路由 */
+/** 页面清单：键 → 路由（根路径现在跳到新对话，工作台在自己的路径上） */
 export const PAGES = {
-  dashboard: '/',
+  dashboard: '/dashboard',
   chat: '/chat',
+  follow: '/follow',
   tasks: '/tasks',
   skills: '/skills',
   settings: '/settings',
   connectors: '/connectors',
   approvals: '/approvals',
 };
-const DEFAULT_PAGES = ['dashboard', 'chat', 'skills', 'settings', 'connectors'];
+const DEFAULT_PAGES = ['dashboard', 'chat', 'follow', 'skills', 'settings', 'connectors'];
 
 /** 命令行参数（纯函数） */
 export function parseArgs(argv) {
@@ -107,7 +108,7 @@ async function seedRuns(base, log) {
   }
 }
 
-function shoot(browser, url, file, { locale, width, height }) {
+function shootOnce(browser, url, file, { locale, width, height }) {
   const profile = mkdtempSync(path.join(tmpdir(), 'coral-shot-profile-'));
   const args = [
     '--headless=new', '--disable-gpu', '--hide-scrollbars', '--no-first-run', '--no-default-browser-check',
@@ -115,8 +116,32 @@ function shoot(browser, url, file, { locale, width, height }) {
     `--user-data-dir=${profile}`, `--screenshot=${file}`, url,
   ];
   const r = spawnSync(browser, args, { stdio: 'ignore', windowsHide: true, timeout: 60_000 });
-  rmSync(profile, { recursive: true, force: true, maxRetries: 5 });
+  // 无头浏览器退出后，它的崩溃报告进程（Crashpad）可能还在往临时目录里写：删不掉不等于没截到。
+  // 多试几次；仍删不掉就留给系统清理临时目录，不让它把整轮截图带停。
+  try { rmSync(profile, { recursive: true, force: true, maxRetries: 15, retryDelay: 300 }); } catch { /* 留给系统清理 */ }
   return r.status === 0 && existsSync(file);
+}
+
+/** 无头浏览器的一键截图时灵时不灵（实测 2027-01-01：同一页面连截 4 次，2 次不出文件、退出码却是 0）——没出文件就换一份干净的临时配置再试 */
+function shoot(browser, url, file, opts) {
+  const attempts = 6;
+  for (let i = 0; i < attempts; i++) {
+    rmSync(file, { force: true });
+    if (shootOnce(browser, url, file, opts)) return true;
+  }
+  return false;
+}
+
+/** 收尾：把历次运行没删掉的临时配置目录（浏览器刚退出时还被它的崩溃报告进程占着）再扫一遍。只动本脚本命名的那一种，删不掉的留着下次。 */
+async function sweepProfiles() {
+  await sleep(1500);
+  const dir = tmpdir();
+  let removed = 0;
+  for (const name of readdirSync(dir)) {
+    if (!name.startsWith('coral-shot-profile-')) continue;
+    try { rmSync(path.join(dir, name), { recursive: true, force: true, maxRetries: 3, retryDelay: 300 }); removed++; } catch { /* 还被占着，留给下次 */ }
+  }
+  if (removed) console.log(`  清掉了 ${removed} 个残留的临时配置目录`);
 }
 
 function stop(child) {
@@ -176,6 +201,7 @@ async function main() {
     stop(child);
     await sleep(500);
     rmSync(tmp, { recursive: true, force: true, maxRetries: 5 });
+    await sweepProfiles();
   }
   log(`截图 ${ok} / ${opts.pages.length * opts.lang.length}，存在 ${path.relative(ROOT, opts.out)}；用时 ${Math.round((Date.now() - startedAt) / 1000)} 秒；临时实例已停、临时目录已删。`);
   if (ok < opts.pages.length * opts.lang.length) {
