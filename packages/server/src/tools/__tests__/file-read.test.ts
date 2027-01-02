@@ -329,7 +329,7 @@ describe('file_read — 图片（视觉模型通道）', () => {
     expect((r.data as any).text).toContain('超过 5 MB');
   });
 
-  it.skipIf(!hasFitz)('扫描页：模型能看图时，没有文字层的那一页渲染成图片附过去；模型不看图就不渲染', async () => {
+  it.skipIf(!hasFitz || process.env.CORAL_PDF_BACKEND === 'pypdf')('扫描页：模型能看图时，没有文字层的那一页渲染成图片附过去；模型不看图就不渲染', async () => { // 渲染要 PyMuPDF
     const seeing = await fileReadTool.invoke({ path: 'docs/report.pdf' }, makeToolContext({ workspaceDir: ws, modelSupportsImages: true }));
     expect((seeing.data as any).kind).toBe('pdf');
     expect((seeing.data as any).meta.scannedPages).toEqual([3]); // 前提：第 3 页确实没有文字层

@@ -1254,7 +1254,8 @@ def extract_pdf(source, options=None):
                 parts.append('## 第 %d 页\n\n%s' % (n, text or '（这一页没有文字：可能是扫描件、纯图片或空白页）'))
             doc.close()
         else:
-            reader = mod.PdfReader(stream=data) if isinstance(source, (bytes, bytearray)) else mod.PdfReader(source)
+            # pypdf 不认原始字节（要能 seek 的文件式对象），PyMuPDF 认：字节入口（压缩包成员、网页 PDF）统一包成 BytesIO
+            reader = mod.PdfReader(io.BytesIO(data)) if isinstance(source, (bytes, bytearray)) else mod.PdfReader(source)
             if reader.is_encrypted:
                 pw = options.get('password')
                 try:

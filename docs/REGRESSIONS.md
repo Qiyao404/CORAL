@@ -111,6 +111,7 @@
 | [REG-89](#reg-89) | 回声抑制默认打开，改了老行为（上一轮结束后同样的内容再来不再触发）——被既有用例拦在合并前 | 服务端 / 触发器 | 新护栏的默认值没有对照既有契约 |
 | [REG-90](#reg-90) | 变异条目时红时绿：用例靠"两次新建落在不同毫秒"才成立，不排序也常常碰巧"新的在前"（第三段全量跑里存活的那一条） | 测试 / 触发器 | 把列表顺序当前提却没有钉住；靠"隔几毫秒"区分 |
 | [REG-91](#reg-91) | 读资料的工具各管一段：Word 读取器被拿去读 Excel / PDF，`fs_read` 把未压缩的 PDF 当文本，`fs_write` 写出过打不开的假 .docx / .pdf，GBK 文本读成乱码（2.9.0，先量真实库再改） | 工具 / 文件读写 | 类型判断分散在三处，没有一处按文件头统一分派；写文本的工具没对文档扩展名设防 |
+| [REG-92](#reg-92) | PDF 以字节进来（压缩包成员、网页 PDF）时随仓库带的 pypdf 读不了：本机一直走 PyMuPDF 没暴露，第一次推送后 CI 四个测试作业全红（2.9.0） | 工具 / 文件读写 | 两条解析路对入口的要求不一样，只在本机默认挑到的那条上验过 |
 
 ---
 
@@ -1152,6 +1153,17 @@
 - [x] 给 Excel 用户的 CSV 带 BOM、CRLF、按规范转义（变异条目 `docio-csv-bom`、`docio-csv-crlf`、`docio-csv-quoting`）；老版 Office 文档先验文件头再转换，转出来的没内容或乱码不当成读到了（`docio-legacy-header-check`、`docio-legacy-garbage-check`）
 - [x] Word 标题的两种认法各有一条用例（`docio-docx-heading-by-name`、`docio-docx-heading-by-outline`）
 - [x] 压缩包里的 Word / Excel / PowerPoint / PDF 直接解析，Office 文件可以按部件看、包里的文件还能再往里看一层（变异条目 `docio-zip-member-dispatch`、`docio-office-raw-part`）
+<a name="reg-92"></a>
+## REG-92 · PDF 以字节进来时随仓库带的 pypdf 读不了：本机一直走 PyMuPDF，推到 CI 才暴露
+
+**现象**：2.9.0 第一次推送后，CI 的四个测试作业全红（本机整套是绿的）。失败的是两条把 PDF 字节直接交给解析库的用例：压缩包里的 PDF 成员、网页抓回来的 PDF。本机强制只用随仓库带的 pypdf 复现：`'bytes' object has no attribute 'seek'`。
+**根因**：两条解析路对入口的要求不一样——PyMuPDF 的 `open(stream=…)` 接受原始字节，pypdf 的 `PdfReader(stream=…)` 要一个能 seek 的文件式对象。本机两个库都装着、自动挑的是 PyMuPDF；pypdf 这条路只在"按文件路径读"的用例里验过，字节入口从来没走过。
+**教训**：同一个功能有几条实现路时，每条路都要按它的全部入口各跑一遍；"默认挑到的"只是本机的那条。本机两个库都有反而是盲区——要在"只有其中一个"的条件下各跑一次（`CORAL_PDF_BACKEND=pypdf`、`python -S`），CI 的环境也是这么模拟的。
+**对应测试**：`packages/server/src/tools/__tests__/file-read.test.ts`（压缩包里的 PDF 成员）、`packages/server/src/tools/__tests__/fetch-block-notes.test.ts`（网页 PDF）
+**覆盖缺口**：PyMuPDF 这条路在 CI 上不跑（CI 没装），只在本机验过。
+**防回归检查**：
+- [x] 字节入口统一包成 `BytesIO` 再交给 pypdf；本机用 `CORAL_PDF_BACKEND=pypdf` 整套重跑通过
+
 
 ## 模块 → 高频雷区地图
 
