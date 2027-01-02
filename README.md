@@ -5,7 +5,7 @@
 [![CI](https://github.com/Qiyao404/CORAL/actions/workflows/ci.yml/badge.svg)](https://github.com/Qiyao404/CORAL/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 
-> **版本：v2.8.7** · [快速导览（DEMO.md）](DEMO.md) · [CHANGELOG](CHANGELOG.md)
+> **版本：v2.9.0** · [快速导览（DEMO.md）](DEMO.md) · [CHANGELOG](CHANGELOG.md)
 > **定位：本地优先、单命令启动、单文件存储的个人级 Agent 运行时**
 
 ---
@@ -15,7 +15,7 @@
 CORAL 是一个由 LLM 驱动的个人 Agent 运行时：接收自然语言目标，Agent 自主规划、调用工具、读写本地文件，执行全程可观测、可审批、可中断，并且会在使用中积累可复用的经验。
 
 - **按需规划**：直接回答简单问题。多阶段任务用清单跟踪进度，长任务会收到整理可复用知识的提醒。
-- **工具调用**：26 个内置工具（文件 / Word / 网络 / 长期记忆 / 子代理 / 多代理团队 / 全文检索等）+ 42 个技能生态
+- **工具调用**：31 个内置工具（文件 / Word / Excel / PPT / PDF / 网络 / 长期记忆 / 子代理 / 多代理团队 / 全文检索等）+ 42 个技能生态
 - **确定性的规则**：改已有文件前必须先读过它、最终回答里的借口式说法会被退回、没做完就接着做（列了还能做的事、预算又还够 → 要求继续做）、工具权限按它实际做什么推导、外部命令守卫（8 生命周期点可插拔）
 
 - **运行可靠性**：原地打转时叫停、截断后续写、收尾时排空补充消息、重启时清理遗留任务。模型驱动的循环，配一套与模型无关的确定性保险；模型写的代码出不了沙箱
@@ -313,7 +313,7 @@ npm run dev            # 后端 3001 + 前端 5173
 │  └───────────────────────────┬─────────────────────────────────────┘ │
 │                              │ 统一 Tool 接口                          │
 │  ┌───────────────────────────▼─────────────────────────────────────┐ │
-│  │  Tool Registry：内置 26 工具（fs / docx / http / shell / memory / │ │
+│  │  Tool Registry：内置 29 工具（fs / docx / http / shell / memory / │ │
 │  │  team / session_search / evidence / dual_review …）│ Skills 42 个 │ │
 │  └───────────────────────────┬─────────────────────────────────────┘ │
 │  providers：OpenAI 兼容（DashScope/DeepSeek/OpenRouter/Ollama…）       │
@@ -336,13 +336,13 @@ npm run dev            # 后端 3001 + 前端 5173
 | 持久化 | SQLite（better-sqlite3，WAL 模式，schema 版本化迁移） |
 | Skill | YAML frontmatter（gray-matter）+ chokidar 热重载 |
 | 进度协议 | 自研 `[CORAL_PROGRESS]` stderr 单行 JSON 协议（Python + Node 双 SDK，见 [docs/AUTHORING_PROGRESS.md](./docs/AUTHORING_PROGRESS.md)） |
-| 质量 | Vitest（1768 用例 + 前端 355）+ GitHub Actions（ubuntu / windows / macos × Node 22，另含 ubuntu × Node 20；另有一个作业起真实服务做冒烟）+ 文档对账与公开内容检查 |
+| 质量 | Vitest（1893 用例 + 前端 355）+ GitHub Actions（ubuntu / windows / macos × Node 22，另含 ubuntu × Node 20；另有一个作业起真实服务做冒烟）+ 文档对账与公开内容检查 |
 
 ---
 
 ## 测试与基准
 
-- **测试**覆盖内核循环、各道检查、上下文管理、持久化、MCP、技能运行时与团队协作等模块。本次本地验证通过 1768 个用例（Vitest，服务端）+ 355 个（前端），另有 4 个进度协议用例。详见[验证记录](./docs/VERIFICATION.md)。
+- **测试**覆盖内核循环、各道检查、上下文管理、持久化、MCP、技能运行时与团队协作等模块。本次本地验证通过 1893 个用例（Vitest，服务端）+ 355 个（前端），另有 4 个进度协议用例。详见[验证记录](./docs/VERIFICATION.md)。
 - **对账与公开内容检查**：CI 里单独一步 `npx tsx scripts/reconcile.mts`，版本号、内置工具清单、技能数、测试数、模块依赖方向、中英文档结构与源码逐项对账；同时扫描将进入提交的文件（密钥形态、本机私人路径、不该出现的词、不该提交的路径）。界面文案的中英字典由测试守着键对齐与占位符一致。工作规矩见 [AGENTS.md](./AGENTS.md)，贡献流程与提交前自检见 [CONTRIBUTING.md](./CONTRIBUTING.md)。
 - **真实入口冒烟**：CI 里另有一个作业把真实构建出来的服务以演示模式起起来（临时数据目录、不连真模型、不花额度），照首装路径走一遍，首页与静态资源、建工作区、跑一个任务、事件序列、写接口守卫。单测全绿、服务却起不来的问题只有这一步抓得到。脚本：`node scripts/smoke.mjs`。
 - **GAIA 基准**：[docs/GAIA.md](./docs/GAIA.md) —— 官方 GAIA benchmark validation split，**87.1%**（85 题全部计入分母，超时计为未答对；确定性 exact match）。L1 90.2% / L2 96.2% / L3 66.7%。逐题对错（题号 / 层级 / 完成状态 / 是否答对）随报告发布；题面、模型预测与标准答案不随仓库发布。
@@ -384,17 +384,22 @@ npm run dev            # 后端 3001 + 前端 5173
 
 ---
 
-## 内置工具清单（26 个）
+## 内置工具清单（31 个）
 
 | 工具 | 说明 | 权限 |
 |------|------|------|
 | `load_skills` | 展开指定技能的参数定义，支持查看全部，执行时仍按各自权限确认 | auto |
 | `todo_write` | 可见任务清单（整体替换式，UI 实时更新） | auto |
 | `ask_user` | 向用户反问（选择题 + 推荐项 + 自由补充；每任务上限 3 问；评测 / 自动化会话不挂起，按假设继续） | auto |
-| `fs_list` / `fs_read` / `fs_search` | 列目录 / 读文本 / 关键词搜索（二进制自动跳过并提示） | auto（只读） |
-| `fs_write` / `fs_edit` | 写文件 / 精确片段编辑（产出统一 diff，走审批；改已有文件须先读过，由运行时强制） | 随工作区档位 |
-| `docx_read` / `docx_write` | Word .docx 读写（纯标准库 OOXML） | 读 auto / 写随档位 |
-| `http_fetch` | 抓取 URL（网页转为可读正文 / 表格 / 链接 / 元信息，长页面带标题目录与关注点片段；`raw` 取源码）；默认不访问本机 / 内网地址（设置页可放行），请求带运行时自我标记 | auto |
+| `file_read` | 读资料：Word / Excel（每张表一张表格，含隐藏表，行数列数上限和起始行可调）/ PowerPoint（每页一节，含备注）/ 压缩包（列目录，成员是 Word / Excel / PowerPoint / PDF 时直接解析，包里的 Office 文件还能再往里看一层部件）/ PDF（按页提取文字层，解析库随仓库带；扫描件、加密件如实说明；没有文字层的页按图片附给模型）/ 老版 .xls / .doc / .ppt 直接读（标准库的解析，不靠办公软件；.doc / .ppt 是简化读取，自带解析不认的结构才借办公软件转一次）/ 文本与 CSV（自动识别 GBK、UTF-16 等编码），都读成 Markdown；图片本身附给模型，端点拒绝图片时自动改按文字 | auto（只读） |
+| `fs_list` / `fs_read` / `fs_search` | 列目录 / 读文本 / 关键词搜索（按文件头识别二进制并说明类型；GBK、带 BOM 的文本自动转码） | auto（只读） |
+| `fs_write` / `fs_edit` | 写文件 / 精确片段编辑（产出统一 diff，走审批；改已有文件须先读过，由运行时强制；.docx / .xlsx / .pdf 等文档格式不能往里写文本，会提示改用正确的工具） | 随工作区档位 |
+| `docx_read` / `docx_write` | Word .docx 读成 Markdown（标题层级 / 列表 / 表格 / 批注 / 脚注 / 页眉页脚）；从 Markdown 写出带样式表、列表编号和页脚页码的 .docx（纯标准库 OOXML），可选模板（默认 / 报告 / 公文）和逐项样式覆盖（字体、字号、行距、首行缩进、页边距、页眉、页码） | 读 auto / 写随档位 |
+| `xlsx_write` | 从 Markdown 表格或 JSON 写出 .xlsx：多张表，数字 / 日期 / 百分比 / 公式按类型写入，表头加粗带底色并冻结（纯标准库） | 随档位 |
+| `pptx_write` | 从 Markdown 大纲写出 .pptx：第一个一级标题是封面，之后每个标题一页（标题就是页标题），段落、列表（带层级）、引用、代码成要点，表格成页内表格，图片写工作区相对路径（纯标准库 OOXML） | 随档位 |
+| `pdf_write` | 从 Markdown 写出 PDF：有办公软件就先生成 Word 再转（版式最全），否则装了 PyMuPDF 就用它，都没有就用标准库自己排（任何机器都能出，中文字体不内嵌）；`engine` 可指定走哪条路 | 随档位 |
+| `csv_write` | 从 Markdown 表格或 JSON 写出给 Excel / WPS 用户的 .csv：UTF-8 带 BOM（双击打开不乱码）、CRLF 换行、含逗号 / 引号 / 换行的字段按规范加引号；给程序读的 CSV 仍用 `fs_write` | 随档位 |
+| `http_fetch` | 抓取 URL（网页转为可读正文 / 表格 / 链接 / 元信息，长页面带标题目录与关注点片段；PDF 在内存里按页提取文字层；`raw` 取源码）；默认不访问本机 / 内网地址（设置页可放行），请求带运行时自我标记 | auto |
 | `shell_run` | 执行命令（沙箱 env 白名单 + 进程树终止） | 恒审批 |
 | `memory_list` / `memory_read` / `memory_write` / `memory_search` | 长期记忆读写（Markdown 文件；写入默认 create-only，覆盖需显式 overwrite） | auto |
 | `memory_review` | 把一条记忆标为"用户已确认"，含义等同替用户签字，每次调用都必须人工批准（任何工作区档位都不自动放行；无人值守 / 评测会话中不可用） | 恒审批（人工） |
@@ -425,10 +430,10 @@ npm run dev            # 后端 3001 + 前端 5173
 | Skill | 模式 | 说明 |
 |-------|:--:|------|
 | `data-transform` | llm_only | 数据格式转换与结构化 |
-| `csv-insight` | script | 统计类型、范围与缺失值，每次在工作区生成独立的 Markdown 报告 |
+| `csv-insight` | script | 统计类型、范围与缺失值（自动识别 GBK 等编码），每次在工作区生成独立的 Markdown 报告 |
 | `code-exec` | script | 受限解释器内执行 Python（审计钩子拦截文件/进程/网络动作，执行前自检；标准库计算模块） |
 | `chart-maker` | llm_only | 数据可视化（SVG 柱状图/折线图/饼图） |
-| `excel-writer` | llm_only | Excel 生成（openpyxl 或 CSV） |
+| `excel-writer` | llm_only | Excel 生成的做法说明（输入怎么组织、哪些写法会变成哪种类型；实际写入用内置工具 `xlsx_write`） |
 
 #### 搜索与研究
 | Skill | 模式 | 说明 |
@@ -444,7 +449,7 @@ npm run dev            # 后端 3001 + 前端 5173
 | `blocked-page-recovery` | llm_only | 被封页面恢复阶梯（存档副本→同站 API→换源，403/付费墙/WAF 降级策略） |
 | `grounded-citations` | llm_only | 引用落地：关键论断配来源 URL+逐字片段+置信分级 |
 | `legal-search` | llm_only | 法律法规检索（中国法律/判例/司法解释） |
-| `pdf-reader` | llm_only | PDF 文本提取 |
+| `pdf-reader` | llm_only | PDF 读取的做法说明（页码选择、加密、扫描件、多栏排版；实际读取用内置工具 `file_read` / `http_fetch`） |
 | `intel-collector` | llm_only | 情报采集：采集 → 提炼 → 增量归档 |
 | `arxiv-daily` | script | arXiv 论文速览 |
 | `github-repo-report` | script | GitHub 仓库报告 |
@@ -623,7 +628,7 @@ CORAL/
 │   ├── web/                    ← React 前端（Chat 会话 / DAG 可视化 / 记忆 UI）
 │   └── progress/               ← @coral/progress 进度协议 SDK（Node）
 └── skills/                     ← 技能目录（文件系统即注册表，热重载）
-    └── _lib/                   ← 进度协议 helper（Python + Node）+ readability
+    └── _lib/                   ← 进度协议 helper（Python + Node）、文档读写助手与随仓库带的 pypdf / xlrd（vendor/）+ readability
 ```
 
 ## 安全边界与信任模型
@@ -677,3 +682,5 @@ CORAL 是**单机单用户**的个人运行时。这一节回答三个问题：�
 ## License
 
 [MIT](./LICENSE) © 2026 Qiyao404 & alstar501
+
+随仓库带的第三方 Python 库（pypdf、typing_extensions、xlrd；BSD / PSF 许可）原样放在 `skills/_lib/vendor/`，出处、版本与许可见同目录的 `README.md`。

@@ -170,6 +170,20 @@ function contentCutIndex(original: string): number {
  * M1-1：OpenAI 兼容端点 provider（DashScope / DeepSeek / OpenRouter / Ollama / OpenAI…）。
  * 传输层重试（网络/429/5xx）复用 providers/retry；中止信号直传 SDK。
  */
+/**
+ * 消息里的图片 → 兼容端点的内容块（说明文字在前、image_url 在后）。
+ * 证据记录找不到的图片不悄悄丢掉：按文字说明没附上，也不发空图片块。
+ */
+export function imageContentParts(m: ChatMessage): Array<{ type: string; text?: string; image_url?: { url: string } }> {
+  const missing = (m.images ?? []).filter(img => !img.dataUrl).map(img => img.name);
+  const names = (m.images ?? []).map(i => i.name).join('、');
+  const text = (m.role === 'tool' ? `[图片来自工具 ${m.toolName ?? ''} 的结果：${names}]` : m.content)
+    + (missing.length ? `\n（这些图片已经找不到了，没有附上：${missing.join('、')}）` : '');
+  const parts: any[] = [{ type: 'text', text }];
+  for (const img of m.images ?? []) if (img.dataUrl) parts.push({ type: 'image_url', image_url: { url: img.dataUrl } });
+  return parts;
+}
+
 export class OpenAICompatProvider implements ChatProvider {
   readonly id = 'openai-compat' as const;
 
@@ -413,8 +427,10 @@ export class OpenAICompatProvider implements ChatProvider {
         });
       } else if (m.role === 'tool') {
         out.push({ role: 'tool', tool_call_id: m.toolCallId, content: m.content });
+        // 工具结果里的图片：兼容端点的 tool 消息只能是字符串，图片紧跟一条 user 消息送出去
+        if (m.images?.length) out.push({ role: 'user', content: imageContentParts(m) });
       } else {
-        out.push({ role: m.role, content: m.content });
+        out.push({ role: m.role, content: m.images?.length ? imageContentParts(m) : m.content });
       }
     }
     return out;

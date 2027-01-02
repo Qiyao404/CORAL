@@ -21,7 +21,7 @@ import type { Tool } from '../tools/types.js';
  * 门是防盲改的，不是防改的。
  */
 
-const READ_TOOLS = new Set(['fs_read', 'docx_read']);
+const READ_TOOLS = new Set(['fs_read', 'docx_read', 'file_read']);
 const MAX_DENIALS = 3;
 
 export interface FactGateDecision {
@@ -63,10 +63,15 @@ export class FactGate {
     const hasRead = toolMsgs.some(m => {
       if (!READ_TOOLS.has(m.toolName ?? '')) return false;
       if (m.content.includes('"error"')) return false;
+      // file_read 读 PDF / 图片时只回元信息、没有正文：那不算"读过内容"
+      if (m.toolName === 'file_read' && !fileReadHasText(m.content)) return false;
       return readTargetMatches(m.content, path);
     });
     if (!hasRead) {
-      const reader = path.toLowerCase().endsWith('.docx') ? 'docx_read' : 'fs_read';
+      const lower = path.toLowerCase();
+      const reader = lower.endsWith('.docx') ? 'docx_read'
+        : /\.(xlsx|xlsm|pptx|zip)$/.test(lower) ? 'file_read'
+        : 'fs_read';
       return this.deny(key, tool.name, path,
         `目标文件${targetExists ? '已存在（本次是覆盖/编辑）' : '将被编辑'}，但本任务尚未读取过它。` +
         `先调用 ${reader} 读取 "${path}" 确认现状（你在改什么、周围是什么），然后重试本操作。盲改会被运行时直接拒绝。`
@@ -91,6 +96,27 @@ function normalizePath(raw: unknown): string {
     .trim()
     .replace(/\\/g, '/')
     .replace(/\/+/g, '/');
+}
+
+/**
+ * file_read 的结果里有没有可看的正文。PDF / 图片 / 老版 Office 解析不了，返回的只是一句说明
+ * （kind 不是解析出来的那几类）——那不算"读过内容"。
+ * 结果过大被收纳成摘要、或后面拼了别的提示时形状分不清——分不清就不拦。
+ */
+const PARSED_KINDS = new Set(['docx', 'xlsx', 'pptx', 'zip', 'text']);
+function fileReadHasText(content: string): boolean {
+  const cut = content.indexOf('\n\n');
+  for (const candidate of cut >= 0 ? [content, content.slice(0, cut)] : [content]) {
+    try {
+      const data = JSON.parse(candidate)?.data;
+      if (data && typeof data === 'object' && 'text' in data) {
+        const parsedKind = data.kind === undefined || PARSED_KINDS.has(String(data.kind));
+        return parsedKind && typeof data.text === 'string' && data.text.trim().length > 0;
+      }
+      return true;
+    } catch { /* 换一种切法再试 */ }
+  }
+  return true;
 }
 
 /**

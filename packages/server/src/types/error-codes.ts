@@ -66,6 +66,7 @@ export const ERROR_CODES = {
   // ── 找不到 ──
   NOT_FOUND: M('resource', false, '对象不存在'),
   FILE_NOT_FOUND: M('resource', false, '文件不存在'),
+  FILE_TOO_LARGE: M('limit', false, '文件超过这类操作的大小上限'),
   EVIDENCE_NOT_FOUND: M('resource', false, '证据记录不存在'),
   EVIDENCE_PATH_NOT_FOUND: M('resource', false, '证据对应的文件路径不存在'),
   NOT_A_DIRECTORY: M('resource', false, '路径不是目录'),
@@ -93,8 +94,8 @@ export const ERROR_CODES = {
   TEAM_CIRCUIT_BROKEN: M('limit', false, '同一目标连败到上限，熔断'),
   RUN_STALLED: M('limit', false, '原地打转，运行时停止了这次调用'),
   PYTHON_UNAVAILABLE: M('resource', false, '本机没有可用的脚本解释器'),
-  DOCX_ERROR: M('internal', false, '文档处理失败'),
-  DOCX_SCRIPT_ERROR: M('internal', false, '文档处理脚本报错'),
+  OFFICE_ERROR: M('internal', false, '文档处理失败'),
+  OFFICE_SCRIPT_ERROR: M('internal', false, '文档处理脚本报错'),
   SHELL_SPAWN_FAILED: M('internal', true, '命令没能启动'),
   TOOL_CRASHED: M('internal', true, '工具自己抛了异常'),
   SUBAGENT_FAILED: M('internal', false, '子代理执行失败'),

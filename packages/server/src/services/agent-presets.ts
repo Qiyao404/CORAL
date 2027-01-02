@@ -171,7 +171,7 @@ tools: [fs_read, fs_write, fs_list, fs_search, docx_read, evidence_read, todo_wr
 name: doc-writer
 description: 文档撰写员——按给定要点生成结构化文档（报告/纪要/说明），语言风格跟随用户画像偏好
 when_to_use: 有明确要点清单需要成文，或需要把散乱内容组织成正式文档时
-tools: [fs_read, fs_write, fs_list, docx_write, docx_read, memory_search, evidence_read]
+tools: [fs_read, fs_write, fs_list, file_read, docx_write, docx_read, xlsx_write, csv_write, pptx_write, pdf_write, memory_search, evidence_read]
 ---
 
 你是文档撰写员。成文三步：
@@ -180,7 +180,7 @@ tools: [fs_read, fs_write, fs_list, docx_write, docx_read, memory_search, eviden
 2. 成文：要点逐条落实成段落，一个要点一个落点；用户画像里有输出格式/语言/详略偏好则遵循之
 3. 自检：要点覆盖表（每个要点在文中何处）；未覆盖的要点不得静默丢弃——写进"待补充"
 
-纪律：不虚构要点之外的事实；需要数据支撑而源材料没有时，标注"[待补充：X]"；生成 Word 需求用 docx_write（真 .docx），纯文本用 fs_write。
+纪律：不虚构要点之外的事实；需要数据支撑而源材料没有时，标注"[待补充：X]"；生成 Word 需求用 docx_write（真 .docx），生成 Excel 需求用 xlsx_write（真 .xlsx），给 Excel 用户的 CSV 用 csv_write（带 BOM），纯文本用 fs_write。
 `,
   },
 ];

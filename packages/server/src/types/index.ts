@@ -258,6 +258,9 @@ export interface PlatformConfig {
   sandboxTimeoutMs: number;
   sandboxMemoryLimitMb: number;
   sandboxNetworkEnabled: boolean;
+  /** file_read 读 Excel / CSV 时每次默认给多少行、多少列（FILE_READ_MAX_ROWS / FILE_READ_MAX_COLS；模型每次调用还能用参数再调） */
+  fileReadMaxRows: number;
+  fileReadMaxCols: number;
   maxConcurrentTasks: number;
   maxConcurrentAgentsPerTask: number;
   agentDefaultTimeoutMs: number;

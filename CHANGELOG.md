@@ -1,5 +1,26 @@
 # Changelog
 
+## 2.9.0 — 读资料与写文件：读得了 Word / Excel / PPT / PDF / 压缩包 / 老版 Office / 图片，写得出 Word / Excel / CSV / PPT / PDF
+
+2027-01-01～02。先量真实库再改（REG-91）：模型拿 Word 读取器去读 Excel / PDF 全部失败，写文本的工具写出过打不开的假文档。内置工具 26 → 31；没有数据库迁移。
+
+改进
+- **读资料的统一入口 `file_read`**：Word、Excel、PowerPoint、压缩包、PDF、文本与 CSV 都读成 Markdown，按文件头分派。Excel 每张表一张表格（隐藏表也读，公式带当前值，日期按格式还原，合并单元格有标注），每次默认 200 行、64 列，`startRow` / `maxRows` / `maxCols` 可以翻页和放宽，默认值由 `FILE_READ_MAX_ROWS` / `FILE_READ_MAX_COLS` 设；PowerPoint 每页一节，备注跟在对应页后面；压缩包先列目录，成员是 Word / Excel / PowerPoint / PDF 时直接解析（`entry` 参数或 `包.zip/成员` 写法都认，包里的 Office 文件还能再往里看一层部件，包里套的包也能读成员）；老版 .xls 直接读（解析库 xlrd 随仓库带，读到的是单元格的值）；.doc / .ppt 用标准库的简化解析直接读（正文、表格、页眉页脚、脚注；每页的文字块和备注），自带解析不认的结构才借办公软件转一次（`CORAL_SOFFICE_PATH` 指定路径，`off` 关掉）；PDF 按页提取文字层（默认每次 50 页，`pages` 选页、`password` 带密码；解析库 pypdf 随仓库带，本机装了 PyMuPDF 时优先用它；扫描件和纯图片页如实标出，并按图片附给模型）；Office 文件带 `entry` 可以看原始部件（如 `xl/styles.xml`）；GBK、带 BOM 的 UTF-8、UTF-16 文本自动识别编码；图片本身附给模型，端点拒绝图片时自动改按文字。`docx_read` 改用同一套解析器：标题层级（样式名或大纲级别）、段落级与样式级的多级列表、表格（跨列单元格）、加粗斜体、超链接、代码块（保留缩进），批注（带作者与锚定的原文）、脚注、页眉页脚、修订计数附在正文后。`fs_read` 按文件头识别二进制并说明类型，GBK / UTF-16 文本自动转码；预览接口对 Excel / PowerPoint / 压缩包也回内容；「改已有文件前先读过」认 `file_read` 的结果（PDF、图片这种只拿到说明的不算）
+- **Word 写入支持 Markdown**：`docx_write` 把 Markdown 写成带样式表的 .docx：一到六级标题、加粗 / 斜体 / 删除线、行内代码与代码块、多级项目符号与编号列表（每个列表各自从 1 数起）、表格（边框、表头底色与加粗、对齐）、引用、分隔线、超链接、图片（工作区相对路径，缺失时留一行说明）、页脚页码；不再有 Markdown 记号原样进文档、段落之间夹空段落的问题。纯 Python 标准库
+- **写 Excel：`xlsx_write`**（内置工具 27 → 28）：从 Markdown 表格（`#` 标题是表名，第一行是表头）或 JSON 写出 .xlsx：多张表，数字 / 日期 / 百分比 / 布尔 / 公式按类型写入（有前导零的编号仍按文字），表头加粗带底色并冻结首行、带自动筛选，列宽按内容。此前写 Excel 没有一条走得通：`fs_write` 写出的是改了扩展名的文本，code-exec 的沙箱不允许写文件。纯 Python 标准库
+- **给 Excel 用户的 CSV：`csv_write`**（内置工具 28 → 29）：从 Markdown 表格或 JSON 写出 .csv / .tsv，UTF-8 带 BOM（Excel、WPS 双击打开中文不乱码）、CRLF 换行、含逗号 / 引号 / 换行的字段按 RFC 4180 加引号。给程序读的 CSV 仍用 `fs_write`（UTF-8 无 BOM，内容一个字节不改）
+- **写入护栏**：`fs_write` 不再接受 .docx / .xlsx / .pdf 等文档扩展名（此前写出来的是改了扩展名的文本文件，打不开），并指向正确的工具（Word 用 `docx_write`，Excel 用 `xlsx_write`）；`fs_edit` 拒绝二进制文件，避免按文本替换把文件改坏
+- **工具与命令**：`http_fetch` 对 PDF 整份取回并在内存里按页提取文字层（20MB 以内，`pages` 选页），不用先下载；`coral doctor` 多一项「文档工具的运行条件」（Python 在不在、读 PDF 的解析库装没装、找不找得到能转老版 Office 文档的办公软件、怎么补）；`pdf-reader`、`excel-writer` 两个技能的说明改成指向平台上真能用的工具，不再教 code-exec 读文件、openpyxl、curl 这类走不通的路；`csv-insight` 识别 GBK 等编码并在报告里写明；文档样本由 `scripts/make-doc-fixtures.py` 生成（纯标准库、逐字节确定），测试、基准和冒烟各自生成到临时目录；文档读写基准 `npx tsx scripts/bench-docs.mts`（对每份样本打印类型、用时、读到的结构与是否通过，再做一遍 Markdown → Word → 读回、Markdown → Excel → 读回的往返）；冒烟脚本多四步（上传 Excel / Word / GBK 文本后预览回内容）；工具名纠正表加 `excel_read` / `pdf_read` / `pptx_read` / `write_excel` 等常见写法；评测脚本（`scripts/gaia-eval.mts`）设 `CORAL_BASE_URL` 可以指向另一份构建起的实例；读 PDF 文字层的用例在 CI 上按随仓库带的 pypdf 跑（CI 不再替它装库）
+- **解析库随仓库带**：pypdf、typing_extensions、xlrd 三个纯 Python 的库原样放进 `skills/_lib/vendor`（合计约 1.9 MB，BSD / PSF 许可，出处、版本与许可记在同目录的 README），助手启动时把它放到搜索路径最前面。别人拉下仓库就能读 PDF 和老版 .xls，不用另外 pip install；PyMuPDF 和办公软件仍是可选项。助手会认 Python 的版本（3.9 起才算有），找不到或太低时把话说明白
+- **Word 的模板与样式**：`docx_write` 多了 `template`（默认 / 报告 / 公文）和 `styles` 逐项覆盖（正文字体字号、行距、段后距、首行缩进、标题字体字号与对齐、页边距、页码、页眉）。公文版式对齐国标：页边距 37 / 35 / 28 / 26 毫米、小标宋二号标题居中、仿宋三号正文、固定 28 磅行距、主送机关顶格、页码"— X —"单双页分左右；报告版式标题居中、正文首行缩进两字、页眉写文档标题。不认识的模板、样式键或超出范围的值会报错并列出能填什么
+- **视觉模型通道**：`file_read` 读到图片（PNG / JPEG / GIF / WebP / BMP，5 MB 以内）就把图片本身附给模型，不需要开关；扫描件里没有文字层的页也按图片附过去（需要 PyMuPDF）。图片数据不进上下文文本：存进证据库，消息里只记引用，发给模型前再补成 data URL（检查点小、内容能重建）；端点拒绝图片（模型其实不看图）时自动改按文字重发并记一条事件，之后的调用不再附图。OpenAI 兼容端点里图片紧跟工具结果作为一条 user 消息发出，anthropic 端点放进 tool_result 块里；没有接 OCR
+- **生成 PPT：`pptx_write`**：Markdown 大纲 → .pptx：第一个一级标题是封面，之后每个标题一页；段落、列表（带层级）、引用、代码成要点，表格成页内表格，图片写工作区相对路径。纯 Python 标准库
+- **生成 PDF：`pdf_write`**：Markdown → PDF，按本机条件自动挑路：有办公软件就先生成 Word 再转（版式最全），装了 PyMuPDF 就用它（快，中文字体内嵌），都没有就用标准库自己排（任何机器都能出；中文字体不内嵌、版式简单）。`engine` 可以指定走哪条路
+- **`fs_write` 的编码与换行选项**：`encoding`（utf-8 / utf-8-sig / gb18030）和 `newline`（lf / crlf），给记事本、Excel、老系统用的文件；不传参数时行为与现在完全相同
+
+升级须知
+- 内置工具 26 → 31（`file_read`、`xlsx_write`、`csv_write`、`pptx_write`、`pdf_write`）；文档读写工具需要本机有 Python 3.9 或更高，读 PDF 文字层和老版 .xls 的解析库随仓库带，不用另装；读老版 .doc / .ppt 用标准库简化解析，解析不出才借办公软件（`CORAL_SOFFICE_PATH` 指定路径，`off` 关掉），`coral doctor` 会提示。`fs_write` 不再接受 .docx / .xlsx / .pdf / .doc / .xls / .ppt 等文档扩展名（要生成 Word 用 `docx_write`，Excel 用 `xlsx_write`，给 Excel 用户的 CSV 用 `csv_write`，给程序读的 CSV 仍用 `fs_write`）；`fs_read` 对二进制文件的返回多了 `binaryKind`，对文本多了 `encoding`；预览接口对 .xlsx / .pptx / .zip 改回 `kind: "text"`；`docx_write` 的输入从"一行一段"改为 Markdown（旧的纯文本写法仍然成立：一行一段、`#` 开头是标题）；`http_fetch` 遇到 PDF 从"只报二进制"改为直接给文字层（`binary` 仍为 true，多了 `text` / `pdf`）；新环境变量 `FILE_READ_MAX_ROWS` / `FILE_READ_MAX_COLS`（读表格的默认上限）、`CORAL_PDF_BACKEND`（强制指定 PDF 解析库，或设 `off` 关掉）与 `CORAL_SOFFICE_PATH`（能转换老版 Office 文档的办公软件在哪，`off` 关掉）；错误码 `DOCX_ERROR` / `DOCX_SCRIPT_ERROR` 改名为 `OFFICE_ERROR` / `OFFICE_SCRIPT_ERROR`，新增 `FILE_TOO_LARGE`。测试 1768 + 355 → 1893 + 355；变异清单 298 → 461 条（这一版新增的 163 条各自变红）
+
 ## 2.8.7 — 对账多查测试数 · 默认预算与依赖方向 · 证明修复与变异验证命令 · 旧程序不开新库 · 限流两层观测 · 费用估算 · 数据目录校验与输入落库 · 学与记的四处留痕 · 会话分组 / 等你拍板 / 行级意见 / 查看全文 · 逐字渐显不积压 · 记账有账本 · 结果未知如实报 · 打断并补充 · 中途换模型 · 回答模式（快速 / 详细） · 按需加载技能 · 启动防重复 · 文件交付 · 跟进与审阅
 
 2026-12-23～2027-01-01，分四段，同一个版本；下面的条目按时间先后排。第三段（12-30）借来十八项、按真实数据先量后排：落地十六项，两项量了不做（触发器时限的看门狗语义、记忆被动预取——量到的对象都是零或收益极小，数字见 `docs/VERIFICATION.md`）。第四段（12-31 写成，2027-01-01 并入）：对话到交付的一整条线——技能的参数定义按需给模型、启动任务带防重复的编号、文件随答复交付与下载、审批收紧、「跟进」页与界面重排；并入时把公开文档对照现状过了一遍，修了截图脚本。

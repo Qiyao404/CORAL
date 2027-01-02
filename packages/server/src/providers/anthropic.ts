@@ -1,6 +1,6 @@
 import Anthropic from '@anthropic-ai/sdk';
 import type {
-  ChatProvider, ChatRequest, ChatResponse, ChatMessage, ProviderConfig, StopReason,
+  ChatProvider, ChatRequest, ChatResponse, ChatMessage, ChatImageRef, ProviderConfig, StopReason,
 } from './types.js';
 import { withRetry, classifyProviderError, describeError, withRateLimitObservation, type RetryPolicy } from './retry.js';
 
@@ -13,6 +13,17 @@ import { withRetry, classifyProviderError, describeError, withRateLimitObservati
  *  · 消息角色必须交替 — 连续同角色消息自动合并为多块单消息
  *  · max_tokens 必填（默认 4096）
  */
+/** 图片 → anthropic 的 image 块（base64 与媒体类型分开给）；说明文字在前 */
+export function anthropicImageBlocks(text: string, images: ChatImageRef[]): any[] {
+  const missing = images.filter(i => !i.dataUrl).map(i => i.name);
+  const blocks: any[] = [{ type: 'text', text: text + (missing.length ? `\n（这些图片已经找不到了，没有附上：${missing.join('、')}）` : '') }];
+  for (const img of images) {
+    const base = img.dataUrl?.split(',')[1];
+    if (base) blocks.push({ type: 'image', source: { type: 'base64', media_type: img.mimeType, data: base } });
+  }
+  return blocks;
+}
+
 export class AnthropicProvider implements ChatProvider {
   readonly id = 'anthropic' as const;
 
@@ -188,7 +199,8 @@ export class AnthropicProvider implements ChatProvider {
       return ['user', [{
         type: 'tool_result',
         tool_use_id: m.toolCallId,
-        content: m.content,
+        // 带图片时 tool_result 的 content 是块数组（文字 + image）；证据记录找不到的图片按文字说明没附上
+        content: m.images?.length ? anthropicImageBlocks(m.content, m.images) : m.content,
       }]];
     }
     if (m.role === 'assistant' && m.toolCalls?.length) {
@@ -202,7 +214,7 @@ export class AnthropicProvider implements ChatProvider {
         })),
       ]];
     }
-    return [m.role as 'user' | 'assistant', [{ type: 'text', text: m.content }]];
+    return [m.role as 'user' | 'assistant', m.images?.length ? anthropicImageBlocks(m.content, m.images) : [{ type: 'text', text: m.content }]];
   }
 
   /** anthropic 响应消息 → 统一 ChatResponse（文本块拼接 + tool_use 块提取） */

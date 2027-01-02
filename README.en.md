@@ -5,7 +5,7 @@
 [![CI](https://github.com/Qiyao404/CORAL/actions/workflows/ci.yml/badge.svg)](https://github.com/Qiyao404/CORAL/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 
-> **Version: v2.8.7** · [Guided tour (DEMO.en.md)](DEMO.en.md) · [CHANGELOG](CHANGELOG.md)
+> **Version: v2.9.0** · [Guided tour (DEMO.en.md)](DEMO.en.md) · [CHANGELOG](CHANGELOG.md)
 > **Positioning: a local-first, single-command, single-file-storage personal agent runtime**
 
 ---
@@ -15,7 +15,7 @@
 CORAL is an LLM-powered personal agent runtime: it takes a natural-language goal, and the agent plans autonomously, calls tools, and reads/writes local files. Everything is observable, approvable and interruptible, and it **accumulates reusable experience over time**.
 
 - **Planning on demand**: Simple questions get a direct answer. Multi-stage tasks use a live checklist. Long tasks get reminders to save reusable knowledge.
-- **Tool calling**: 26 built-in tools (files / Word / web / long-term memory / sub-agents / multi-agent teams / full-text search, …) + a 42-skill ecosystem
+- **Tool calling**: 31 built-in tools (files / Word / Excel / PowerPoint / PDF / web / long-term memory / sub-agents / multi-agent teams / full-text search, …) + a 42-skill ecosystem
 - **Deterministic rules**: the read-before-edit rule, the final-answer check, the keep-going rule (a final answer that lists unfinished items while budget remains is sent back to finish them), permission tiers derived from what a tool actually does, external command guards (8 lifecycle points, pluggable)
 
 - **Runtime reliability**: stall breaker, truncation continuation, end-of-run drain, startup reconciliation, deterministic, model-independent safety nets around a model-driven loop; model-written code cannot leave its sandbox
@@ -317,7 +317,7 @@ The same setting can live in more than one place. The table gives the priority: 
 │  └───────────────────────────┬─────────────────────────────────────┘ │
 │                              │ unified Tool interface                 │
 │  ┌───────────────────────────▼─────────────────────────────────────┐ │
-│  │  Tool Registry: 26 built-in tools (fs / docx / http / shell /   │ │
+│  │  Tool Registry: 31 built-in tools (fs / docx / http / shell /   │ │
 │  │  memory / team / session_search / evidence …)│ Skills (42)│ MCP  │ │
 │  └───────────────────────────┬─────────────────────────────────────┘ │
 │  providers: OpenAI-compatible (DashScope/DeepSeek/OpenRouter/Ollama…)│
@@ -342,13 +342,13 @@ The same setting can live in more than one place. The table gives the priority: 
 | Persistence | SQLite (better-sqlite3, WAL mode, versioned schema migrations) |
 | Skills | YAML frontmatter (gray-matter) + chokidar hot reload |
 | Progress protocol | in-house `[CORAL_PROGRESS]` single-line stderr JSON protocol (Python + Node SDKs, see [docs/AUTHORING_PROGRESS.md](./docs/AUTHORING_PROGRESS.md)) |
-| Quality | Vitest (1768 cases + 355 web) + GitHub Actions (ubuntu / windows / macos × Node 22, plus ubuntu × Node 20; plus a job that starts the real server for a smoke test) + docs reconcile & public-content check |
+| Quality | Vitest (1893 cases + 355 web) + GitHub Actions (ubuntu / windows / macos × Node 22, plus ubuntu × Node 20; plus a job that starts the real server for a smoke test) + docs reconcile & public-content check |
 
 ---
 
 ## Tests & Benchmarks
 
-- **Tests** cover the kernel loop, its checks, context management, persistence, MCP, skill execution and team collaboration. The local Vitest run passed 1768 cases (server) + 355 (web) and 4 progress protocol tests. See the [verification record](./docs/VERIFICATION.md).
+- **Tests** cover the kernel loop, its checks, context management, persistence, MCP, skill execution and team collaboration. The local Vitest run passed 1893 cases (server) + 355 (web) and 4 progress protocol tests. See the [verification record](./docs/VERIFICATION.md).
 - **Reconcile & hygiene**: a dedicated CI step, `npx tsx scripts/reconcile.mts`, checks version numbers, the built-in tool list, the skill count, the test counts, the module dependency direction and the zh/en document structure against the source, and scans the files that would be committed (secret shapes, private local paths, words that must not appear, paths that must not be committed). Tests keep the zh/en UI dictionaries aligned in keys and placeholders. Working rules for contributors and agents live in [AGENTS.md](./AGENTS.md); the contributing flow and the pre-commit checklist are in [CONTRIBUTING.md](./CONTRIBUTING.md).
 - **Real-entry smoke test**: a separate CI job starts the real built server in demo mode (temporary data directory, no real model, no quota) and walks the first-run path, home page and assets, creating a workspace, running a task, the event sequence, the write-request guard. It is the only step that catches "all unit tests green, yet the server does not come up". Script: `node scripts/smoke.mjs`.
 - **GAIA benchmark**: [docs/GAIA.md](./docs/GAIA.md) — official GAIA benchmark validation split, **87.1%** (85 questions, all counted in the denominator with timeouts as incorrect; deterministic exact match). L1 90.2% / L2 96.2% / L3 66.7%. Per-question verdicts (task id / level / completion status / correct or not) are published with the report; question text, model predictions and gold answers are not published.
@@ -390,17 +390,22 @@ Data stays local (`data/personalization/`); one-click wipe.
 
 ---
 
-## Built-in Tools (26)
+## Built-in Tools (31)
 
 | Tool | Description | Permission |
 |------|------|------|
 | `load_skills` | Load selected skill definitions or expand the whole catalog. Each skill retains its permission checks. | auto |
 | `todo_write` | Visible task checklist (full-replace, live UI updates) | auto |
 | `ask_user` | Ask the user a structured question (choice + recommended option + free text; ≤3 per task; evaluation / automation sessions never block and proceed on a stated assumption) | auto |
-| `fs_list` / `fs_read` / `fs_search` | List dir / read text / keyword search (binaries skipped with a note) | auto (read-only) |
-| `fs_write` / `fs_edit` | Write file / exact-snippet edit (unified diff output, approval-gated; editing an existing file requires a prior read, enforced by the runtime) | per workspace tier |
-| `docx_read` / `docx_write` | Word .docx read/write (pure standard-library OOXML) | read auto / write per tier |
-| `http_fetch` | Fetch a URL (HTML becomes readable text / tables / links / meta; long pages come with a heading outline and focus excerpts; `raw` returns the source); loopback / private-network destinations are refused unless allowlisted in Settings, and every request carries the runtime's self-stamp | auto |
+| `file_read` | Read documents as Markdown: Word / Excel (one table per sheet, hidden sheets included; row and column limits and the first row are adjustable) / PowerPoint (one section per slide with notes) / zip archives (list entries; a member that is itself Word / Excel / PowerPoint / PDF is parsed in place, and a zipped Office file can be opened one level deeper for a raw part) / PDF (text layer per page; the parser ships with the repository; scanned and encrypted files are reported as such; pages without a text layer are attached as images) / legacy .xls / .doc / .ppt read directly with standard-library parsers (no office software needed; .doc / .ppt are a simplified read and office software is used only when that fails) / plain text and CSV (GBK, UTF-16 and other encodings detected). Images are attached to the model; if the endpoint rejects images the task continues with text only. | auto (read-only) |
+| `fs_list` / `fs_read` / `fs_search` | List dir / read text / keyword search (binaries are recognised by their file signature and named in the note; GBK and BOM-prefixed text is converted) | auto (read-only) |
+| `fs_write` / `fs_edit` | Write file / exact-snippet edit (unified diff output, approval-gated; editing an existing file requires a prior read, enforced by the runtime; writing plain text under document extensions such as .docx / .xlsx / .pdf is refused with a pointer to the right tool) | per workspace tier |
+| `docx_read` / `docx_write` | Word .docx read as Markdown (heading levels / lists / tables / comments / footnotes / header and footer); write .docx from Markdown with a style sheet, list numbering and page numbers in the footer (pure standard-library OOXML), with optional templates (default / report / official) and per-item style overrides (font, size, line spacing, first-line indent, margins, header, page numbers) | read auto / write per tier |
+| `xlsx_write` | Write .xlsx from Markdown tables or JSON: several sheets; numbers, dates, percentages and formulas written as their types; styled, frozen header row (pure standard library) | per tier |
+| `pptx_write` | Write .pptx from a Markdown outline: the first `#` heading is the cover, every following heading is a slide title; paragraphs, (nested) lists, quotes and code blocks become bullets, tables become slide tables, images use workspace-relative paths (pure standard-library OOXML) | per tier |
+| `pdf_write` | Write PDF from Markdown: office software first (Word → PDF, richest layout), else PyMuPDF if installed, else a built-in standard-library layout (works on any machine, CJK font not embedded); `engine` forces one | per tier |
+| `csv_write` | Write a .csv for spreadsheet users from a Markdown table or JSON: UTF-8 with BOM (Excel and WPS open it without garbled text), CRLF line endings, fields with commas / quotes / newlines quoted per RFC 4180; CSV meant for programs still uses `fs_write` | per tier |
+| `http_fetch` | Fetch a URL (HTML becomes readable text / tables / links / meta; long pages come with a heading outline and focus excerpts; PDF is extracted page by page in memory; `raw` returns the source); loopback / private-network destinations are refused unless allowlisted in Settings, and every request carries the runtime's self-stamp | auto |
 | `shell_run` | Run commands (sandboxed env whitelist + process-tree termination) | always approval |
 | `memory_list` / `memory_read` / `memory_write` / `memory_search` | Long-term memory I/O (Markdown files; writes default create-only, overwrites need explicit `overwrite`) | auto |
 | `memory_review` | Marks a memory as confirmed by the user: the equivalent of signing on the user's behalf, so every call requires human approval (never auto-approved in any workspace tier; unavailable in unattended / evaluation runs) | always approval (human) |
@@ -431,10 +436,10 @@ Data stays local (`data/personalization/`); one-click wipe.
 | Skill | Mode | Description |
 |-------|:--:|------|
 | `data-transform` | llm_only | Data format conversion and structuring |
-| `csv-insight` | script | Report column types, ranges and missing values in a separate Markdown file for each run |
+| `csv-insight` | script | Report column types, ranges and missing values (GBK and other encodings detected) in a separate Markdown file for each run |
 | `code-exec` | script | Python inside a restricted interpreter (audit hooks intercept file/process/network actions, self-check before each run; standard-library compute modules) |
 | `chart-maker` | llm_only | Data visualization (SVG bar/line/pie) |
-| `excel-writer` | llm_only | Excel generation (openpyxl or CSV) |
+| `excel-writer` | llm_only | Guidance for Excel output (how to lay out the input, which spellings become which types); the file itself is written with the built-in `xlsx_write` |
 
 #### Search & Research
 | Skill | Mode | Description |
@@ -450,7 +455,7 @@ Data stays local (`data/personalization/`); one-click wipe.
 | `blocked-page-recovery` | llm_only | Blocked-page recovery ladder (archived copies → same-site API → alternate sources; 403/paywall/WAF fallbacks) |
 | `grounded-citations` | llm_only | Grounded citations: URL + verbatim snippet + confidence tier per key claim |
 | `legal-search` | llm_only | Legal research (Chinese statutes / case law / judicial interpretations) |
-| `pdf-reader` | llm_only | PDF text extraction |
+| `pdf-reader` | llm_only | Guidance for reading PDFs (page ranges, encryption, scanned pages, multi-column layouts); the reading itself is done by the built-in `file_read` / `http_fetch` |
 | `intel-collector` | llm_only | Intelligence collection: gather → distill → incremental archive |
 | `arxiv-daily` | script | arXiv paper digest |
 | `github-repo-report` | script | GitHub repository report |
@@ -629,7 +634,7 @@ CORAL/
 │   ├── web/                    ← React frontend (chat sessions / DAG visualization / memory UI)
 │   └── progress/               ← @coral/progress progress-protocol SDK (Node)
 └── skills/                     ← skill directory (filesystem as registry, hot reload)
-    └── _lib/                   ← progress-protocol helpers (Python + Node) + readability
+    └── _lib/                   ← progress-protocol helpers (Python + Node), the document helper with the bundled pypdf / xlrd (vendor/) + readability
 ```
 
 ## Security Boundary & Trust Model
@@ -683,3 +688,5 @@ Tests keep the words and the code in agreement: every route is registered as rea
 ## License
 
 [MIT](./LICENSE) © 2026 Qiyao404 & alstar501
+
+Third-party Python libraries shipped with the repository (pypdf, typing_extensions, xlrd; BSD / PSF licenses) sit unmodified under `skills/_lib/vendor/`; sources, versions and licenses are listed in the `README.md` there.

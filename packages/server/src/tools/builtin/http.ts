@@ -7,6 +7,7 @@ import {
 import { FETCH_HEALTH, FetchHealth, classifyNetworkError, describeNetworkError } from './fetch-health.js';
 import { withSelfStamp } from '../../security/self-stamp.js';
 import { guardDestination, blockedMessage, PRIVATE_ADDRESS_BLOCKED_CODE, type BlockedCategory } from '../../security/outbound-policy.js';
+import { composeOfficeText, runOfficeHelper } from './office-helper.js';
 
 /**
  * M1-2：内置 http_fetch 工具 — agent 自主抓取网页/接口。
@@ -46,6 +47,8 @@ if (PROXY_URL && parseInt(process.versions.node.split('.')[0]) >= 22) {
 }
 
 const MAX_BODY_BYTES = 2 * 1024 * 1024;
+/** PDF 整份拿回来的上限（超过就只留开头，不解析） */
+export const PDF_MAX_BYTES = 20 * 1024 * 1024;
 const DEFAULT_UA = 'CORAL-Agent/2.0 (personal agent runtime)';
 
 /** 网页正文的内联上限：超出部分整体存为证据记录，这里只留开头 */
@@ -96,6 +99,8 @@ export const httpFetchTool: Tool = {
     'Long pages: the beginning of the text is inline plus a section outline (sections); pass focus (what you are looking for) ' +
     'to also get the passages most relevant to it (excerpts, with offsets into the full text). ' +
     'The full page is stored as an evidence record (evidenceId) — read more with evidence_read(offset / path) or search it with evidence_read(query). ' +
+    'PDF responses: the text layer is extracted page by page into "text" (needs a PDF library on this machine; up to 20 MB; pass pages for a page range); ' +
+    'scanned or encrypted PDFs are reported as such. ' +
     'Destinations on the local machine or a private network are refused unless the user has allowlisted them.',
   inputSchema: {
     type: 'object',
@@ -108,6 +113,7 @@ export const httpFetchTool: Tool = {
       timeout_ms: { type: 'integer', description: 'Timeout in milliseconds (default 30000, max 120000)' },
       raw: { type: 'boolean', description: 'Return the response body unchanged. Default false: HTML pages are converted to readable text + links + meta. Use true when you need the HTML source itself (embedded scripts, attributes, hidden fields).' },
       focus: { type: 'string', description: 'What you are looking for on this page (a few keywords or the question). On long pages the most relevant passages beyond the beginning are returned as excerpts.' },
+      pages: { type: 'string', description: 'PDF only: page range such as "1-5" or "10-" (default: the first 50 pages)' },
     },
   },
   source: 'builtin',
@@ -135,17 +141,40 @@ export const httpFetchTool: Tool = {
     const page = fetched.page;
 
     if (page.binary) {
-      // PDF 是最常见的"其实读得到"的二进制：直接指路，模型就不会拿通用抓取去撞
+      // PDF 是最常见的"其实读得到"的二进制：整份拿回来后在内存里提取文字层（不落盘），模型一步就能读到
       const pdf = page.pdf === true || /\bpdf\b/i.test(page.contentType);
-      return toolOk({
+      const data: Record<string, unknown> = {
         status: page.status, ok: page.ok, url: page.url, contentType: page.contentType,
         binary: true,
         ...(pdf ? { binaryKind: 'pdf' } : {}),
         byteLength: page.byteLength,
-        note: pdf
-          ? 'PDF 文件未回传。要读它的内容：先在可写工作区里用 shell_run 执行 curl -L -o 文件名.pdf 该地址 把文件存下来，再用 pdf-reader 技能提取文字；或者找同一份内容的网页版。'
-          : '二进制响应体未回传（可用 shell_run + curl 落盘处理）',
-      });
+      };
+      if (pdf && page.bytes && page.bytes.length > 0) {
+        const pages = typeof input?.pages === 'string' && input.pages.trim() ? input.pages.trim() : undefined;
+        const extracted = runOfficeHelper({ mode: 'read_pdf_bytes', data_b64: page.bytes.toString('base64'), options: pages ? { pages } : {} }, 60_000);
+        if (extracted.ok) {
+          const meta = extracted.data.meta ?? {};
+          const notes: string[] = Array.isArray(extracted.data.notes) ? extracted.data.notes.filter(Boolean) : [];
+          const full = composeOfficeText(extracted.data);
+          const inline = full.length > INLINE_TEXT_CHARS ? full.slice(0, INLINE_TEXT_CHARS) : full;
+          const evidenceId = full.length > INLINE_TEXT_CHARS ? ctx.saveEvidence?.(full) ?? null : null;
+          return toolOk({
+            ...data,
+            text: inline,
+            pdf: meta,
+            notes,
+            ...(full.length > INLINE_TEXT_CHARS ? { truncated: true, totalChars: full.length, evidenceId } : {}),
+          }, `${String(input?.method ?? 'GET').toUpperCase()} ${page.url} → ${page.status}（PDF ${(page.byteLength / 1024).toFixed(1)} KB，${meta.pages ?? '?'} 页${notes.length ? '；' + notes.join('；') : ''}）`);
+        }
+        data.note = `PDF 已取回（${(page.byteLength / 1024).toFixed(1)} KB），但没能提取文字：${extracted.message}。可以把地址告诉用户，或找同一份内容的网页版。`;
+        return toolOk(data);
+      }
+      data.note = pdf
+        ? page.truncated
+          ? `PDF 超过 ${PDF_MAX_BYTES / 1024 / 1024} MB 上限，只取回了开头，没法完整解析。可以请用户把它下载到工作区后再用 file_read 读。`
+          : 'PDF 文件未能解析出文字（可能是扫描件或已加密）。可以找同一份内容的网页版，或请用户确认是否有文字版。'
+        : '二进制响应体未回传（可用 shell_run + curl 落盘处理）';
+      return toolOk(data);
     }
     const focus = typeof input?.focus === 'string' ? input.focus.trim() : '';
     const display = `${String(input?.method ?? 'GET').toUpperCase()} ${page.url} → ${page.status}（${(page.byteLength / 1024).toFixed(1)} KB${page.truncated ? '，超出部分截断' : ''}）`;
@@ -183,6 +212,8 @@ export interface FetchedPage {
   binary: boolean;
   /** 二进制里是不是 PDF（看内容类型，也看文件头） */
   pdf?: boolean;
+  /** PDF 的原始字节（最多 PDF_MAX_BYTES）：交给文档助手在内存里提取文字层，不落盘 */
+  bytes?: Buffer;
 }
 
 export type FetchOutcome = { ok: true; page: FetchedPage } | { ok: false; result: ToolResult };
@@ -290,9 +321,9 @@ export async function fetchWithRecovery(
       contentType: response.headers.get('content-type') ?? '',
       text: read.kind === 'text' ? read.text : '',
       byteLength: read.byteLength,
-      truncated: read.kind === 'text' ? read.truncated : false,
+      truncated: read.kind === 'text' ? read.truncated : Boolean(read.truncated),
       binary: read.kind === 'binary',
-      ...(read.kind === 'binary' && read.pdf ? { pdf: true } : {}),
+      ...(read.kind === 'binary' && read.pdf ? { pdf: true, ...(read.bytes ? { bytes: read.bytes } : {}) } : {}),
     },
   };
 }
@@ -411,7 +442,7 @@ function sleep(ms: number, signal: AbortSignal): Promise<boolean> {
 
 type BodyRead =
   | { kind: 'text'; text: string; byteLength: number; truncated: boolean }
-  | { kind: 'binary'; byteLength: number; pdf: boolean };
+  | { kind: 'binary'; byteLength: number; pdf: boolean; bytes?: Buffer; truncated?: boolean };
 
 /** 是不是 PDF：内容类型写了 pdf，或首块以 PDF 文件头（%PDF-）开头 */
 function isPdfBody(firstChunk: Uint8Array, contentType: string): boolean {
@@ -471,33 +502,45 @@ async function readBody(response: Response, method: string, ctx: ToolContext): P
   const chunks: Uint8Array[] = [];
   let total = 0;
   let truncated = false;
+  const contentType = response.headers.get('content-type') ?? '';
+  let pdf = false;
+  let limit = MAX_BODY_BYTES;
   const onParentAbort = () => { void reader.cancel().catch(() => {}); };
   ctx.signal.addEventListener('abort', onParentAbort, { once: true });
   try {
     for (;;) {
       const { done, value } = await reader.read();
       if (done) break;
-      if (total + value.byteLength <= MAX_BODY_BYTES) {
+      if (total + value.byteLength <= limit) {
         chunks.push(value);
         total += value.byteLength;
       } else {
         truncated = true;
-        const room = MAX_BODY_BYTES - total;
+        const room = limit - total;
         if (room > 0) { chunks.push(value.slice(0, room)); total += room; }
         await reader.cancel().catch(() => {});
         break;
       }
-      // 二进制嗅探：首块前 8KB 出现 NUL 即判二进制
-      if (chunks.length === 1 && Buffer.from(chunks[0].subarray(0, 8192)).includes(0)) {
-        await reader.cancel().catch(() => {});
-        return { kind: 'binary', byteLength: total, pdf: isPdfBody(chunks[0], response.headers.get('content-type') ?? '') };
+      if (chunks.length === 1) {
+        // PDF：整份读进来（上限放宽到 PDF_MAX_BYTES），好交给文档助手提取文字层
+        if (isPdfBody(chunks[0], contentType)) {
+          pdf = true;
+          limit = PDF_MAX_BYTES;
+          continue;
+        }
+        // 二进制嗅探：首块前 8KB 出现 NUL 即判二进制
+        if (Buffer.from(chunks[0].subarray(0, 8192)).includes(0)) {
+          await reader.cancel().catch(() => {});
+          return { kind: 'binary', byteLength: total, pdf: false };
+        }
       }
     }
   } finally {
     ctx.signal.removeEventListener('abort', onParentAbort);
   }
   const bytes = chunks.length ? Buffer.concat(chunks) : Buffer.alloc(0);
-  return { kind: 'text', text: decodeBody(bytes, response.headers.get('content-type') ?? ''), byteLength: bytes.length, truncated };
+  if (pdf) return { kind: 'binary', byteLength: bytes.length, pdf: true, bytes, truncated };
+  return { kind: 'text', text: decodeBody(bytes, contentType), byteLength: bytes.length, truncated };
 }
 
 /**

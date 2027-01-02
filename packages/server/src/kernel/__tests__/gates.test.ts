@@ -113,6 +113,35 @@ describe('fact-gate — 写类工具的盲改拦截', () => {
     }
   });
 
+  it('file_read 读过也算数；读 PDF / 图片只拿到一句说明，不算读过内容；Excel 的调查指令指向 file_read', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'fg-'));
+    try {
+      writeFileSync(join(dir, 'data.xlsx'), 'x', 'utf-8');
+      writeFileSync(join(dir, 'scan.pdf'), 'x', 'utf-8');
+      const gate = new FactGate();
+      const write = writeTool('docx_write');
+
+      // 没读过 → 拦，且让模型用 file_read（fs_read 读不了 Excel，照旧指令做只会原地打转）
+      const d1 = gate.check(write, { path: 'data.xlsx', content: 'y' }, [], dir);
+      expect(d1.pass).toBe(false);
+      expect(d1.instruction).toContain('file_read');
+
+      // file_read 带正文的结果（真实形状：data.text 有表格）→ 放行
+      const read: ChatMessage[] = [toolMsg('file_read', JSON.stringify({ data: { path: 'data.xlsx', kind: 'xlsx', text: '| 门店 |\n| --- |', meta: {}, notes: [] } }), 'c0')];
+      expect(gate.check(write, { path: 'data.xlsx' }, read, dir).pass).toBe(true);
+
+      // PDF：file_read 解析不了，返回的 text 只是一句说明 → 仍然拦（模型并没有看到内容）
+      const pdfOnly: ChatMessage[] = [toolMsg('file_read', JSON.stringify({ data: { path: 'scan.pdf', kind: 'pdf', text: '当前版本不解析 PDF（需要接入解析库）。约 1 页。', meta: { pages: 1 }, notes: ['当前版本不解析 PDF（需要接入解析库）。约 1 页。'] } }), 'c1')];
+      expect(gate.check(write, { path: 'scan.pdf' }, pdfOnly, dir).pass).toBe(false);
+
+      // 结果过大被收纳成摘要（没有 text 字段）→ 分不清就不拦
+      const shelved: ChatMessage[] = [toolMsg('file_read', JSON.stringify({ path: 'data.xlsx', note: '结果过大', evidenceId: 'ev1' }), 'c2')];
+      expect(gate.check(write, { path: 'data.xlsx' }, shelved, dir).pass).toBe(true);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('防死锁：同一工具+路径第 3 次拦截时放行（bypass）', () => {
     const gate = new FactGate();
     const edit = writeTool('fs_edit');

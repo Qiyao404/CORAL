@@ -45,6 +45,10 @@ import { WorkspaceService, type Workspace } from '../services/workspace-service.
 import { planTextEdits } from '../tools/builtin/fs.js';
 import { fsSearchTool } from '../tools/builtin/fs-search.js';
 import { docxTools } from '../tools/builtin/docx.js';
+import { xlsxWriteTool } from '../tools/builtin/xlsx.js';
+import { csvWriteTool } from '../tools/builtin/csv.js';
+import { pptxWriteTool } from '../tools/builtin/pptx.js';
+import { pdfWriteTool } from '../tools/builtin/pdf.js';
 import { unifiedDiff } from '../tools/diff.js';
 import { resolveWorkspacePath } from '../tools/workspace-path.js';
 import { readFileSync, existsSync, statSync } from 'fs';
@@ -131,7 +135,7 @@ export interface RunEngineDeps {
   modelClientFor?: (profile: { profileId: string; model: string }) => RunEngineDeps['llm'];
 }
 
-const FS_WRITE = new Set(['fs_write', 'fs_edit', 'docx_write']);
+const FS_WRITE = new Set(['fs_write', 'fs_edit', 'docx_write', 'xlsx_write', 'csv_write', 'pptx_write', 'pdf_write']);
 
 /** 人工同意只适用于打开审核时的文件。用元数据检查版本，避免整份读取大型二进制文件。 */
 function fileReviewGuard(workspace: Workspace, path: string) {
@@ -1723,10 +1727,14 @@ export class RunEngine {
     if (workspace) {
       tools.push(fsSearchTool);
       tools.push(...docxTools);
+      tools.push(xlsxWriteTool);
+      tools.push(csvWriteTool);
+      tools.push(pptxWriteTool);
+      tools.push(pdfWriteTool);
     }
     tools = tools.filter(t => {
-      if (!t.name.startsWith('fs_') && t.name !== 'shell_run' && t.name !== 'docx_write') return true; // 非工作区工具不受影响
-      // 审查 P2：readonly 档是"读"档 — docx_write 是写工具，不得只靠审批位放行
+      if (!t.name.startsWith('fs_') && t.name !== 'shell_run' && t.name !== 'docx_write' && t.name !== 'xlsx_write' && t.name !== 'csv_write' && t.name !== 'pptx_write' && t.name !== 'pdf_write') return true; // 非工作区工具不受影响
+      // 审查 P2：readonly 档是"读"档 — docx_write / xlsx_write / csv_write / pptx_write / pdf_write 是写工具，不得只靠审批位放行
       if (perm === 'readonly') return t.name === 'fs_list' || t.name === 'fs_read' || t.name === 'fs_search' || t.name === 'docx_read';
       return true;
     });
@@ -1859,8 +1867,8 @@ export class RunEngine {
         const before = existsSync(r.absPath) ? readFileSync(r.absPath, 'utf-8') : '';
         return unifiedDiff(before, String(input?.content ?? ''), String(input?.path ?? ''));
       }
-      if (toolName === 'docx_write') {
-        // docx 是二进制 — 无旧文本可 diff，直接展示将写入的正文
+      if (toolName === 'docx_write' || toolName === 'xlsx_write' || toolName === 'csv_write' || toolName === 'pptx_write' || toolName === 'pdf_write') {
+        // docx / xlsx 是二进制、csv 是转义过的文本 — 都没有可直接比对的旧文本，直接展示将写入的正文
         return String(input?.content ?? '') || null;
       }
       if (toolName === 'fs_edit') {

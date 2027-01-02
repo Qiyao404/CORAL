@@ -384,6 +384,102 @@ describe('M1-10：工作区 + 审批流（run-engine）', () => {
     expect(existsSync(join(autoDir, 'auto-纪要.docx'))).toBe(true);
   });
 
+  const xlsxRound = (path: string) => ({
+    stopReason: 'tool_use' as const,
+    toolCalls: [{ id: 'xw', name: 'xlsx_write', input: { path, content: '| 门店 | 营收 |\n|---|---|\n| 城东店 | 128.5 |' } }],
+    content: '',
+  });
+
+  it('xlsx_write 按档位走：ask 档审批卡上预览的是将写入的表格；auto 档直接执行、文件落盘', async () => {
+    script = [xlsxRound('ask-table.xlsx'), { stopReason: 'end', content: '已生成' }];
+    (engine.deps.llm as any).calls = 0;
+    const ask = engine.startRun({ goal: '生成 excel', workspaceId: wsAsk });
+    await waitStatus(ask.runId, 'waiting_human');
+    const reqEvent = eventStore.listByRun(ask.runId).find(e => e.type === 'tool.approval_required');
+    expect(reqEvent).toBeTruthy();
+    expect(reqEvent!.payload.tool).toBe('xlsx_write');
+    expect(reqEvent!.payload.diff).toContain('| 城东店 | 128.5 |'); // 二进制文件没有旧文本可比，预览给将写入的正文
+    expect(existsSync(join(askDir, 'ask-table.xlsx'))).toBe(false); // 前提：批准前没落盘
+    expect(engine.resolveApproval(ask.runId, reqEvent!.payload.approvalId, true)).toBe(true);
+    await waitTerminal(ask.runId);
+    expect(existsSync(join(askDir, 'ask-table.xlsx'))).toBe(true);
+
+    script = [xlsxRound('auto-table.xlsx'), { stopReason: 'end', content: '完成' }];
+    (engine.deps.llm as any).calls = 0;
+    const auto = engine.startRun({ goal: 'auto 生成 excel', workspaceId: wsAuto });
+    await waitTerminal(auto.runId);
+    expect(eventStore.listByRun(auto.runId).map(e => e.type)).not.toContain('tool.approval_required');
+    expect(existsSync(join(autoDir, 'auto-table.xlsx'))).toBe(true);
+  });
+
+  it('csv_write 也按档位走：readonly 档不在工具集；auto 档直接执行，写出的文件带 BOM', async () => {
+    const csvRound = (path: string) => ({
+      stopReason: 'tool_use' as const,
+      toolCalls: [{ id: 'cw', name: 'csv_write', input: { path, content: '| 名称 |\n|---|\n| 甲 |' } }],
+      content: '',
+    });
+    script = [csvRound('ro.csv'), { stopReason: 'end', content: '只读区写不了' }];
+    (engine.deps.llm as any).calls = 0;
+    const ro = engine.startRun({ goal: '只读区生成 csv', workspaceId: wsReadonly });
+    await waitTerminal(ro.runId);
+    expect(existsSync(join(roDir, 'ro.csv'))).toBe(false);
+    // 文件不存在还分不出"工具不在集里"和"卡在审批上"——看工具结果和事件
+    expect(eventStore.listByRun(ro.runId).map(e => e.type)).not.toContain('tool.approval_required');
+    const roToolMsg = (engine.deps.llm as any).reqs.at(-1).messages.find((m: any) => m.role === 'tool');
+    expect(JSON.stringify(roToolMsg?.content)).toContain('TOOL_NOT_FOUND');
+
+    script = [csvRound('auto.csv'), { stopReason: 'end', content: '完成' }];
+    (engine.deps.llm as any).calls = 0;
+    const auto = engine.startRun({ goal: 'auto 生成 csv', workspaceId: wsAuto });
+    await waitTerminal(auto.runId);
+    expect([...readFileSync(join(autoDir, 'auto.csv')).subarray(0, 3)]).toEqual([0xef, 0xbb, 0xbf]);
+  });
+
+  it('pptx_write / pdf_write 也按档位走：readonly 档不在工具集；auto 档直接执行、文件落盘', async () => {
+    const deckRound = (path: string) => ({
+      stopReason: 'tool_use' as const,
+      toolCalls: [{ id: 'pw', name: 'pptx_write', input: { path, content: '# 甲\n\n## 一\n\n- 要点' } }],
+      content: '',
+    });
+    script = [deckRound('ro.pptx'), { stopReason: 'end', content: '只读区写不了' }];
+    (engine.deps.llm as any).calls = 0;
+    const ro = engine.startRun({ goal: '只读区生成 ppt', workspaceId: wsReadonly });
+    await waitTerminal(ro.runId);
+    expect(existsSync(join(roDir, 'ro.pptx'))).toBe(false);
+    expect(eventStore.listByRun(ro.runId).map(e => e.type)).not.toContain('tool.approval_required');
+    const roToolMsg = (engine.deps.llm as any).reqs.at(-1).messages.find((m: any) => m.role === 'tool');
+    expect(JSON.stringify(roToolMsg?.content)).toContain('TOOL_NOT_FOUND');
+
+    script = [deckRound('auto.pptx'), { stopReason: 'end', content: '完成' }];
+    (engine.deps.llm as any).calls = 0;
+    const auto = engine.startRun({ goal: 'auto 生成 ppt', workspaceId: wsAuto });
+    await waitTerminal(auto.runId);
+    expect(existsSync(join(autoDir, 'auto.pptx'))).toBe(true);
+    expect(readFileSync(join(autoDir, 'auto.pptx')).subarray(0, 2).toString('latin1')).toBe('PK');
+
+    const pdfRound = (path: string) => ({
+      stopReason: 'tool_use' as const,
+      toolCalls: [{ id: 'pd', name: 'pdf_write', input: { path, content: '# 报告\n\n正文。', engine: 'builtin' } }],
+      content: '',
+    });
+    script = [pdfRound('auto.pdf'), { stopReason: 'end', content: '完成' }];
+    (engine.deps.llm as any).calls = 0;
+    const pdf = engine.startRun({ goal: 'auto 生成 pdf', workspaceId: wsAuto });
+    await waitTerminal(pdf.runId);
+    expect(readFileSync(join(autoDir, 'auto.pdf')).subarray(0, 5).toString('latin1')).toBe('%PDF-');
+  });
+
+  it('readonly 档：xlsx_write 不在工具集 → TOOL_NOT_FOUND，文件不落盘', async () => {
+    script = [xlsxRound('ro-table.xlsx'), { stopReason: 'end', content: '只读区写不了' }];
+    (engine.deps.llm as any).calls = 0;
+    const ro = engine.startRun({ goal: '只读区生成 excel', workspaceId: wsReadonly });
+    await waitTerminal(ro.runId);
+    expect(existsSync(join(roDir, 'ro-table.xlsx'))).toBe(false);
+    expect(eventStore.listByRun(ro.runId).map(e => e.type)).not.toContain('tool.approval_required');
+    const toolMsg = (engine.deps.llm as any).reqs.at(-1).messages.find((m: any) => m.role === 'tool');
+    expect(JSON.stringify(toolMsg?.content)).toContain('TOOL_NOT_FOUND');
+  });
+
   it('无工作区：fs 工具不在工具集；不存在的 workspaceId 报错', async () => {
     script = [{ stopReason: 'end', content: '无工作区也能干活' }];
     (engine.deps.llm as any).calls = 0;

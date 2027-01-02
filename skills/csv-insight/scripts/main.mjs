@@ -21,13 +21,47 @@ if (!csvPath) {
   process.exit(0);
 }
 
+/**
+ * 文本编码识别（与内置工具 fs_read 同一套规则）：BOM → UTF-8 严格解码 → GB18030 / Big5（按中文字符占比确认）
+ * → 都不行才按 UTF-8 替换并数出解不出的字节数。Excel 在中文 Windows 上导出的 CSV 多半是 GBK，
+ * 以前一律按 UTF-8 读，画像里的列名和示例值全是乱码。返回 { text, encoding, bad }。
+ */
+function decodeText(buf) {
+  const strict = label => { try { return new TextDecoder(label, { fatal: true }).decode(buf); } catch { return null; } };
+  if (buf.length >= 4 && ((buf[0] === 0xff && buf[1] === 0xfe && buf[2] === 0 && buf[3] === 0) || (buf[0] === 0 && buf[1] === 0 && buf[2] === 0xfe && buf[3] === 0xff))) {
+    const text = strict(buf[0] === 0xff ? 'utf-32le' : 'utf-32be');
+    if (text !== null) return { text, encoding: 'utf-32 (BOM)', bad: 0 };
+  }
+  if (buf.length >= 2 && ((buf[0] === 0xff && buf[1] === 0xfe) || (buf[0] === 0xfe && buf[1] === 0xff))) {
+    const text = strict(buf[0] === 0xff ? 'utf-16le' : 'utf-16be');
+    if (text !== null) return { text, encoding: 'utf-16 (BOM)', bad: 0 };
+  }
+  const utf8 = strict('utf-8');
+  const bom = buf.length >= 3 && buf[0] === 0xef && buf[1] === 0xbb && buf[2] === 0xbf;
+  if (utf8 !== null) return { text: utf8, encoding: bom ? 'utf-8 (BOM)' : 'utf-8', bad: 0 };
+  for (const enc of ['gb18030', 'big5']) {
+    const text = strict(enc);
+    if (text === null) continue;
+    let nonAscii = 0, cjk = 0;
+    for (const ch of text) {
+      const c = ch.codePointAt(0);
+      if (c > 127) {
+        nonAscii += 1;
+        if ((c >= 0x3000 && c <= 0x9fff) || (c >= 0xff00 && c <= 0xffef)) cjk += 1;
+      }
+    }
+    if (nonAscii === 0 || cjk / nonAscii >= 0.3) return { text, encoding: enc, bad: 0 };
+  }
+  const text = new TextDecoder('utf-8').decode(buf);
+  return { text, encoding: 'utf-8', bad: (text.match(/\uFFFD/g) || []).length };
+}
+
 emitProgress('read', '读取 CSV', { percent: 10 });
 const base = process.env.CORAL_OUTPUT_DIR || join(dirname(fileURLToPath(import.meta.url)), '..', 'output');
 const abs = /^[a-zA-Z]:[\\/]/.test(csvPath) || csvPath.startsWith('/') ? csvPath : join(base, csvPath);
-let raw;
+let raw, encoding, undecodable;
 try {
-  raw = readFileSync(abs, 'utf-8');
-  if (raw.charCodeAt(0) === 0xFEFF) raw = raw.slice(1); // 终审 P2：剥 BOM（Excel 导出常见）
+  ({ text: raw, encoding, bad: undecodable } = decodeText(readFileSync(abs)));
 } catch (err) {
   emitLog(`读取失败: ${err?.message ?? err}`, 'error');
   console.log(JSON.stringify({ ok: false, error: `读取失败: ${abs}` }));
@@ -93,7 +127,7 @@ const cell = s => s.replaceAll('\\', '\\\\').replaceAll('|', '\\|').replace(/[\r
 writeFileSync(outPath, [
   `# CSV 画像：${cell(basename(csvPath))}`,
   '',
-  `- 数据行: ${dataRows.length} | 列数: ${header.length}`,
+  `- 数据行: ${dataRows.length} | 列数: ${header.length} | 编码: ${encoding}${undecodable ? `（有 ${undecodable} 个字节解不出来，列名和示例值可能有乱码）` : ''}`,
   '',
   '| 列 | 类型 | 缺失 | 唯一值 | 数值范围/示例值 |',
   '|---|---|---|---|---|',
@@ -102,4 +136,4 @@ writeFileSync(outPath, [
 emitArtifact(name, outPath, 'markdown', { preview: `${dataRows.length} 行 × ${header.length} 列` });
 emitProgress('done', '完成', { percent: 100 });
 
-console.log(JSON.stringify({ ok: true, md_path: outPath, rows: dataRows.length, columns: header.length, columnStats: columns }, null, 2));
+console.log(JSON.stringify({ ok: true, md_path: outPath, rows: dataRows.length, columns: header.length, encoding, ...(undecodable ? { undecodableBytes: undecodable } : {}), columnStats: columns }, null, 2));

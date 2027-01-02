@@ -3,6 +3,7 @@ import { TOOL_NAME_REGEX, derivePermission } from './types.js';
 import { makeSkillTool } from './skill-tool.js';
 import { httpFetchTool } from './builtin/http.js';
 import { fsTools } from './builtin/fs.js';
+import { fileReadTool } from './builtin/file-read.js';
 import { makeShellTool } from './builtin/shell.js';
 import type { FilesystemSkillRegistry } from '../skill-runtime/filesystem-registry.js';
 import type { SkillExecutor } from '../skill-runtime/skill-executor.js';
@@ -107,6 +108,7 @@ export function createDefaultToolRegistry(options: DefaultRegistryOptions): Tool
   registry.register(httpFetchTool);
   if (options.includeFs !== false) {
     for (const tool of fsTools) registry.register(tool);
+    registry.register(fileReadTool); // 读资料的统一入口：与 fs 工具同进退（没绑定工作区就不提供）
   }
   if (options.enableShell) {
     registry.register(makeShellTool());

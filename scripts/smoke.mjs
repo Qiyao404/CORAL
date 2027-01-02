@@ -3,7 +3,7 @@
  * 真实入口路径冒烟：node scripts/smoke.mjs
  *
  * 把"真实构建出来的服务"起起来（临时数据目录、随机端口、演示模式——不连真模型、不花额度、不碰真实数据），
- * 照新用户首装的路径走一遍：健康检查 → 首页与静态资源 → 建工作区 → 跑一个演示任务 → 事件序列 → 自我标记守卫。
+ * 照新用户首装的路径走一遍：健康检查 → 首页与静态资源 → 建工作区 → 跑一个演示任务 → 事件序列 → 自我标记守卫 → 文档上传与预览。
  *
  * 为什么要有它：单测全绿、服务却起不来的事出过两回（启动目录不对导致首页 404；接口没锁）——
  * 都是把真服务起起来才发现的。演示模式的模型回答是固定脚本，事件序列可以直接当期望值。
@@ -11,7 +11,7 @@
  * 退出码：0 = 全部通过；1 = 有没通过的；2 = 服务没起来。
  * 调试时可设 SMOKE_SERVER_CWD 改服务的工作目录（比如故意从仓库根启动，验证"首页 404"会被这里抓到）。
  */
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { mkdtempSync, rmSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { readFileSync } from 'node:fs';
@@ -31,6 +31,8 @@ const env = {
   ...process.env, PORT: String(PORT), HOST: '127.0.0.1',
   DATABASE_PATH: path.join(tmp, 'coral.db'), MEMORY_DIR: path.join(tmp, 'memory'),
   CORAL_DEMO_MODE: '1',
+  // 服务从 packages/server 起动，技能目录默认按"当前目录下的 skills"找会落空：指回仓库根的 skills（文档读写助手在里面）
+  SKILLS_DIR: path.join(ROOT, 'skills'),
   // 默认模型配置指向占位地址：演示模式下不会真调，万一调了也只会连到本机一个必然拒连的端口
   LLM_BASE_URL: 'http://127.0.0.1:1/v1', LLM_MODEL: 'smoke-placeholder', LLM_API_KEY: 'smoke-placeholder', LLM_PROFILE_NAME: '冒烟占位',
 };
@@ -125,6 +127,27 @@ try {
     const execs = await req('GET', `/api/triggers/${trig.json?.schedule?.id}/executions`);
     check('触发器：执行记录查得到（迁移 v8 的表在）', execs.status === 200 && Array.isArray(execs.json?.items), String(execs.status));
     await req('DELETE', `/api/triggers/${trig.json?.schedule?.id}`);
+
+    // 8. 文档读写经过真实服务：上传 Excel / Word / GBK 文本后，预览接口回的是内容而不是"二进制"
+    //    （样本由 scripts/make-doc-fixtures.py 现生成到临时目录：仓库不提交二进制文档样本；演示模式下模型不调工具，工具本身的读写由单测和 bench-docs.mts 盯着）
+    const fixtures = path.join(tmp, 'fixtures');
+    const gen = spawnSync(process.platform === 'win32' ? 'python' : 'python3', [path.join(ROOT, 'scripts', 'make-doc-fixtures.py'), fixtures], { encoding: 'utf-8', shell: process.platform === 'win32', env: { ...process.env, PYTHONUTF8: '1' } });
+    if (gen.status !== 0) {
+      check('文档样本：生成成功（文档读写工具需要 Python ≥3.9）', false, (gen.stderr || gen.stdout || '').slice(0, 120));
+    } else {
+    check('文档样本：生成成功', true, '12 份');
+    const upload = name => req('POST', `/api/workspaces/${ws.json?.id}/files`, { path: name, content: readFileSync(path.join(fixtures, name)).toString('base64'), encoding: 'base64' });
+    const preview = async name => (await req('GET', `/api/workspaces/${ws.json?.id}/preview?path=${encodeURIComponent(name)}`)).json;
+    check('上传 Excel（base64 通道）：201', (await upload('sales.xlsx')).status === 201);
+    const xlsx = await preview('sales.xlsx');
+    check('Excel 预览：回表格内容（每张表一张，不是"二进制"）', xlsx?.kind === 'text' && String(xlsx.content).includes('| 门店 | 营收 | 日期 |'), `kind=${xlsx?.kind}`);
+    await upload('report.docx');
+    const docx = await preview('report.docx');
+    check('Word 预览：回标题层级与表格', docx?.kind === 'text' && String(docx.content).includes('# 2026 年第四季度经营简报') && String(docx.content).includes('| 地区 | 营收（万元） | 同比 |'), `kind=${docx?.kind}`);
+    await upload('gbk_sales.csv');
+    const gbk = await preview('gbk_sales.csv');
+    check('GBK 文本预览：不再乱码，并标出编码', gbk?.kind === 'text' && gbk?.encoding === 'gb18030' && String(gbk.content).includes('城东店,128.5'), `encoding=${gbk?.encoding}`);
+    }
   }
 } finally {
   child.kill();

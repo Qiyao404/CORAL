@@ -34,7 +34,7 @@ import { describeBuild, getBuildInfo } from './services/build-info.js';
 async function main() {
   console.log('╔═══════════════════════════════════════════╗');
   console.log('║        CORAL — 通用智能体运行时平台        ║');
-  console.log('║        版本: 2.8.7                         ║');
+  console.log('║        版本: 2.9.0                         ║');
   console.log('╚═══════════════════════════════════════════╝');
   // 进程身份（2026-12-25）：日志头一行就能对上"这个窗口里跑的是哪一版构建、是哪个进程"
   {

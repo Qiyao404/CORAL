@@ -1,83 +1,32 @@
-import { spawnSync } from 'child_process';
 import type { Tool, ToolResult } from '../types.js';
 import { toolOk, toolError } from '../types.js';
 import { resolveWorkspacePath } from '../workspace-path.js';
-import { platformConfig } from '../../services/config.js';
-import { join } from 'path';
+import { composeOfficeText, runOfficeHelper } from './office-helper.js';
 
 /**
- * M1 补强（用户实测驱动）：真实 .docx 读/写。
- * 此前 CORAL 没有任何工具能读 Word 文件（fs_read 拒二进制，llm_only 技能会
- * 幻觉内容），agent 只能在幻觉上盖楼。实现走 skills/_lib/docx_text.py
+ * 真实 .docx 读/写（M1 补强；2027-01-01 换成结构化读写）。实现走 skills/_lib/office_text.py
  * （Python 标准库 zipfile + OOXML，零新依赖）。
  *
- *  · docx_read  — auto 权限：抽取全部段落文本
- *  · docx_write — approval 权限：把 Markdown-ish 纯文本构建为真实 .docx
+ *  · docx_read  — auto 权限：读成 Markdown（标题层级 / 列表 / 表格 / 加粗斜体），页眉页脚、脚注、批注附在正文后
+ *  · docx_write — approval 权限：把 Markdown 写成带样式表、编号定义、页脚页码的真 .docx
  */
 
 const MAX_DOCX_BYTES = 10 * 1024 * 1024;
 
-/** 审查 P2：结果缓存 — spawnSync 阻塞事件循环，探测只允许发生一次 */
-const PYTHON_CMD_CACHE: { cmd?: string } = {};
-function detectPython(): string {
-  if (PYTHON_CMD_CACHE.cmd) return PYTHON_CMD_CACHE.cmd;
-  const isWin = process.platform === 'win32';
-  for (const cmd of isWin ? ['python', 'py', 'python3'] : ['python3', 'python']) {
-    const r = spawnSync(cmd, ['--version'], { stdio: 'ignore', shell: isWin });
-    if (r.status === 0) { PYTHON_CMD_CACHE.cmd = cmd; return cmd; }
-  }
-  PYTHON_CMD_CACHE.cmd = isWin ? 'python' : 'python3';
-  return PYTHON_CMD_CACHE.cmd;
-}
-
-/** 调 docx_text.py（JSON stdin → JSON stdout） */
-function runDocxHelper(payload: { mode: 'read' | 'write'; path: string; content?: string }): { ok: true; data: any } | { ok: false; code: string; message: string; retryable?: boolean } {
-  const helperPath = join(platformConfig.skillsDir, '_lib', 'docx_text.py');
-  const python = detectPython();
-  const isWin = process.platform === 'win32';
-  const r = spawnSync(python, [helperPath], {
-    input: JSON.stringify(payload),
-    encoding: 'utf-8',
-    timeout: 30_000,
-    windowsHide: true,
-    shell: isWin,
-    // Windows 下 Python 管道输出默认走 ANSI 代码页（cp1252）— 打印中文 JSON
-    // 直接 UnicodeEncodeError（CI 实测）；强制 UTF-8 模式跨平台归一
-    env: { ...process.env, PYTHONUTF8: '1', PYTHONIOENCODING: 'utf-8' },
-  });
-  if (r.error) {
-    return {
-      ok: false,
-      code: 'PYTHON_UNAVAILABLE',
-      message: `Python 不可用（docx 工具需要 Python ≥3.9 且在 PATH 中）：${r.error.message}`,
-      retryable: false,
-    };
-  }
-  const out = (r.stdout ?? '').trim();
-  try {
-    const data = JSON.parse(out);
-    if (data.ok === false) {
-      return { ok: false, code: 'DOCX_ERROR', message: String(data.error ?? 'docx 处理失败'), retryable: false };
-    }
-    return { ok: true, data };
-  } catch {
-    return { ok: false, code: 'DOCX_SCRIPT_ERROR', message: `docx 脚本异常: ${(r.stderr || out || '无输出').slice(0, 300)}`, retryable: false };
-  }
-}
-
 /** 预览用：抽取 .docx 全文（复用读工具同一通道；失败返回 null） */
 export function extractDocxText(absPath: string): string | null {
-  const res = runDocxHelper({ mode: 'read', path: absPath });
+  const res = runOfficeHelper({ mode: 'read', path: absPath });
   if (!res.ok) return null;
-  const data = res.data as any;
-  return Array.isArray(data.paragraphs) ? data.paragraphs.join('\n\n') : null;
+  const text = composeOfficeText(res.data);
+  return text || null;
 }
 
 export const docxReadTool: Tool = {
   name: 'docx_read',
   description:
-    'Extract ALL text from a .docx (Word) file in the bound workspace as paragraphs. ' +
-    'Use this instead of fs_read for Word documents — fs_read cannot read binary files.',
+    'Read a .docx (Word) file in the bound workspace and return its content as Markdown: ' +
+    'headings (#), bullet / numbered lists, tables, bold / italic, code blocks; header, footer, footnotes and comments follow the body. ' +
+    'Other formats are not handled here: use file_read for Excel / PowerPoint / zip / text, and fs_read only for source code.',
   inputSchema: {
     type: 'object',
     required: ['path'],
@@ -86,40 +35,57 @@ export const docxReadTool: Tool = {
   source: 'builtin',
   permission: 'auto',
   effects: { idempotent: true },
+  isConcurrencySafe: true,
   maxResultSizeChars: 24_000,
 
   async invoke(input: any, ctx): Promise<ToolResult> {
     const path = String(input?.path ?? '');
     if (!path.toLowerCase().endsWith('.docx')) {
-      return toolError('BAD_INPUT', '仅支持 .docx 文件');
+      return toolError('BAD_INPUT', 'docx_read 只读 .docx 文件。Excel / PPT / 压缩包 / 文本请用 file_read');
     }
     const r = resolveWorkspacePath(ctx.workspaceDir, path);
     if (!r.ok) return toolError(r.code, r.message);
 
-    const res = runDocxHelper({ mode: 'read', path: r.absPath });
+    const res = runOfficeHelper({ mode: 'read', path: r.absPath });
     if (!res.ok) return toolError(res.code, res.message, res.retryable);
     const data = res.data as any;
+    const meta = data.meta ?? {};
+    const notes: string[] = Array.isArray(data.notes) ? data.notes.filter(Boolean) : [];
     return toolOk({
       path: String(input?.path),
-      title: (data.paragraphs?.[0] ?? '').slice(0, 200),
-      count: data.count,
-      text: (data.paragraphs as string[]).join('\n\n'),
-    }, `读取 Word 文档 ${String(input?.path)}（${data.count} 段）`);
+      title: String(meta.title ?? ''),
+      count: Number(meta.nonEmptyParagraphs ?? 0),
+      text: composeOfficeText(data),
+      meta,
+      notes,
+    }, `读取 Word 文档 ${String(input?.path)}（${meta.tables ?? 0} 张表格${notes.length ? '；' + notes.join('；') : ''}）`);
   },
 };
 
 export const docxWriteTool: Tool = {
   name: 'docx_write',
   description:
-    'Create a REAL Word (.docx) file in the bound workspace from plain text: one line = one paragraph, ' +
-    'a line starting with "# " becomes a heading, empty lines become spacers. Use this — NOT fs_write — ' +
-    'when the user asks for a Word document; fs_write would produce a fake .docx containing plain text.',
+    'Create a REAL Word (.docx) file in the bound workspace from Markdown: # headings, **bold** / *italic* / `code`, ' +
+    'bullet and numbered lists (nested), tables (| a | b | with a --- row), > quotes, ```code blocks```, links, ' +
+    '![alt](image.png) with a workspace-relative image path, --- rules. Plain lines become paragraphs. ' +
+    'Optional template: default (宋体 12pt, 1.5 line spacing, page numbers) / report (centered title, 2-char first-line indent, title in header) / ' +
+    'official (公文 layout: 小标宋 22pt title, 仿宋 16pt body, 28pt line spacing, GB margins, — X — page numbers). ' +
+    'Optional styles overrides individual things: font, asciiFont, size, lineSpacing (1.5 or "28pt"), spaceAfter, firstLineIndent, headingFont, headingSize, headingBold, titleAlign, margins (cm), pageNumbers, header. ' +
+    'Use this — NOT fs_write — when the user asks for a Word document; fs_write would produce a fake .docx containing plain text.',
   inputSchema: {
     type: 'object',
     required: ['path', 'content'],
     properties: {
       path: { type: 'string', description: 'Relative output path, must end with .docx' },
-      content: { type: 'string', description: 'Document text (# heading / paragraphs / empty-line spacers)' },
+      content: { type: 'string', description: 'Document content in Markdown' },
+      template: {
+        type: 'string', enum: ['default', 'report', 'official'], default: 'default',
+        description: 'Layout template. official = Chinese official document (公文) layout; report = centered title + first-line indent + title in page header; default = plain.',
+      },
+      styles: {
+        type: 'object',
+        description: 'Override individual style values on top of the template. Keys: font (CJK font name), asciiFont, size (pt, 5-72), lineSpacing (multiple like 1.5, or exact like "28pt"), spaceAfter (pt), firstLineIndent (chars 0-4), headingFont, headingSize (pt of H1), headingBold, titleAlign (center|left), margins ({top,right,bottom,left} in cm, 1-6), pageNumbers (boolean), header (text, "" = none). Unknown keys are rejected with the list of valid keys.',
+      },
     },
   },
   source: 'builtin',
@@ -141,7 +107,12 @@ export const docxWriteTool: Tool = {
     const r = resolveWorkspacePath(ctx.workspaceDir, path);
     if (!r.ok) return toolError(r.code, r.message);
 
-    const res = runDocxHelper({ mode: 'write', path: r.absPath, content });
+    const template = input?.template === undefined || input?.template === null || input?.template === '' ? 'default' : String(input.template);
+    const styles = input?.styles === undefined || input?.styles === null ? undefined : input.styles;
+    if (styles !== undefined && (typeof styles !== 'object' || Array.isArray(styles))) {
+      return toolError('BAD_INPUT', 'styles 要是一个对象（逐项覆盖模板样式），比如 {"font": "楷体", "size": 14}');
+    }
+    const res = runOfficeHelper({ mode: 'write', path: r.absPath, content, workspaceDir: ctx.workspaceDir ?? null, template, styles });
     if (!res.ok) return toolError(res.code, res.message, res.retryable);
     const data = res.data as any;
 
@@ -149,11 +120,24 @@ export const docxWriteTool: Tool = {
       type: 'artifact',
       payload: { name: path.split(/[\\/]/).pop(), rel: path, path: r.absPath, type: 'file', action: 'create' },
     });
+    const counts = [
+      `${Number(data.paragraphs ?? 0)} 段`,
+      Number(data.tables ?? 0) > 0 ? `${data.tables} 张表格` : '',
+      Number(data.images ?? 0) > 0 ? `${data.images} 张图片` : '',
+    ].filter(Boolean).join('、');
+    const used = String(data.template ?? template);
+    const templateLabel = used === 'official' ? '公文版式' : used === 'report' ? '报告版式' : '默认版式';
     return toolOk({
       path: String(input?.path),
-      paragraphs: data.paragraphs,
-      note: '已生成真实 Word 文档（OOXML），可用 Word/WPS 直接打开',
-    }, `生成 Word 文档 ${String(input?.path)}（${data.paragraphs} 段）`);
+      paragraphs: Number(data.paragraphs ?? 0),
+      tables: Number(data.tables ?? 0),
+      images: Number(data.images ?? 0),
+      lists: Number(data.lists ?? 0),
+      empty: Number(data.empty ?? 0),
+      template: used,
+      style: data.style ?? null,
+      note: `已生成真实 Word 文档（${templateLabel}，带样式表、列表编号${used === 'official' ? '、单双面页码' : '和页脚页码'}），可用 Word / WPS 直接打开`,
+    }, `生成 Word 文档 ${String(input?.path)}（${templateLabel}；${counts}）`);
   },
 };
 

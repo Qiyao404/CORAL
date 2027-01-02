@@ -195,6 +195,9 @@ export function loadConfig(): PlatformConfig {
     sandboxTimeoutMs: envInt('SANDBOX_TIMEOUT_MS', 30000),
     sandboxMemoryLimitMb: envInt('SANDBOX_MEMORY_LIMIT_MB', 256),
     sandboxNetworkEnabled: envBool('SANDBOX_NETWORK_ENABLED', true),
+    // file_read 每次给多少行 / 列的默认值（模型每次调用可以用参数再调；这里只是不传参数时的起点）
+    fileReadMaxRows: Math.min(20000, Math.max(1, envInt('FILE_READ_MAX_ROWS', 200))),
+    fileReadMaxCols: Math.min(1024, Math.max(1, envInt('FILE_READ_MAX_COLS', 64))),
     maxConcurrentTasks: envInt('MAX_CONCURRENT_TASKS', 50),
     maxConcurrentAgentsPerTask: envInt('MAX_CONCURRENT_AGENTS_PER_TASK', 10),
     agentDefaultTimeoutMs: envInt('AGENT_DEFAULT_TIMEOUT_MS', 300000),

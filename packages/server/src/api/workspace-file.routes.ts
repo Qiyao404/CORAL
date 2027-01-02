@@ -4,28 +4,61 @@ import { join } from 'path';
 import { attachmentDisposition } from './download.js';
 import { WorkspaceService } from '../services/workspace-service.js';
 import { resolveWorkspacePath } from '../tools/workspace-path.js';
-import { extractDocxText } from '../tools/builtin/docx.js';
+import { decodeText } from '../tools/builtin/fs.js';
+import { composeOfficeText, runOfficeHelper } from '../tools/builtin/office-helper.js';
 
 /** 文本预览返回的字符上限 */
 export const MAX_PREVIEW_TEXT = 200 * 1024;
 /** 预览最多从磁盘读多少字节（够截出 MAX_PREVIEW_TEXT 个字符 — 中文 UTF-8 每字 3 字节，留 4 倍余量） */
 const MAX_PREVIEW_READ_BYTES = 4 * MAX_PREVIEW_TEXT;
+/** 这些扩展名在预览里走 Python 助手提取内容（与 file_read / docx_read 同一条通道） */
+const OFFICE_PREVIEW_EXTS = new Set(['docx', 'xlsx', 'xlsm', 'pptx', 'zip']);
+
+/**
+ * 只读了一段字节时按 fs_read 同一套规则识别编码；末尾不足一个字符的几个字节（切在 GBK 双字节或 UTF-8 多字节中间）
+ * 先丢掉再严格解码，不因为半截字符把整个文件误判成别的编码。
+ */
+function decodeHeadTolerant(head: Buffer): { text: string; encoding: string } {
+  let decoded = decodeText(head);
+  for (let drop = 1; decoded.bad > 0 && drop <= 4 && drop < head.length; drop++) {
+    decoded = decodeText(head.subarray(0, head.length - drop));
+  }
+  return { text: decoded.text.replace(/\uFFFD+$/, ''), encoding: decoded.encoding };
+}
 
 /**
  * 只读文件开头的一段文本（REG-40）：不把整个文件读进内存。
  * 此前是 readFileSync 整文件 → 再截前 20 万字符：工作区里一个几 GB 的日志，点一下预览就是几 GB 的字符串。
  * 截断处若切在多字节字符中间，丢掉末尾那个残缺字符（不留下 U+FFFD）。
+ * 编码识别与 fs_read 一致（BOM / UTF-8 / GB18030）：GBK 保存的 CSV 以前预览出来是乱码。
  */
-export function readTextHead(absPath: string, maxBytes: number): { text: string; bytesRead: number; truncated: boolean } {
+export function readTextHead(absPath: string, maxBytes: number): { text: string; bytesRead: number; truncated: boolean; encoding: string } {
   const fd = openSync(absPath, 'r');
   try {
     const size = fstatSync(fd).size;
     const length = Math.min(size, Math.max(0, maxBytes));
     const buf = Buffer.allocUnsafe(length);
     const bytesRead = length > 0 ? readSync(fd, buf, 0, length, 0) : 0;
-    let text = buf.toString('utf-8', 0, bytesRead);
-    if (bytesRead < size) text = text.replace(/\uFFFD$/, '');
-    return { text, bytesRead, truncated: bytesRead < size };
+    const head = buf.subarray(0, bytesRead);
+    let text: string;
+    let encoding = 'utf-8';
+    if (bytesRead < size) {
+      // 截断读：UTF-8 文件切在多字节字符中间时，宽容解码只会留下末尾一个残缺字符——只有这种情况才当作 UTF-8
+      const loose = head.toString('utf-8');
+      const bad = loose.match(/\uFFFD/g);
+      if (!bad || (bad.length === 1 && loose.endsWith('\uFFFD'))) {
+        text = loose.replace(/\uFFFD$/, '');
+      } else {
+        const decoded = decodeHeadTolerant(head);
+        text = decoded.text;
+        encoding = decoded.encoding;
+      }
+    } else {
+      const decoded = decodeText(head);
+      text = decoded.text;
+      encoding = decoded.encoding;
+    }
+    return { text, bytesRead, truncated: bytesRead < size, encoding };
   } finally {
     closeSync(fd);
   }
@@ -165,7 +198,7 @@ app.get('/api/workspaces/:id/preview', async (request, reply) => {
 
   const rawUrl = `/api/workspaces/${encodeURIComponent(id)}/raw?path=${encodeURIComponent(relPath)}`;
   const file = { name: relPath.split(/[\\/]/).pop(), size, rawUrl };
-  // 文本类：直接回内容（docx 走 python 提取全文文本）
+  // 文本类：直接回内容
   if (TEXT_EXTS.has(ext)) {
     const head = readTextHead(r.absPath, MAX_PREVIEW_READ_BYTES); // 只读开头，不整文件入内存
     const clipped = head.text.length > MAX_PREVIEW_TEXT;
@@ -173,14 +206,17 @@ app.get('/api/workspaces/:id/preview', async (request, reply) => {
       kind: 'text', ...file,
       content: clipped ? head.text.slice(0, MAX_PREVIEW_TEXT) + '\n\n[...预览截断，全文请下载]' : head.text,
       truncated: head.truncated || clipped,
+      ...(head.encoding !== 'utf-8' ? { encoding: head.encoding } : {}),
       ...(head.truncated || clipped ? { note: `文件较大（${formatSize(size)}），预览只显示开头部分；完整内容请下载后查看` } : {}),
     };
   }
-  if (ext === 'docx') {
-    const text = extractDocxText(r.absPath);
-    if (text === null) {
-      return { kind: 'binary', ...file, note: 'docx 文本提取不可用（需要 Python）— 可下载后用 Word 打开' };
+  if (OFFICE_PREVIEW_EXTS.has(ext)) {
+    // Word / Excel / PPT / 压缩包：走 Python 助手提成文字（Excel 每张表、PPT 每页各一段）
+    const res = runOfficeHelper({ mode: 'read', path: r.absPath });
+    if (!res.ok) {
+      return { kind: 'binary', ...file, note: `${ext} 内容提取不可用（需要 Python）— 可下载后打开` };
     }
+    const text = composeOfficeText(res.data);
     return {
       kind: 'text', ...file,
       content: text.length > MAX_PREVIEW_TEXT ? text.slice(0, MAX_PREVIEW_TEXT) + '\n\n[...预览截断]' : text,

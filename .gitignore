@@ -13,6 +13,7 @@ skills/.history/
 # 每个技能目录下的历史备份（技能页"历史"用的）同样不进版本库
 skills/*/.history/
 skills/_lib/__pycache__/
+skills/_lib/vendor/**/__pycache__/
 __pycache__/
 
 # 本地配置与密钥

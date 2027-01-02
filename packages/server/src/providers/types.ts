@@ -25,6 +25,25 @@ export interface ChatMessage {
   toolCallId?: string;
   /** role=tool：工具名（日志/展示用） */
   toolName?: string;
+  /**
+   * 随消息附给模型的图片（工具读到图片、且当前模型配置开了"支持图片"时才有）。
+   * 消息历史和检查点里只记证据库里的引用；发给模型之前由循环把 dataUrl 补上——进模型的东西能从检查点 + 证据记录重建。
+   */
+  images?: ChatImageRef[];
+}
+
+/** 一次工具结果最多附几张图（扫描件按页渲染时用；再多就该分次读了） */
+export const MAX_IMAGES_PER_RESULT = 6;
+
+export interface ChatImageRef {
+  /** 证据记录属于哪个 run（续接会话 / 分叉时引用的是原来那个 run 的记录） */
+  runId: string;
+  evidenceId: string;
+  name: string;
+  mimeType: string;
+  bytes: number;
+  /** 发给模型前补上的 data URL；没有 = 证据记录找不到了，provider 按文字占位 */
+  dataUrl?: string;
 }
 
 export interface ToolDefinition {

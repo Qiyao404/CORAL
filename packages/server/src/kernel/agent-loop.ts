@@ -1,4 +1,4 @@
-import type { ChatMessage, ChatRequest, ChatResponse, ChatUsage, ToolDefinition } from '../providers/types.js';
+import { MAX_IMAGES_PER_RESULT, type ChatImageRef, ChatMessage, ChatRequest, ChatResponse, ChatUsage, ToolDefinition } from '../providers/types.js';
 import { describeRateLimit, type RateLimitEvent } from '../providers/rate-limit.js';
 import type { Tool, ToolEffects, ToolResult } from '../tools/types.js';
 import { makeToolContext } from '../tools/types.js';
@@ -203,6 +203,16 @@ export interface LoopResult {
   budgetReason?: 'maxSteps' | 'maxTokens';
 }
 
+/**
+ * 端点的报错像不像"不吃图片"：400 / 415 / 422，或者话里提到图片、多模态。
+ * 401 / 403 / 404 这些另有原因，不算——只有在请求确实带了图片时才会走到这里。
+ */
+export function looksLikeImageRejection(err: any): boolean {
+  const status = typeof err?.status === 'number' ? err.status : undefined;
+  if (status === 400 || status === 415 || status === 422) return true;
+  return /image|vision|multimodal|图片|视觉/i.test(String(err?.message ?? ''));
+}
+
 /** LLM 接口（llmClient 天然满足；测试注入脚本化桩） */
 /** 中途换模型（B9）：从这一步起循环改用它 */
 export interface ModelSwitch {
@@ -267,6 +277,10 @@ export class AgentLoop {
   private systemPrompt = '';
   // 上下文操作审计线（收纳/压缩），checkpoint 携带最近 20 条
   private contextOps: Array<{ step: number; kind: 'shelve' | 'compress' | 'deterministic'; reclaimedChars: number; keptMessages: number }> = [];
+  /** 端点拒绝过图片输入（配置开了"支持图片"、模型其实不看图）：这个 run 里不再附图 */
+  private imagesRejected = false;
+  /** 证据记录 → data URL：一个 run 里只读一次盘 */
+  private imageDataCache = new Map<string, string | null>();
   // 记忆 nudge 周期（步）；0 = 关闭。run() 内按选项初始化
   private memoryNudgeEvery = 12;
   // 运行级草稿本：同一个 loop 的所有工具调用共用（抓取网络状态等）— 每个 AgentLoop 实例一份
@@ -598,16 +612,22 @@ export class AgentLoop {
           const callWith = (maxTokens: number) =>
             this.llm.chatStream
               ? this.llm.chatStream(
-                { system, messages, tools: offered, signal: this.stepSignal, maxTokens }, onDelta, onReasoning,
+                { system, messages: this.outgoing(messages), tools: offered, signal: this.stepSignal, maxTokens }, onDelta, onReasoning,
                 info => this.emit('loop.rate_limited', { step: steps, ...info, message: describeRateLimit(info) }),
               )
-              : this.llm.chat({ system, messages, tools: offered, signal: this.stepSignal, maxTokens });
+              : this.llm.chat({ system, messages: this.outgoing(messages), tools: offered, signal: this.stepSignal, maxTokens });
           try {
             response = await callWith(outputTokens);
           } catch (err) {
             // 步级打断（B8）：这次模型调用作废；任务取消仍照旧向上传播
             if (this.stepSignal.aborted && !signal.aborted && isAbortError(err)) {
               response = null;
+            } else if (!this.imagesRejected && this.hadImages(messages) && looksLikeImageRejection(err)) {
+              // 端点不吃图片（配置开了"支持图片"、模型其实不看图）：记下来，这一步起不再附图，照文字重发
+              this.imagesRejected = true;
+              this.dropImages(messages, '模型端点拒绝了图片输入');
+              this.emit('loop.images_rejected', { step: steps, status: (err as any)?.status, message: String((err as any)?.message ?? err).slice(0, 300) });
+              response = await callWith(outputTokens);
             } else {
             // 放大后的额度被服务端拒绝（模型输出上限更低）→ 退回默认额度重发，不让一次收紧把整个任务带崩
             if (outputTokens === LOOP_OUTPUT_TOKENS || !isOutputLimitRejection(err)) throw err;
@@ -727,7 +747,7 @@ export class AgentLoop {
             try {
               const wrap = await this.llm.chat({
                 system: this.buildSystemPrompt(),
-                messages: [...messages, {
+                messages: [...this.outgoing(messages), {
                   role: 'user',
                   content: '[system] The previous final answer was empty. Write the complete final answer now based on everything accomplished above.',
                 }],
@@ -1055,12 +1075,15 @@ export class AgentLoop {
             }
           }
 
+          // 图片不进上下文文本：存进证据库，消息里只留引用（发送前再换成 data URL）
+          const images = this.stashImages(effectiveName, (result as any).images, call.id);
           // 历史里记录实际执行的工具名（别名不进历史）— 事实门按名字识别"读类结果"
           messages.push({
             role: 'tool',
             toolCallId: call.id,
             toolName: effectiveName,
             content,
+            ...(images.length ? { images } : {}),
           });
           lastToolMsgIndex = messages.length - 1;
 
@@ -1089,7 +1112,7 @@ export class AgentLoop {
           try {
             const w = await this.llm.chat({
               system: this.buildSystemPrompt(),
-              messages: [...messages, { role: 'user', content: stallWrapNote(stallTool, stallCount) }],
+              messages: [...this.outgoing(messages), { role: 'user', content: stallWrapNote(stallTool, stallCount) }],
               signal: this.options.signal,
               maxTokens: LOOP_OUTPUT_TOKENS,
             });
@@ -1125,7 +1148,7 @@ export class AgentLoop {
             try {
               const w = await this.llm.chat({
                 system: this.buildSystemPrompt(),
-                messages: [...messages, { role: 'user', content: networkDownWrapNote(fetchHealth) }],
+                messages: [...this.outgoing(messages), { role: 'user', content: networkDownWrapNote(fetchHealth) }],
                 signal: this.options.signal,
                 maxTokens: LOOP_OUTPUT_TOKENS,
               });
@@ -1467,6 +1490,7 @@ export class AgentLoop {
         emit: ev => this.emit(ev.type, { tool: call.name, ...ev.payload }),
         // 运行级草稿本（抓取网络状态）+ 工具侧部分存档（完整内容落证据层，上下文只留开头）
         runState: this.runState,
+        modelSupportsImages: this.modelSupportsImages(),
         ...(this.options.evidenceStore
           ? { saveEvidence: (content: string) => this.options.evidenceStore!.save(this.options.runId, invokedName, content).id }
           : {}),
@@ -1572,7 +1596,7 @@ export class AgentLoop {
     };
     return this.llm.chat({
       system: this.buildSystemPrompt(),
-      messages: [...messages, note],
+      messages: [...this.outgoing(messages), note],
       signal: this.options.signal,
       // 与主调用同一输出上限（推理模型的思考计入 maxTokens — 收尾总结被截断同样是残缺交付）
       maxTokens: LOOP_OUTPUT_TOKENS,
@@ -1589,6 +1613,65 @@ export class AgentLoop {
     const settled = kind === 'completed' ? 'completed' : 'pending';
     const closed = this.lastTodos.map(t => (t.status === 'in_progress' ? { ...t, status: settled } : t));
     this.emit('todo.updated', { todos: closed, _closedBy: 'run_end' });
+  }
+
+  /** 现在能不能附图：图片功能常开；只有这个 run 里端点拒绝过图片（模型其实不看图）才不再附 */
+  private modelSupportsImages(): boolean {
+    return !this.imagesRejected;
+  }
+
+  /** 工具结果里的图片存进证据库，消息里只留引用；模型不看图（或没有证据层）就一张都不存 */
+  private stashImages(tool: string, imgs: any, callId: string): ChatImageRef[] {
+    const refs: ChatImageRef[] = [];
+    if (!Array.isArray(imgs) || imgs.length === 0) return refs;
+    if (!this.options.evidenceStore || !this.modelSupportsImages()) return refs;
+    for (const img of imgs.slice(0, MAX_IMAGES_PER_RESULT)) {
+      const dataBase64 = String(img?.dataBase64 ?? '');
+      if (!dataBase64) continue;
+      const rec = this.options.evidenceStore.save(this.options.runId, tool, dataBase64);
+      refs.push({
+        runId: this.options.runId, evidenceId: rec.id,
+        name: String(img.name ?? 'image'), mimeType: String(img.mimeType || 'image/png'),
+        bytes: Math.floor(dataBase64.length * 3 / 4),
+      });
+    }
+    if (refs.length) this.emit('tool.images_attached', { tool, callId, images: refs });
+    return refs;
+  }
+
+  private hadImages(messages: ChatMessage[]): boolean {
+    return messages.some(m => m.images?.length);
+  }
+
+  /** 发给模型之前把引用换成 data URL；证据记录找不到的就留着（provider 按文字占位） */
+  private outgoing(messages: ChatMessage[]): ChatMessage[] {
+    if (!this.hadImages(messages)) return messages;
+    return messages.map(m => {
+      if (!m.images?.length) return m;
+      return {
+        ...m,
+        images: m.images.map(img => {
+          if (img.dataUrl) return img;
+          const key = `${img.runId}/${img.evidenceId}`;
+          let data = this.imageDataCache.get(key);
+          if (data === undefined) {
+            const rec = this.options.evidenceStore?.load(img.runId, img.evidenceId) ?? null;
+            data = rec ? `data:${img.mimeType};base64,${rec.content}` : null;
+            this.imageDataCache.set(key, data);
+          }
+          return data ? { ...img, dataUrl: data } : img;
+        }),
+      };
+    });
+  }
+
+  /** 端点拒绝图片之后：历史里带着图片的消息改成一句说明，图片不再附 */
+  private dropImages(messages: ChatMessage[], why: string): void {
+    for (let i = 0; i < messages.length; i++) {
+      const m = messages[i];
+      if (!m.images?.length) continue;
+      messages[i] = { ...m, content: `${m.content}\n\n（${why}：图片没有附上，请按文字处理。）`, images: undefined };
+    }
   }
 
   private checkpoint(step: number, messages: ChatMessage[]): void {

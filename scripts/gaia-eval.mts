@@ -33,7 +33,8 @@ import {
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(HERE, '..');
-const CORAL = 'http://127.0.0.1:3001';
+// 默认打日常那个实例；要评一份还没换上去的构建（临时副本里起的实例），用 CORAL_BASE_URL 指过去
+const CORAL = process.env.CORAL_BASE_URL ?? 'http://127.0.0.1:3001';
 const DATA_DIR = join(tmpdir(), 'gaia-official');
 const QUESTIONS = join(DATA_DIR, 'validation.jsonl');
 

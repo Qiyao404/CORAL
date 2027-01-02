@@ -102,6 +102,18 @@ export interface ToolContext {
    * 返回给模型的是开头 + evidenceId。未注入（没有证据层 / 单测）时为 undefined，工具应自行截断。
    */
   saveEvidence?(content: string): string | null;
+  /**
+   * 当前模型配置开了"支持图片"吗（没实现 / 没开 = false）。读到图片的工具据此决定要不要把图片本身附给模型；
+   * 没开就只在结果里说明怎么看图，不白读几十 MB。
+   */
+  modelSupportsImages?: boolean;
+}
+
+/** 工具结果里附给模型的图片（不进上下文文本：由循环存进证据库、发送前再补成 data URL） */
+export interface ToolImage {
+  name: string;
+  mimeType: string;
+  dataBase64: string;
 }
 
 export interface ToolResult<T = unknown> {
@@ -120,6 +132,8 @@ export interface ToolResult<T = unknown> {
   };
   costUsd?: number;
   tokensUsed?: number;
+  /** 附给模型的图片（可选）：data 里不要放图片数据，放这里 */
+  images?: ToolImage[];
 }
 
 export function toolOk<T>(data: T, display?: string): ToolResult<T> {
@@ -140,5 +154,6 @@ export function makeToolContext(over: Partial<ToolContext> = {}): ToolContext {
     emit: over.emit ?? (() => {}),
     ...(over.runState ? { runState: over.runState } : {}),
     ...(over.saveEvidence ? { saveEvidence: over.saveEvidence } : {}),
+    ...(over.modelSupportsImages !== undefined ? { modelSupportsImages: over.modelSupportsImages } : {}),
   };
 }

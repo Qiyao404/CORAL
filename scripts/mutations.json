@@ -4074,5 +4074,2320 @@
     "mustRed": [
       "写死\"只出现一次的具体值原样保留"
     ]
+  },
+  {
+    "id": "docio-docx-heading-by-name",
+    "what": "Word 标题只认大纲级别：样式名叫 heading 3 但没设大纲级别的标题认不出来",
+    "file": "skills/_lib/office_text.py",
+    "find": "        m = re.search(r'(?:heading|标题)\\s*(\\d)', st['name'], re.I)",
+    "replace": "        m = None",
+    "cwd": "packages/server",
+    "tests": [
+      "src/tools/__tests__/docx.test.ts",
+      "src/tools/__tests__/file-read.test.ts"
+    ],
+    "mustRed": [
+      "docx_read 读真 Word 样本",
+      "Word：标题层级、多级列表"
+    ]
+  },
+  {
+    "id": "docio-docx-heading-by-outline",
+    "what": "Word 标题只认样式名：自定义样式名、只设了大纲级别的标题认不出来",
+    "file": "skills/_lib/office_text.py",
+    "find": "        if st['outline'] is not None and 0 <= st['outline'] <= 8:",
+    "replace": "        if False:",
+    "cwd": "packages/server",
+    "tests": [
+      "src/tools/__tests__/docx.test.ts",
+      "src/tools/__tests__/file-read.test.ts"
+    ],
+    "mustRed": [
+      "docx_read 读真 Word 样本",
+      "Word：标题层级、多级列表"
+    ]
+  },
+  {
+    "id": "docio-docx-list-from-style",
+    "what": "Word 列表编号挂在样式上时被忽略（只剩段落级编号）",
+    "file": "skills/_lib/office_text.py",
+    "find": "                num_id = st['numId']",
+    "replace": "                pass",
+    "cwd": "packages/server",
+    "tests": [
+      "src/tools/__tests__/docx.test.ts",
+      "src/tools/__tests__/file-read.test.ts"
+    ],
+    "mustRed": [
+      "docx_read 读真 Word 样本"
+    ]
+  },
+  {
+    "id": "docio-docx-numbering-override",
+    "what": "列表实例改的起始号（从 3 开始数）被忽略",
+    "file": "skills/_lib/office_text.py",
+    "find": "                start = (num.get('overrides') or {}).get(ilvl, info['start'])",
+    "replace": "                start = info['start']",
+    "cwd": "packages/server",
+    "tests": [
+      "src/tools/__tests__/docx.test.ts",
+      "src/tools/__tests__/file-read.test.ts"
+    ],
+    "mustRed": [
+      "docx_read 读真 Word 样本",
+      "Word：标题层级、多级列表"
+    ]
+  },
+  {
+    "id": "docio-docx-gridspan",
+    "what": "Word 表格里跨列的单元格被当成单列，后面的列全部错位",
+    "file": "skills/_lib/office_text.py",
+    "find": "                        span = int(gs.get(w('val')))",
+    "replace": "                        span = 1",
+    "cwd": "packages/server",
+    "tests": [
+      "src/tools/__tests__/docx.test.ts",
+      "src/tools/__tests__/file-read.test.ts"
+    ],
+    "mustRed": [
+      "docx_read 读真 Word 样本",
+      "Word：标题层级、多级列表"
+    ]
+  },
+  {
+    "id": "docio-docx-comment-anchor",
+    "what": "批注锚定的原文丢了，只剩批注内容",
+    "file": "skills/_lib/office_text.py",
+    "find": "            elif el.tag == w('t') and open_ids:",
+    "replace": "            elif False:",
+    "cwd": "packages/server",
+    "tests": [
+      "src/tools/__tests__/docx.test.ts",
+      "src/tools/__tests__/file-read.test.ts"
+    ],
+    "mustRed": [
+      "docx_read 读真 Word 样本",
+      "Word：标题层级、多级列表"
+    ]
+  },
+  {
+    "id": "docio-docx-code-indent",
+    "what": "读 Word 代码块时把缩进去掉了",
+    "file": "skills/_lib/office_text.py",
+    "find": "                    code_lines.append(self.inline_text(el).rstrip())",
+    "replace": "                    code_lines.append(self.inline_text(el).strip())",
+    "cwd": "packages/server",
+    "tests": [
+      "src/tools/__tests__/docx.test.ts"
+    ],
+    "mustRed": [
+      "Markdown 写成带样式表"
+    ]
+  },
+  {
+    "id": "docio-docx-image-placeholder",
+    "what": "图片文件缺失时静默跳过，不告诉模型",
+    "file": "skills/_lib/office_text.py",
+    "find": "            return self.run('[图片缺失：%s]' % src)",
+    "replace": "            return ''",
+    "cwd": "packages/server",
+    "tests": [
+      "src/tools/__tests__/docx.test.ts"
+    ],
+    "mustRed": [
+      "图片：工作区里的相对路径图片"
+    ]
+  },
+  {
+    "id": "docio-docx-write-styles-part",
+    "what": "写 Word 时不带样式表（标题样式引用一个不存在的样式）",
+    "file": "skills/_lib/office_text.py",
+    "find": "            z.writestr('word/styles.xml', self.styles_xml())",
+    "replace": "",
+    "cwd": "packages/server",
+    "tests": [
+      "src/tools/__tests__/docx.test.ts"
+    ],
+    "mustRed": [
+      "Markdown 写成带样式表"
+    ]
+  },
+  {
+    "id": "docio-docx-write-numbering-part",
+    "what": "写 Word 时不带编号定义（列表全是没有符号的段落）",
+    "file": "skills/_lib/office_text.py",
+    "find": "            z.writestr('word/numbering.xml', self.numbering_xml())",
+    "replace": "",
+    "cwd": "packages/server",
+    "tests": [
+      "src/tools/__tests__/docx.test.ts"
+    ],
+    "mustRed": [
+      "Markdown 写成带样式表"
+    ]
+  },
+  {
+    "id": "docio-docx-write-header-bold",
+    "what": "写 Word 时表头不加粗",
+    "file": "skills/_lib/office_text.py",
+    "find": "                runs = self.runs(tokens, bold=(r_idx == 0))",
+    "replace": "                runs = self.runs(tokens, bold=False)",
+    "cwd": "packages/server",
+    "tests": [
+      "src/tools/__tests__/docx.test.ts"
+    ],
+    "mustRed": [
+      "Markdown 写成带样式表"
+    ]
+  },
+  {
+    "id": "docio-docx-write-bold-run",
+    "what": "写 Word 时加粗记号被吃掉但没加到加粗属性上",
+    "file": "skills/_lib/office_text.py",
+    "find": "                out.append(self.runs(tok[1], True, italic, strike, link))",
+    "replace": "                out.append(self.runs(tok[1], bold, italic, strike, link))",
+    "cwd": "packages/server",
+    "tests": [
+      "src/tools/__tests__/docx.test.ts"
+    ],
+    "mustRed": [
+      "Markdown 写成带样式表"
+    ]
+  },
+  {
+    "id": "docio-docx-write-empty-para",
+    "what": "写 Word 时每个段落后面多塞一个空段落（旧实现的毛病）",
+    "file": "skills/_lib/office_text.py",
+    "find": "                out.append(self.para(self.runs(b['inl']), extra_ppr=self._body_indent(b['inl'])))",
+    "replace": "                out.append(self.para(self.runs(b['inl']), extra_ppr=self._body_indent(b['inl'])) + '<w:p/>')",
+    "cwd": "packages/server",
+    "tests": [
+      "src/tools/__tests__/docx.test.ts"
+    ],
+    "mustRed": [
+      "Markdown 写成带样式表"
+    ]
+  },
+  {
+    "id": "docio-docx-write-list-shared-instance",
+    "what": "写 Word 时两个独立的有序列表共用一个编号实例，第二个列表接着上一个的号数",
+    "file": "skills/_lib/office_text.py",
+    "find": "        num_id = self.next_num",
+    "replace": "        num_id = 3",
+    "cwd": "packages/server",
+    "tests": [
+      "src/tools/__tests__/docx.test.ts"
+    ],
+    "mustRed": [
+      "Markdown 写成带样式表"
+    ]
+  },
+  {
+    "id": "docio-xlsx-date",
+    "what": "Excel 日期不按格式还原，读出来是序列数",
+    "file": "skills/_lib/office_text.py",
+    "find": "                        value = _excel_date(text, date_1904)",
+    "replace": "                        value = text",
+    "cwd": "packages/server",
+    "tests": [
+      "src/tools/__tests__/file-read.test.ts"
+    ],
+    "mustRed": [
+      "每张 sheet 一张表"
+    ]
+  },
+  {
+    "id": "docio-xlsx-formula",
+    "what": "Excel 公式文本被丢掉，只剩缓存值",
+    "file": "skills/_lib/office_text.py",
+    "find": "                    cell = ('=' + ftext + (' → ' + cell if cell else '')) if ftext else cell",
+    "replace": "                    cell = cell",
+    "cwd": "packages/server",
+    "tests": [
+      "src/tools/__tests__/file-read.test.ts"
+    ],
+    "mustRed": [
+      "每张 sheet 一张表"
+    ]
+  },
+  {
+    "id": "docio-xlsx-hidden-mark",
+    "what": "Excel 隐藏 sheet 不标出",
+    "file": "skills/_lib/office_text.py",
+    "find": "        if sh['state'] not in ('visible', ''):\n            title += '（隐藏）'",
+    "replace": "        pass",
+    "cwd": "packages/server",
+    "tests": [
+      "src/tools/__tests__/file-read.test.ts"
+    ],
+    "mustRed": [
+      "每张 sheet 一张表"
+    ]
+  },
+  {
+    "id": "docio-zip-entry",
+    "what": "压缩包成员读出来是空的",
+    "file": "skills/_lib/office_text.py",
+    "find": "        data = z.read(info)",
+    "replace": "        data = b''",
+    "cwd": "packages/server",
+    "tests": [
+      "src/tools/__tests__/file-read.test.ts"
+    ],
+    "mustRed": [
+      "默认列目录并指出可读成员"
+    ]
+  },
+  {
+    "id": "docio-decode-gb18030",
+    "what": "编码识别不再尝试 GB18030：GBK 中文读成乱码",
+    "file": "skills/_lib/office_text.py",
+    "find": "    for enc in ('gb18030', 'big5'):",
+    "replace": "    for enc in ('big5',):",
+    "cwd": "packages/server",
+    "tests": [
+      "src/tools/__tests__/file-read.test.ts"
+    ],
+    "mustRed": [
+      "GBK 文本与 CSV 不再乱码"
+    ]
+  },
+  {
+    "id": "docio-pptx-notes",
+    "what": "PPT 备注不读",
+    "file": "skills/_lib/office_text.py",
+    "find": "        parts.append(heading + '\\n\\n' + body + ('\\n\\n备注：' + notes if notes else ''))",
+    "replace": "        parts.append(heading + '\\n\\n' + body)",
+    "cwd": "packages/server",
+    "tests": [
+      "src/tools/__tests__/file-read.test.ts"
+    ],
+    "mustRed": [
+      "每页一节"
+    ]
+  },
+  {
+    "id": "docio-pptx-bullets",
+    "what": "PPT 的项目符号不读",
+    "file": "skills/_lib/office_text.py",
+    "find": "        lines.append(('- ' if is_bullet else '') + text)",
+    "replace": "        lines.append(text)",
+    "cwd": "packages/server",
+    "tests": [
+      "src/tools/__tests__/file-read.test.ts"
+    ],
+    "mustRed": [
+      "每页一节"
+    ]
+  },
+  {
+    "id": "docio-pdf-pages",
+    "what": "PDF 页数估不出来就不编：改成永远报 0",
+    "file": "skills/_lib/office_text.py",
+    "find": "        est_pages = len(re.findall(rb'/Type\\s*/Page(?![A-Za-z0-9])', data))",
+    "replace": "        est_pages = 0",
+    "cwd": "packages/server",
+    "tests": [
+      "src/tools/__tests__/file-read.test.ts"
+    ],
+    "mustRed": [
+      "没有解析库（或被关掉）时如实说明"
+    ]
+  },
+  {
+    "id": "docio-fake-ext-note",
+    "what": "扩展名是 .docx 但内容是文本时，不再提示扩展名不对",
+    "file": "skills/_lib/office_text.py",
+    "find": "        notes.append('扩展名是 %s，但内容不是这种文件（多半是改了扩展名的文本）。按文本读出：' % ext)",
+    "replace": "        pass",
+    "cwd": "packages/server",
+    "tests": [
+      "src/tools/__tests__/file-read.test.ts"
+    ],
+    "mustRed": [
+      "扩展名是 .docx 但内容是文本"
+    ]
+  },
+  {
+    "id": "docio-fs-read-pdf-magic",
+    "what": "fs_read 不再按魔数认 PDF：未压缩的 PDF 被当文本读出一堆语法",
+    "file": "packages/server/src/tools/builtin/fs.ts",
+    "find": "  if (head.length >= 4 && head[0] === 0x25 && head[1] === 0x50 && head[2] === 0x44 && head[3] === 0x46) return 'pdf';",
+    "replace": "",
+    "cwd": "packages/server",
+    "tests": [
+      "src/tools/__tests__/fs-tools.test.ts"
+    ],
+    "mustRed": [
+      "fs_read 按文件魔数识别"
+    ]
+  },
+  {
+    "id": "docio-fs-read-utf16-bom",
+    "what": "fs_read 把 UTF-16 文本当二进制（ASCII 后面跟 NUL）",
+    "file": "packages/server/src/tools/builtin/fs.ts",
+    "find": "  if (utf32Bom || utf16Bom) return null;",
+    "replace": "",
+    "cwd": "packages/server",
+    "tests": [
+      "src/tools/__tests__/fs-tools.test.ts"
+    ],
+    "mustRed": [
+      "fs_read 编码识别"
+    ]
+  },
+  {
+    "id": "docio-fs-read-gbk-fallback",
+    "what": "fs_read 不再尝试 GB18030：GBK 中文读成乱码",
+    "file": "packages/server/src/tools/builtin/fs.ts",
+    "find": "  for (const enc of ['gb18030', 'big5']) {",
+    "replace": "  for (const enc of []) {",
+    "cwd": "packages/server",
+    "tests": [
+      "src/tools/__tests__/fs-tools.test.ts"
+    ],
+    "mustRed": [
+      "fs_read 编码识别"
+    ]
+  },
+  {
+    "id": "docio-fs-read-fake-ext-note",
+    "what": "fs_read 读到改了扩展名的文本时不再提示",
+    "file": "packages/server/src/tools/builtin/fs.ts",
+    "find": "      ? `扩展名是 ${extname(r.absPath)}，但内容是文本（多半是改了扩展名），按文本读出`",
+    "replace": "      ? undefined",
+    "cwd": "packages/server",
+    "tests": [
+      "src/tools/__tests__/fs-tools.test.ts"
+    ],
+    "mustRed": [
+      "fs_read 扩展名像二进制但内容是文本"
+    ]
+  },
+  {
+    "id": "docio-fs-write-guard",
+    "what": "fs_write 不再拦二进制文档扩展名：假 .docx / .pdf / .xlsx 又能写出来了",
+    "file": "packages/server/src/tools/builtin/fs.ts",
+    "find": "    if (WRITE_BLOCKED_EXTS.has(outExt)) {",
+    "replace": "    if (false) {",
+    "cwd": "packages/server",
+    "tests": [
+      "src/tools/__tests__/fs-tools.test.ts"
+    ],
+    "mustRed": [
+      "fs_write 拒绝二进制文档扩展名"
+    ]
+  },
+  {
+    "id": "docio-fs-write-guard-xlsx-hint",
+    "what": "拦 .xlsx 时不再告诉模型改写成 CSV",
+    "file": "packages/server/src/tools/builtin/fs.ts",
+    "find": "  if (ext === '.xlsx' || ext === '.xlsm') return `fs_write 只能写 UTF-8 文本，写不出 ${label}（写进去的会是一个改了扩展名的文本文件，打不开）。生成 Excel 请用 xlsx_write（输入 Markdown 表格或 JSON）；只要纯文本表格就写 CSV（给 Excel 用户用 csv_write，给程序读用 fs_write，扩展名 .csv）`;",
+    "replace": "  if (ext === '.xlsx' || ext === '.xlsm') return `fs_write 只能写 UTF-8 文本，写不出 ${label}`;",
+    "cwd": "packages/server",
+    "tests": [
+      "src/tools/__tests__/fs-tools.test.ts"
+    ],
+    "mustRed": [
+      "fs_write 拒绝二进制文档扩展名"
+    ]
+  },
+  {
+    "id": "docio-fs-edit-binary-guard",
+    "what": "fs_edit 不再拦二进制文件：按文本替换会把文件改坏",
+    "file": "packages/server/src/tools/builtin/fs.ts",
+    "find": "    if (kind) return toolError('BAD_INPUT', `fs_edit 只能改文本文件；这是${KIND_LABEL[kind] ?? '二进制文件'}，改它会弄坏文件。请改源文件后重新生成`);",
+    "replace": "",
+    "cwd": "packages/server",
+    "tests": [
+      "src/tools/__tests__/fs-tools.test.ts"
+    ],
+    "mustRed": [
+      "fs_edit 拒绝二进制文件"
+    ]
+  },
+  {
+    "id": "docio-fact-gate-read-tools",
+    "what": "「改文件前先读过」的检查不认 file_read：用它读完再改会被拦",
+    "file": "packages/server/src/kernel/fact-gate.ts",
+    "find": "const READ_TOOLS = new Set(['fs_read', 'docx_read', 'file_read']);",
+    "replace": "const READ_TOOLS = new Set(['fs_read', 'docx_read']);",
+    "cwd": "packages/server",
+    "tests": [
+      "src/kernel/__tests__/gates.test.ts"
+    ],
+    "mustRed": [
+      "file_read 读过也算数"
+    ]
+  },
+  {
+    "id": "docio-fact-gate-pdf-not-read",
+    "what": "file_read 读 PDF 只拿到一句说明也算「读过内容」",
+    "file": "packages/server/src/kernel/fact-gate.ts",
+    "find": "        const parsedKind = data.kind === undefined || PARSED_KINDS.has(String(data.kind));",
+    "replace": "        const parsedKind = true;",
+    "cwd": "packages/server",
+    "tests": [
+      "src/kernel/__tests__/gates.test.ts"
+    ],
+    "mustRed": [
+      "file_read 读过也算数"
+    ]
+  },
+  {
+    "id": "docio-fact-gate-reader-hint",
+    "what": "拦 Excel 覆盖时让模型用 fs_read 去读（fs_read 读不了 Excel，会原地打转）",
+    "file": "packages/server/src/kernel/fact-gate.ts",
+    "find": "        : /\\.(xlsx|xlsm|pptx|zip)$/.test(lower) ? 'file_read'",
+    "replace": "        : /\\.(xlsx|xlsm|pptx|zip)$/.test(lower) ? 'fs_read'",
+    "cwd": "packages/server",
+    "tests": [
+      "src/kernel/__tests__/gates.test.ts"
+    ],
+    "mustRed": [
+      "file_read 读过也算数"
+    ]
+  },
+  {
+    "id": "docio-file-read-size-cap",
+    "what": "file_read 不再拦超过 50MB 的文件",
+    "file": "packages/server/src/tools/builtin/file-read.ts",
+    "find": "    if (size > MAX_FILE_BYTES) {",
+    "replace": "    if (false) {",
+    "cwd": "packages/server",
+    "tests": [
+      "src/tools/__tests__/file-read.test.ts"
+    ],
+    "mustRed": [
+      "超过 50MB → FILE_TOO_LARGE"
+    ]
+  },
+  {
+    "id": "docio-file-read-sheet-option",
+    "what": "file_read 的 sheet 参数失效：想只读一张表却读了全部",
+    "file": "packages/server/src/tools/builtin/file-read.ts",
+    "find": "    if (str(input?.sheet) !== undefined) options.sheet = str(input?.sheet);",
+    "replace": "",
+    "cwd": "packages/server",
+    "tests": [
+      "src/tools/__tests__/file-read.test.ts"
+    ],
+    "mustRed": [
+      "sheet 参数只读一张"
+    ]
+  },
+  {
+    "id": "docio-compose-notes-in-text",
+    "what": "拼给模型的全文只剩提示，正文没了",
+    "file": "packages/server/src/tools/builtin/office-helper.ts",
+    "find": "  if (!markdown.trim()) return notes.join('\\n');",
+    "replace": "  return notes.join('\\n');",
+    "cwd": "packages/server",
+    "tests": [
+      "src/tools/__tests__/file-read.test.ts"
+    ],
+    "mustRed": [
+      "默认列目录并指出可读成员"
+    ]
+  },
+  {
+    "id": "docio-preview-office-exts",
+    "what": "预览接口不再提取 Excel / PPT / 压缩包的内容（又回到「二进制」）",
+    "file": "packages/server/src/api/workspace-file.routes.ts",
+    "find": "const OFFICE_PREVIEW_EXTS = new Set(['docx', 'xlsx', 'xlsm', 'pptx', 'zip']);",
+    "replace": "const OFFICE_PREVIEW_EXTS = new Set(['docx']);",
+    "cwd": "packages/server",
+    "tests": [
+      "src/api/__tests__/workspace-file-preview.test.ts"
+    ],
+    "mustRed": [
+      "Excel / PPT / 压缩包预览走提取通道"
+    ]
+  },
+  {
+    "id": "docio-preview-gbk-truncated",
+    "what": "预览只读开头一段时把 GBK 当 UTF-8 乱解",
+    "file": "packages/server/src/api/workspace-file.routes.ts",
+    "find": "      if (!bad || (bad.length === 1 && loose.endsWith('\\uFFFD'))) {",
+    "replace": "      if (true) {",
+    "cwd": "packages/server",
+    "tests": [
+      "src/api/__tests__/workspace-file-preview.test.ts"
+    ],
+    "mustRed": [
+      "GBK 大文件只读开头一段时也按 GBK 解"
+    ]
+  },
+  {
+    "id": "docio-alias-excel-read",
+    "what": "模型写 excel_read 时不再纠正到 file_read",
+    "file": "packages/server/src/tools/alias.ts",
+    "find": "  excel_read: 'file_read',",
+    "replace": "",
+    "cwd": "packages/server",
+    "tests": [
+      "src/tools/__tests__/alias.test.ts"
+    ],
+    "mustRed": [
+      "模型按格式瞎猜的读取名"
+    ]
+  },
+  {
+    "id": "docio-registry-file-read",
+    "what": "默认工具表里没有注册 file_read",
+    "file": "packages/server/src/tools/registry.ts",
+    "find": "    registry.register(fileReadTool); // 读资料的统一入口：与 fs 工具同进退（没绑定工作区就不提供）",
+    "replace": "",
+    "cwd": "packages/server",
+    "tests": [
+      "src/tools/__tests__/registry.test.ts"
+    ],
+    "mustRed": [
+      "createDefaultToolRegistry：内置"
+    ]
+  },
+  {
+    "id": "docio-pdf-backend-order",
+    "what": "一个 PDF 解析库都不去导入：装了库也读不出文字",
+    "file": "skills/_lib/office_text.py",
+    "find": "    order = ['pymupdf', 'pypdf'] if forced not in ('pypdf', 'pymupdf') else [forced]",
+    "replace": "    order = []",
+    "cwd": "packages/server",
+    "tests": [
+      "src/tools/__tests__/file-read.test.ts",
+      "src/tools/__tests__/fetch-block-notes.test.ts"
+    ],
+    "mustRed": [
+      "文字层按页提取",
+      "PDF：整份取回、在内存里提取文字层"
+    ]
+  },
+  {
+    "id": "docio-pdf-pages-cap",
+    "what": "每次读的页数上限从 50 变成 1：多出来的页不读也不说",
+    "file": "skills/_lib/office_text.py",
+    "find": "PDF_MAX_PAGES_PER_CALL = 50",
+    "replace": "PDF_MAX_PAGES_PER_CALL = 1",
+    "cwd": "packages/server",
+    "tests": [
+      "src/tools/__tests__/file-read.test.ts",
+      "src/tools/__tests__/fetch-block-notes.test.ts"
+    ],
+    "mustRed": [
+      "文字层按页提取",
+      "PDF：整份取回、在内存里提取文字层"
+    ]
+  },
+  {
+    "id": "docio-pdf-scanned-note",
+    "what": "没有文字的页（扫描件 / 纯图片）不再说明",
+    "file": "skills/_lib/office_text.py",
+    "find": "        notes.append('第 %s 页几乎没有文字，多半是扫描件或纯图片（没有文字层），读不出来；要其中的内容需要模型看图或文字版。' % shown)",
+    "replace": "        pass",
+    "cwd": "packages/server",
+    "tests": [
+      "src/tools/__tests__/file-read.test.ts",
+      "src/tools/__tests__/fetch-block-notes.test.ts"
+    ],
+    "mustRed": [
+      "文字层按页提取",
+      "PDF：整份取回、在内存里提取文字层"
+    ]
+  },
+  {
+    "id": "docio-pdf-no-lib-hint",
+    "what": "没有解析库时不再给补装的办法",
+    "file": "skills/_lib/office_text.py",
+    "find": "        notes.append('随仓库带的 pypdf 应该在 skills/_lib/vendor 里，请确认它还在；或者 pip install pypdf（纯 Python）。扫描件没有文字层，有库也要靠看图或 OCR。')",
+    "replace": "        pass",
+    "cwd": "packages/server",
+    "tests": [
+      "src/tools/__tests__/file-read.test.ts"
+    ],
+    "mustRed": [
+      "没有解析库（或被关掉）时如实说明"
+    ]
+  },
+  {
+    "id": "docio-pdf-pages-param",
+    "what": "pages 参数被忽略：只想读一页却读了全部",
+    "file": "skills/_lib/office_text.py",
+    "find": "    if spec in (None, '', 'all', '*'):",
+    "replace": "    if True:",
+    "cwd": "packages/server",
+    "tests": [
+      "src/tools/__tests__/file-read.test.ts"
+    ],
+    "mustRed": [
+      "文字层按页提取"
+    ]
+  },
+  {
+    "id": "docio-xlsx-cell-number",
+    "what": "看着像数字的格子按文字写：Excel 里不能直接求和",
+    "file": "skills/_lib/office_text.py",
+    "find": "        return (0, None, '<v>%s</v>' % text.replace(',', ''))",
+    "replace": "        return (0, 'inlineStr', '<is><t>%s</t></is>' % esc(text))",
+    "cwd": "packages/server",
+    "tests": [
+      "src/tools/__tests__/xlsx-write.test.ts"
+    ],
+    "mustRed": [
+      "Markdown → .xlsx"
+    ]
+  },
+  {
+    "id": "docio-xlsx-cell-date",
+    "what": "日期按文字写：不是日期格式，排序筛选都不对",
+    "file": "skills/_lib/office_text.py",
+    "find": "                return (2, None, '<v>%d</v>' % days)",
+    "replace": "                return (0, 'inlineStr', '<is><t>%s</t></is>' % esc(text))",
+    "cwd": "packages/server",
+    "tests": [
+      "src/tools/__tests__/xlsx-write.test.ts"
+    ],
+    "mustRed": [
+      "Markdown → .xlsx"
+    ]
+  },
+  {
+    "id": "docio-xlsx-cell-percent",
+    "what": "百分比写成 12.5 而不是 0.125 + 百分比格式",
+    "file": "skills/_lib/office_text.py",
+    "find": "        return (4, None, '<v>%s</v>' % _xlsx_num(float(text[:-1]) / 100))",
+    "replace": "        return (0, None, '<v>%s</v>' % text[:-1])",
+    "cwd": "packages/server",
+    "tests": [
+      "src/tools/__tests__/xlsx-write.test.ts"
+    ],
+    "mustRed": [
+      "Markdown → .xlsx",
+      "读回核对"
+    ]
+  },
+  {
+    "id": "docio-xlsx-leading-zero",
+    "what": "007 这种有前导零的编号被写成数字 7",
+    "file": "skills/_lib/office_text.py",
+    "find": "_INT_RE = re.compile(r'^-?(?:0|[1-9]\\d*)$')",
+    "replace": "_INT_RE = re.compile(r'^-?\\d+$')",
+    "cwd": "packages/server",
+    "tests": [
+      "src/tools/__tests__/xlsx-write.test.ts"
+    ],
+    "mustRed": [
+      "Markdown → .xlsx"
+    ]
+  },
+  {
+    "id": "docio-xlsx-header-style",
+    "what": "表头不加粗不带底色",
+    "file": "skills/_lib/office_text.py",
+    "find": "                    style = 1  # 表头：加粗 + 底色（本来就是日期 / 百分比的格子保留它自己的格式）",
+    "replace": "                    pass",
+    "cwd": "packages/server",
+    "tests": [
+      "src/tools/__tests__/xlsx-write.test.ts"
+    ],
+    "mustRed": [
+      "Markdown → .xlsx"
+    ]
+  },
+  {
+    "id": "docio-xlsx-freeze-header",
+    "what": "首行不再冻结",
+    "file": "skills/_lib/office_text.py",
+    "find": "<pane ySplit=\"1\" topLeftCell=\"A2\" activePane=\"bottomLeft\" state=\"frozen\"/>",
+    "replace": "",
+    "cwd": "packages/server",
+    "tests": [
+      "src/tools/__tests__/xlsx-write.test.ts"
+    ],
+    "mustRed": [
+      "Markdown → .xlsx"
+    ]
+  },
+  {
+    "id": "docio-xlsx-autofilter",
+    "what": "表头不再带自动筛选",
+    "file": "skills/_lib/office_text.py",
+    "find": "        ref = 'A1:%s%d' % (_col_letter(max(n_cols - 1, 0)), len(rows)) if len(rows) >= 2 else ''",
+    "replace": "        ref = ''",
+    "cwd": "packages/server",
+    "tests": [
+      "src/tools/__tests__/xlsx-write.test.ts"
+    ],
+    "mustRed": [
+      "Markdown → .xlsx"
+    ]
+  },
+  {
+    "id": "docio-xlsx-sheet-name-dedupe",
+    "what": "两张表重名时不自动编号（Excel 不允许表名重复，文件会打不开）",
+    "file": "skills/_lib/office_text.py",
+    "find": "    while name.lower() in used:",
+    "replace": "    while False:",
+    "cwd": "packages/server",
+    "tests": [
+      "src/tools/__tests__/xlsx-write.test.ts"
+    ],
+    "mustRed": [
+      "JSON 输入"
+    ]
+  },
+  {
+    "id": "docio-zip-member-dispatch",
+    "what": "压缩包成员一律当二进制：包里的 Word / Excel / PDF 读不了",
+    "file": "skills/_lib/office_text.py",
+    "find": "        res = read_bytes(data, member, options)",
+    "replace": "        res = {'kind': 'binary', 'markdown': '', 'meta': {}, 'notes': ['二进制文件，不解析。']}",
+    "cwd": "packages/server",
+    "tests": [
+      "src/tools/__tests__/file-read.test.ts"
+    ],
+    "mustRed": [
+      "成员是 Word / Excel / PDF 时直接解析",
+      "\"包.zip/成员\" 这种写法也认",
+      "压缩包里的 PDF 成员也按页提取"
+    ]
+  },
+  {
+    "id": "docio-zip-entry-case-insensitive",
+    "what": "成员名大小写 / 目录前缀不敏感的匹配去掉了",
+    "file": "skills/_lib/office_text.py",
+    "find": "            if len(cands) == 1:",
+    "replace": "            if False:",
+    "cwd": "packages/server",
+    "tests": [
+      "src/tools/__tests__/file-read.test.ts"
+    ],
+    "mustRed": [
+      "成员是 Word / Excel / PDF 时直接解析"
+    ]
+  },
+  {
+    "id": "docio-office-raw-part",
+    "what": "Office 文件带 entry 时不再给原始部件（照旧按文档解析）",
+    "file": "skills/_lib/office_text.py",
+    "find": "            if kind in ('docx', 'xlsx', 'pptx') and options.get('entry'):",
+    "replace": "            if False:",
+    "cwd": "packages/server",
+    "tests": [
+      "src/tools/__tests__/file-read.test.ts"
+    ],
+    "mustRed": [
+      "Office 文件带 entry"
+    ]
+  },
+  {
+    "id": "docio-xlsx-maxcols",
+    "what": "列数上限失效：默认也给全部列",
+    "file": "skills/_lib/office_text.py",
+    "find": "        width = min(max(cols.keys(), default=-1) + 1, max_cols)",
+    "replace": "        width = min(max(cols.keys(), default=-1) + 1, 1024)",
+    "cwd": "packages/server",
+    "tests": [
+      "src/tools/__tests__/file-read.test.ts"
+    ],
+    "mustRed": [
+      "列数上限可调",
+      "翻页和放宽列数的参数同样管用"
+    ]
+  },
+  {
+    "id": "docio-xlsx-startrow",
+    "what": "startRow 被忽略：翻页永远从第一行读",
+    "file": "skills/_lib/office_text.py",
+    "find": "        if r_idx < start_row:",
+    "replace": "        if False:",
+    "cwd": "packages/server",
+    "tests": [
+      "src/tools/__tests__/file-read.test.ts"
+    ],
+    "mustRed": [
+      "startRow 从指定行读起",
+      "翻页和放宽列数的参数同样管用"
+    ]
+  },
+  {
+    "id": "docio-csv-startrow",
+    "what": "CSV 的 startRow / maxRows 被忽略",
+    "file": "skills/_lib/office_text.py",
+    "find": "            picked = body[max(0, start - 2):][:limit]",
+    "replace": "            picked = body[:limit]",
+    "cwd": "packages/server",
+    "tests": [
+      "src/tools/__tests__/file-read.test.ts"
+    ],
+    "mustRed": [
+      "CSV 也能用 startRow / maxRows 分段读"
+    ]
+  },
+  {
+    "id": "docio-file-read-virtual-path",
+    "what": "\"包.zip/成员\" 这种路径不再拆成压缩包 + entry",
+    "file": "packages/server/src/tools/builtin/file-read.ts",
+    "find": "      if (outer.ok && existsSync(outer.absPath) && statSync(outer.absPath).isFile()) {",
+    "replace": "      if (false) {",
+    "cwd": "packages/server",
+    "tests": [
+      "src/tools/__tests__/file-read.test.ts"
+    ],
+    "mustRed": [
+      "\"包.zip/成员\" 这种写法也认"
+    ]
+  },
+  {
+    "id": "docio-file-read-clamp",
+    "what": "行列参数不再夹进合法范围（负数 / 超大值原样往下传）",
+    "file": "packages/server/src/tools/builtin/file-read.ts",
+    "find": "  return Math.min(max, Math.max(1, Math.floor(n)));",
+    "replace": "  return n;",
+    "cwd": "packages/server",
+    "tests": [
+      "src/tools/__tests__/file-read.test.ts"
+    ],
+    "mustRed": [
+      "行列参数：没给或不是数就用默认"
+    ]
+  },
+  {
+    "id": "docio-file-read-pdf-options",
+    "what": "file_read 不再把 pages / password 传给解析器",
+    "file": "packages/server/src/tools/builtin/file-read.ts",
+    "find": "    if (str(input?.pages) !== undefined) options.pages = str(input?.pages);",
+    "replace": "",
+    "cwd": "packages/server",
+    "tests": [
+      "src/tools/__tests__/file-read.test.ts"
+    ],
+    "mustRed": [
+      "文字层按页提取"
+    ]
+  },
+  {
+    "id": "docio-http-pdf-collect",
+    "what": "http_fetch 遇到 PDF 只留开头一块就停（不再整份取回）",
+    "file": "packages/server/src/tools/builtin/http.ts",
+    "find": "        if (isPdfBody(chunks[0], contentType)) {",
+    "replace": "        if (false) {",
+    "cwd": "packages/server",
+    "tests": [
+      "src/tools/__tests__/fetch-block-notes.test.ts"
+    ],
+    "mustRed": [
+      "PDF：整份取回、在内存里提取文字层"
+    ]
+  },
+  {
+    "id": "docio-http-pdf-extract",
+    "what": "http_fetch 取回 PDF 后不提取文字层",
+    "file": "packages/server/src/tools/builtin/http.ts",
+    "find": "      if (pdf && page.bytes && page.bytes.length > 0) {",
+    "replace": "        if (false) {",
+    "cwd": "packages/server",
+    "tests": [
+      "src/tools/__tests__/fetch-block-notes.test.ts"
+    ],
+    "mustRed": [
+      "PDF：整份取回、在内存里提取文字层",
+      "PDF 残缺、解析不了"
+    ]
+  },
+  {
+    "id": "docio-http-pdf-pages",
+    "what": "http_fetch 的 pages 参数不往下传",
+    "file": "packages/server/src/tools/builtin/http.ts",
+    "find": "        const pages = typeof input?.pages === 'string' && input.pages.trim() ? input.pages.trim() : undefined;",
+    "replace": "        const pages = undefined;",
+    "cwd": "packages/server",
+    "tests": [
+      "src/tools/__tests__/fetch-block-notes.test.ts"
+    ],
+    "mustRed": [
+      "PDF：整份取回、在内存里提取文字层"
+    ]
+  },
+  {
+    "id": "docio-xlsx-tool-ext-guard",
+    "what": "xlsx_write 不再检查输出路径是不是 .xlsx",
+    "file": "packages/server/src/tools/builtin/xlsx.ts",
+    "find": "    if (!path.toLowerCase().endsWith('.xlsx')) {",
+    "replace": "    if (false) {",
+    "cwd": "packages/server",
+    "tests": [
+      "src/tools/__tests__/xlsx-write.test.ts"
+    ],
+    "mustRed": [
+      "输入不对"
+    ]
+  },
+  {
+    "id": "docio-run-engine-readonly-xlsx",
+    "what": "只读工作区也把 xlsx_write 提供给模型",
+    "file": "packages/server/src/kernel/run-engine.ts",
+    "find": "      if (!t.name.startsWith('fs_') && t.name !== 'shell_run' && t.name !== 'docx_write' && t.name !== 'xlsx_write' && t.name !== 'csv_write' && t.name !== 'pptx_write' && t.name !== 'pdf_write') return true;",
+    "replace": "      if (!t.name.startsWith('fs_') && t.name !== 'shell_run' && t.name !== 'docx_write' && t.name !== 'csv_write' && t.name !== 'pptx_write' && t.name !== 'pdf_write') return true;",
+    "cwd": "packages/server",
+    "tests": [
+      "src/kernel/__tests__/run-workspace-approval.test.ts"
+    ],
+    "mustRed": [
+      "readonly 档：xlsx_write 不在工具集"
+    ]
+  },
+  {
+    "id": "docio-alias-xlsx-write",
+    "what": "模型写 write_excel 时不再纠正到 xlsx_write",
+    "file": "packages/server/src/tools/alias.ts",
+    "find": "  write_excel: 'xlsx_write',",
+    "replace": "",
+    "cwd": "packages/server",
+    "tests": [
+      "src/tools/__tests__/alias.test.ts"
+    ],
+    "mustRed": [
+      "写表格的常见写法"
+    ]
+  },
+  {
+    "id": "docio-csv-insight-utf8-always",
+    "what": "csv-insight 又变回一律按 UTF-8 读：GBK 的 CSV 读成空表",
+    "file": "skills/csv-insight/scripts/main.mjs",
+    "find": "  if (utf8 !== null) return { text: utf8, encoding: bom ? 'utf-8 (BOM)' : 'utf-8', bad: 0 };",
+    "replace": "  if (utf8 !== null || true) return { text: utf8 ?? '', encoding: 'utf-8', bad: 0 };",
+    "cwd": "packages/server",
+    "tests": [
+      "src/skill-runtime/__tests__/csv-insight-script.test.ts"
+    ],
+    "mustRed": [
+      "GBK 保存的 CSV"
+    ]
+  },
+  {
+    "id": "docio-csv-insight-cjk-check",
+    "what": "GB18030 / Big5 解出来后不再按中文字符占比确认",
+    "file": "skills/csv-insight/scripts/main.mjs",
+    "find": "    if (nonAscii === 0 || cjk / nonAscii >= 0.3) return { text, encoding: enc, bad: 0 };",
+    "replace": "    if (enc === 'big5') return { text, encoding: enc, bad: 0 };",
+    "cwd": "packages/server",
+    "tests": [
+      "src/skill-runtime/__tests__/csv-insight-script.test.ts"
+    ],
+    "mustRed": [
+      "GBK 保存的 CSV"
+    ]
+  },
+  {
+    "id": "docio-doctor-doclibs-ok",
+    "what": "库装了自检也不报通过",
+    "file": "packages/server/src/cli/doctor.ts",
+    "find": "  const names = [rt.fitz && 'PyMuPDF', rt.pypdfBundled ? 'pypdf（随仓库带）' : (rt.pypdf ? 'pypdf' : null)].filter(Boolean) as string[];",
+    "replace": "  const names: string[] = [];",
+    "cwd": "packages/server",
+    "tests": [
+      "src/cli/__tests__/doctor-doclibs.test.ts"
+    ],
+    "mustRed": [
+      "本机也装了库：都写出来",
+      "只靠随仓库带的 pypdf"
+    ]
+  },
+  {
+    "id": "docio-xlsx-write-formula",
+    "what": "公式被当成文字写进去，Excel 不会计算",
+    "file": "skills/_lib/office_text.py",
+    "find": "        return (0, None, '<f>%s</f>' % esc(text[1:]))",
+    "replace": "        return (0, 'inlineStr', '<is><t>%s</t></is>' % esc(text))",
+    "cwd": "packages/server",
+    "tests": [
+      "src/tools/__tests__/xlsx-write.test.ts"
+    ],
+    "mustRed": [
+      "Markdown → .xlsx"
+    ]
+  },
+  {
+    "id": "docio-csv-bom",
+    "what": "给 Excel 用户的 CSV 不再带 BOM：Excel 双击打开中文乱码",
+    "file": "skills/_lib/office_text.py",
+    "find": "    with open(path, 'w', encoding='utf-8-sig', newline='') as f:",
+    "replace": "    with open(path, 'w', encoding='utf-8', newline='') as f:",
+    "cwd": "packages/server",
+    "tests": [
+      "src/tools/__tests__/csv-write.test.ts",
+      "src/kernel/__tests__/run-workspace-approval.test.ts"
+    ],
+    "mustRed": [
+      "UTF-8 带 BOM、CRLF 换行",
+      "csv_write 也按档位走"
+    ]
+  },
+  {
+    "id": "docio-csv-crlf",
+    "what": "CSV 换行从 CRLF 变成 LF",
+    "file": "skills/_lib/office_text.py",
+    "find": "        writer = _csv.writer(f, delimiter=delimiter, lineterminator='\\r\\n', quoting=_csv.QUOTE_MINIMAL)",
+    "replace": "        writer = _csv.writer(f, delimiter=delimiter, lineterminator='\\n', quoting=_csv.QUOTE_MINIMAL)",
+    "cwd": "packages/server",
+    "tests": [
+      "src/tools/__tests__/csv-write.test.ts"
+    ],
+    "mustRed": [
+      "UTF-8 带 BOM、CRLF 换行"
+    ]
+  },
+  {
+    "id": "docio-csv-quoting",
+    "what": "含逗号 / 引号 / 换行的字段不再加引号：Excel 读出来字段会错位",
+    "file": "skills/_lib/office_text.py",
+    "find": "        writer = _csv.writer(f, delimiter=delimiter, lineterminator='\\r\\n', quoting=_csv.QUOTE_MINIMAL)",
+    "replace": "        writer = _csv.writer(f, delimiter=delimiter, lineterminator='\\r\\n', quoting=_csv.QUOTE_NONE, escapechar='\\\\')",
+    "cwd": "packages/server",
+    "tests": [
+      "src/tools/__tests__/csv-write.test.ts"
+    ],
+    "mustRed": [
+      "UTF-8 带 BOM、CRLF 换行"
+    ]
+  },
+  {
+    "id": "docio-csv-skipped-note",
+    "what": "多张表时不再说明还有几张没写",
+    "file": "skills/_lib/office_text.py",
+    "find": "            'sheetsGiven': len(sheets), 'sheetsSkipped': len(sheets) - 1, 'bom': True, 'lineEnding': 'CRLF'}",
+    "replace": "            'sheetsGiven': len(sheets), 'sheetsSkipped': 0, 'bom': True, 'lineEnding': 'CRLF'}",
+    "cwd": "packages/server",
+    "tests": [
+      "src/tools/__tests__/csv-write.test.ts"
+    ],
+    "mustRed": [
+      "给了多张表只写第一张"
+    ]
+  },
+  {
+    "id": "docio-legacy-header-check",
+    "what": "老版 Office 文件头不合规也拿去转换（办公软件会把它当纯文本转出乱字）",
+    "file": "skills/_lib/office_text.py",
+    "find": "    if not _cfb_header_ok(head):",
+    "replace": "    if False:",
+    "cwd": "packages/server",
+    "tests": [
+      "src/tools/__tests__/file-read.test.ts"
+    ],
+    "mustRed": [
+      "只有文件头、结构不合规的假老格式"
+    ]
+  },
+  {
+    "id": "docio-legacy-garbage-check",
+    "what": "转出来的是空文档或乱码也当成读到了",
+    "file": "skills/_lib/office_text.py",
+    "find": "        if not has_content or _looks_like_binary_garbage(res.get('markdown') or ''):",
+    "replace": "        if not has_content:",
+    "cwd": "packages/server",
+    "tests": [
+      "src/tools/__tests__/file-read.test.ts"
+    ],
+    "mustRed": [
+      "文件头合规、后面没有内容的假老格式"
+    ]
+  },
+  {
+    "id": "docio-legacy-converted-note",
+    "what": "转换后不再说明这是老格式转出来的",
+    "file": "skills/_lib/office_text.py",
+    "find": "        res['notes'] = ['这是老版 %s 格式（%s），已用办公软件转成 .%s 后读取。' % (LEGACY_LABEL[target], ext, target)] + res.get('notes', [])",
+    "replace": "        res['notes'] = res.get('notes', [])",
+    "cwd": "packages/server",
+    "tests": [
+      "src/tools/__tests__/file-read.test.ts"
+    ],
+    "mustRed": [
+      "真的老版 .doc"
+    ]
+  },
+  {
+    "id": "docio-legacy-no-converter-note",
+    "what": "没有办公软件时不说怎么补",
+    "file": "skills/_lib/office_text.py",
+    "find": "            '这是老版 %s 文档（%s），本机没找到能转换它的办公软件，读不了。' % (LEGACY_LABEL[target], ext),",
+    "replace": "            '读不了。',",
+    "cwd": "packages/server",
+    "tests": [
+      "src/tools/__tests__/file-read.test.ts"
+    ],
+    "mustRed": [
+      "文件头合规、但关掉了转换"
+    ]
+  },
+  {
+    "id": "docio-zip-nested-part",
+    "what": "包里的 Office 文件不能再往里看一层部件，包里套的包读不了成员",
+    "file": "skills/_lib/office_text.py",
+    "find": "        if inner and _bytes_kind(data) in ('docx', 'xlsx', 'pptx', 'zip'):",
+    "replace": "        if False:",
+    "cwd": "packages/server",
+    "tests": [
+      "src/tools/__tests__/file-read.test.ts"
+    ],
+    "mustRed": [
+      "包里的 Excel 还能再往里看一层部件"
+    ]
+  },
+  {
+    "id": "docio-zip-member-path-split",
+    "what": "\"成员/里面路径\"不再拆开：整串当成员名去找",
+    "file": "skills/_lib/office_text.py",
+    "find": "            if entry[:cut] in names:",
+    "replace": "            if False:",
+    "cwd": "packages/server",
+    "tests": [
+      "src/tools/__tests__/file-read.test.ts"
+    ],
+    "mustRed": [
+      "包里的 Excel 还能再往里看一层部件"
+    ]
+  },
+  {
+    "id": "docio-file-read-archive-entry-merge",
+    "what": "path 给成员、entry 给部件时不再合并：会报找不到文件",
+    "file": "packages/server/src/tools/builtin/file-read.ts",
+    "find": "        input = { ...input, entry: given ? `${archive[1]}/${given}` : archive[1] };",
+    "replace": "        input = { ...input, entry: archive[1] };",
+    "cwd": "packages/server",
+    "tests": [
+      "src/tools/__tests__/file-read.test.ts"
+    ],
+    "mustRed": [
+      "包里的 Excel 还能再往里看一层部件"
+    ]
+  },
+  {
+    "id": "docio-csv-tool-ext-guard",
+    "what": "csv_write 不再检查输出路径是不是 .csv / .tsv",
+    "file": "packages/server/src/tools/builtin/csv.ts",
+    "find": "    if (!/\\.(csv|tsv)$/i.test(path)) {",
+    "replace": "    if (false) {",
+    "cwd": "packages/server",
+    "tests": [
+      "src/tools/__tests__/csv-write.test.ts"
+    ],
+    "mustRed": [
+      "输入不对"
+    ]
+  },
+  {
+    "id": "docio-csv-readonly",
+    "what": "只读工作区也把 csv_write 提供给模型",
+    "file": "packages/server/src/kernel/run-engine.ts",
+    "find": "t.name !== 'docx_write' && t.name !== 'xlsx_write' && t.name !== 'csv_write' && t.name !== 'pptx_write' && t.name !== 'pdf_write') return true;",
+    "replace": "t.name !== 'docx_write' && t.name !== 'xlsx_write' && t.name !== 'pptx_write' && t.name !== 'pdf_write') return true;",
+    "cwd": "packages/server",
+    "tests": [
+      "src/kernel/__tests__/run-workspace-approval.test.ts"
+    ],
+    "mustRed": [
+      "csv_write 也按档位走"
+    ]
+  },
+  {
+    "id": "docio-alias-csv",
+    "what": "模型写 export_csv 时不再纠正到 csv_write",
+    "file": "packages/server/src/tools/alias.ts",
+    "find": "  export_csv: 'csv_write',",
+    "replace": "",
+    "cwd": "packages/server",
+    "tests": [
+      "src/tools/__tests__/alias.test.ts"
+    ],
+    "mustRed": [
+      "写表格的常见写法"
+    ]
+  },
+  {
+    "id": "docio-legacy-locate-off",
+    "what": "CORAL_SOFFICE_PATH=off 不再关掉转换",
+    "file": "packages/server/src/tools/builtin/office-helper.ts",
+    "find": "  if (explicit.toLowerCase() === 'off') return null;",
+    "replace": "  if (false) return null;",
+    "cwd": "packages/server",
+    "tests": [
+      "src/tools/__tests__/file-read.test.ts"
+    ],
+    "mustRed": [
+      "locateOfficeConverter"
+    ]
+  },
+  {
+    "id": "docio-legacy-locate-path",
+    "what": "不再沿 PATH 找办公软件",
+    "file": "packages/server/src/tools/builtin/office-helper.ts",
+    "find": "    if (dir) for (const name of OFFICE_CONVERTER_NAMES) out.push(join(dir, name));",
+    "replace": "    if (false) for (const name of OFFICE_CONVERTER_NAMES) out.push(join(dir, name));",
+    "cwd": "packages/server",
+    "tests": [
+      "src/tools/__tests__/file-read.test.ts"
+    ],
+    "mustRed": [
+      "locateOfficeConverter"
+    ]
+  },
+  {
+    "id": "docio-office-helper-pass-converter",
+    "what": "平台不再把找到的办公软件路径传给助手：有软件也按没有处理",
+    "file": "packages/server/src/tools/builtin/office-helper.ts",
+    "find": "      ...(converter ? { CORAL_SOFFICE_PATH: converter } : {}),",
+    "replace": "",
+    "cwd": "packages/server",
+    "tests": [
+      "src/tools/__tests__/file-read.test.ts"
+    ],
+    "mustRed": [
+      "真的老版 .doc"
+    ]
+  },
+  {
+    "id": "docio-doctor-legacy-detail",
+    "what": "没有办公软件时自检不再提老版 Office 读不了",
+    "file": "packages/server/src/cli/doctor.ts",
+    "find": "  const legacy = rt.officeConverter ? {} : { detail: LEGACY_NOTE };",
+    "replace": "  const legacy = {};",
+    "cwd": "packages/server",
+    "tests": [
+      "src/cli/__tests__/doctor-doclibs.test.ts"
+    ],
+    "mustRed": [
+      "库装了：通过"
+    ]
+  },
+  {
+    "id": "docio-fs-write-guard-legacy",
+    "what": "fs_write 又能往 .doc / .xls / .ppt 里写文本了",
+    "file": "packages/server/src/tools/builtin/fs.ts",
+    "find": "  if (ext === '.doc' || ext === '.xls' || ext === '.ppt') return `fs_write 只能写 UTF-8 文本，写不出 ${label}（${ext} 这类老格式；写进去的会是一个改了扩展名的文本文件，打不开）。请生成新格式：Word 用 docx_write，Excel 用 xlsx_write`;",
+    "replace": "  if (ext === '.doc' || ext === '.xls' || ext === '.ppt') return `fs_write 只能写 UTF-8 文本，写不出 ${label}`;",
+    "cwd": "packages/server",
+    "tests": [
+      "src/tools/__tests__/fs-tools.test.ts"
+    ],
+    "mustRed": [
+      "fs_write 拒绝二进制文档扩展名"
+    ]
+  },
+  {
+    "id": "docio-vendor-path",
+    "what": "助手不把随仓库带的库目录放进搜索路径（在\"本机什么库都没装\"的环境里验）",
+    "file": "skills/_lib/office_text.py",
+    "find": "    sys.path.insert(0, VENDOR_DIR)",
+    "replace": "    pass",
+    "cwd": "packages/server",
+    "tests": [
+      "src/tools/__tests__/file-read.test.ts"
+    ],
+    "mustRed": [
+      "PDF：不加载本机任何已装的库（python -S）",
+      ".xls：不加载本机任何已装的库（python -S）"
+    ]
+  },
+  {
+    "id": "docio-pdf-backend-source",
+    "what": "pypdf 的来源一律记成\"本机装的\"",
+    "file": "skills/_lib/office_text.py",
+    "find": "                return name, pypdf, ('bundled' if os.path.normcase(here) == os.path.normcase(os.path.abspath(VENDOR_DIR)) else 'installed')",
+    "replace": "                return name, pypdf, 'installed'",
+    "cwd": "packages/server",
+    "tests": [
+      "src/tools/__tests__/file-read.test.ts"
+    ],
+    "mustRed": [
+      "PDF：不加载本机任何已装的库"
+    ]
+  },
+  {
+    "id": "docio-xls-dispatch",
+    "what": ".xls 不走随仓库带的 xlrd，直接当没有办公软件",
+    "file": "skills/_lib/office_text.py",
+    "find": "        res = read_xls(path, options)\n        if res is not None:",
+    "replace": "        res = None\n        if res is not None:",
+    "cwd": "packages/server",
+    "tests": [
+      "src/tools/__tests__/file-read.test.ts"
+    ],
+    "mustRed": [
+      ".xls：随仓库带的 xlrd 直接读",
+      ".xls：翻页和放宽列数的参数同样管用"
+    ]
+  },
+  {
+    "id": "docio-xls-date",
+    "what": ".xls 的日期格按原始数字给",
+    "file": "skills/_lib/office_text.py",
+    "find": "                        cell = _excel_date(str(value), date_1904)",
+    "replace": "                        cell = str(value)",
+    "cwd": "packages/server",
+    "tests": [
+      "src/tools/__tests__/file-read.test.ts"
+    ],
+    "mustRed": [
+      "真的老版 .xls（办公软件从新格式转出来的）"
+    ]
+  },
+  {
+    "id": "docio-xls-hidden",
+    "what": ".xls 的隐藏表不标出",
+    "file": "skills/_lib/office_text.py",
+    "find": "                   'hidden': bool(sh.visibility), 'mergedRanges': len(merges), 'hiddenRows': hidden_rows, 'truncated': truncated}",
+    "replace": "                   'hidden': False, 'mergedRanges': len(merges), 'hiddenRows': hidden_rows, 'truncated': truncated}",
+    "cwd": "packages/server",
+    "tests": [
+      "src/tools/__tests__/file-read.test.ts"
+    ],
+    "mustRed": [
+      ".xls：随仓库带的 xlrd 直接读"
+    ]
+  },
+  {
+    "id": "docio-xls-error-text",
+    "what": ".xls 的错误值格不翻译",
+    "file": "skills/_lib/office_text.py",
+    "find": "                    cell = error_text.get(value, '#ERR') if isinstance(value, int) else str(value)",
+    "replace": "                    cell = str(value)",
+    "cwd": "packages/server",
+    "tests": [
+      "src/tools/__tests__/file-read.test.ts"
+    ],
+    "mustRed": [
+      ".xls：随仓库带的 xlrd 直接读"
+    ]
+  },
+  {
+    "id": "docio-python-version-ok",
+    "what": "Python 版本不看，多低都算有",
+    "file": "packages/server/src/tools/builtin/office-helper.ts",
+    "find": "  return !!m && (Number(m[1]) > 3 || (Number(m[1]) === 3 && Number(m[2]) >= 9));",
+    "replace": "  return !!m;",
+    "cwd": "packages/server",
+    "tests": [
+      "src/cli/__tests__/doctor-doclibs.test.ts"
+    ],
+    "mustRed": [
+      "Python 版本太低不算有"
+    ]
+  },
+  {
+    "id": "docio-probe-skip-old",
+    "what": "探测时不跳过低版本的 Python",
+    "file": "packages/server/src/tools/builtin/office-helper.ts",
+    "find": "      if (!(v[0] > 3 || (v[0] === 3 && v[1] >= 9))) continue;",
+    "replace": "      if (false) continue;",
+    "cwd": "packages/server",
+    "tests": [
+      "src/cli/__tests__/doctor-doclibs.test.ts"
+    ],
+    "mustRed": [
+      "Python 版本太低不算有"
+    ]
+  },
+  {
+    "id": "docio-vendor-present",
+    "what": "随仓库带的 pypdf 一律当不在",
+    "file": "packages/server/src/tools/builtin/office-helper.ts",
+    "find": "  return existsSync(join(skillsDir, '_lib', 'vendor', 'pypdf', '__init__.py'));",
+    "replace": "  return false;",
+    "cwd": "packages/server",
+    "tests": [
+      "src/tools/__tests__/file-read.test.ts"
+    ],
+    "mustRed": [
+      "前提：skills/_lib/vendor 里有 pypdf 和 xlrd 的源码与许可"
+    ]
+  },
+  {
+    "id": "docio-doctor-no-lib-fix",
+    "what": "自检里\"没有解析库\"时不再说随仓库带这件事",
+    "file": "packages/server/src/cli/doctor.ts",
+    "find": "    fix: '读 PDF 的解析库随仓库带（skills/_lib/vendor 里的 pypdf）：先确认仓库完整；或者 pip install pypdf（纯 Python）/ pip install pymupdf（更快）。其余文档功能不受影响',",
+    "replace": "    fix: 'pip install pypdf',",
+    "cwd": "packages/server",
+    "tests": [
+      "src/cli/__tests__/doctor-doclibs.test.ts"
+    ],
+    "mustRed": [
+      "随仓库带的和本机装的解析库都没有"
+    ]
+  },
+  {
+    "id": "docio-doctor-legacy-note",
+    "what": "自检里老格式那句仍然说 .xls 读不了",
+    "file": "packages/server/src/cli/doctor.ts",
+    "find": "const LEGACY_NOTE = '老版 .doc / .ppt：没找到能转换它们的办公软件，file_read 只能提示\"另存为新格式\"（装了办公软件后会自动转换）；.xls 不用办公软件，照常能读';",
+    "replace": "const LEGACY_NOTE = '老版 .doc / .xls / .ppt：没找到能转换它们的办公软件，file_read 只能提示\"另存为新格式\"（装了办公软件后会自动转换）';",
+    "cwd": "packages/server",
+    "tests": [
+      "src/cli/__tests__/doctor-doclibs.test.ts"
+    ],
+    "mustRed": [
+      "只靠随仓库带的 pypdf"
+    ]
+  },
+  {
+    "id": "docio-tpl-official-margins",
+    "what": "公文模板用默认页边距",
+    "file": "skills/_lib/office_text.py",
+    "find": "    margins={'top': _twips_mm(37), 'right': _twips_mm(26), 'bottom': _twips_mm(35), 'left': _twips_mm(28)},",
+    "replace": "    margins={'top': 1440, 'right': 1440, 'bottom': 1440, 'left': 1440},",
+    "cwd": "packages/server",
+    "tests": [
+      "src/tools/__tests__/docx-templates.test.ts"
+    ],
+    "mustRed": [
+      "公文模板：页边距"
+    ]
+  },
+  {
+    "id": "docio-tpl-official-body",
+    "what": "公文模板正文用默认字号和行距",
+    "file": "skills/_lib/office_text.py",
+    "find": "    DOCX_TEMPLATES['default'], font='仿宋_GB2312', ascii='Times New Roman', size=16, line=560, lineRule='exact', after=0,",
+    "replace": "    DOCX_TEMPLATES['default'], font='仿宋_GB2312', ascii='Times New Roman', size=12, line=360, lineRule='auto', after=0,",
+    "cwd": "packages/server",
+    "tests": [
+      "src/tools/__tests__/docx-templates.test.ts"
+    ],
+    "mustRed": [
+      "公文模板：页边距"
+    ]
+  },
+  {
+    "id": "docio-tpl-first-line-indent",
+    "what": "模板的首行缩进不生效",
+    "file": "skills/_lib/office_text.py",
+    "find": "        body_ind = '<w:ind w:firstLineChars=\"%d\"/>' % (st['firstLineChars'] * 100) if st['firstLineChars'] else ''",
+    "replace": "        body_ind = ''",
+    "cwd": "packages/server",
+    "tests": [
+      "src/tools/__tests__/docx-templates.test.ts"
+    ],
+    "mustRed": [
+      "公文模板：页边距",
+      "报告模板：标题居中"
+    ]
+  },
+  {
+    "id": "docio-tpl-title-align",
+    "what": "模板的标题对齐不生效",
+    "file": "skills/_lib/office_text.py",
+    "find": "            jc = '<w:jc w:val=\"%s\"/>' % st['titleAlign'] if (lvl == 1 and st['titleAlign'] != 'left') else ''",
+    "replace": "            jc = ''",
+    "cwd": "packages/server",
+    "tests": [
+      "src/tools/__tests__/docx-templates.test.ts"
+    ],
+    "mustRed": [
+      "公文模板：页边距",
+      "报告模板：标题居中"
+    ]
+  },
+  {
+    "id": "docio-tpl-dash-page-numbers",
+    "what": "公文页码（— X —）不生效，退回\"第 X 页 / 共 Y 页\"",
+    "file": "skills/_lib/office_text.py",
+    "find": "        if self.st['pageNumberStyle'] == 'dash':\n            # 公文页码",
+    "replace": "        if False:\n            # 公文页码",
+    "cwd": "packages/server",
+    "tests": [
+      "src/tools/__tests__/docx-templates.test.ts"
+    ],
+    "mustRed": [
+      "公文模板：页边距"
+    ]
+  },
+  {
+    "id": "docio-tpl-even-footer",
+    "what": "公文不生成双页页脚",
+    "file": "skills/_lib/office_text.py",
+    "find": "        even_rid = self.rid(REL_OFFICE + 'footer', 'footer2.xml') if dash else None",
+    "replace": "        even_rid = None",
+    "cwd": "packages/server",
+    "tests": [
+      "src/tools/__tests__/docx-templates.test.ts"
+    ],
+    "mustRed": [
+      "公文模板：页边距"
+    ]
+  },
+  {
+    "id": "docio-tpl-header-title",
+    "what": "报告模板的页眉不写文档标题",
+    "file": "skills/_lib/office_text.py",
+    "find": "        if header_text == '(标题)':\n            header_text = self.title",
+    "replace": "        if False:\n            header_text = self.title",
+    "cwd": "packages/server",
+    "tests": [
+      "src/tools/__tests__/docx-templates.test.ts"
+    ],
+    "mustRed": [
+      "报告模板：标题居中"
+    ]
+  },
+  {
+    "id": "docio-tpl-override-margins",
+    "what": "styles.margins 覆盖不生效",
+    "file": "skills/_lib/office_text.py",
+    "find": "                st['margins'][side] = _style_number('margins.' + side, v, 1, 6, _twips_cm)",
+    "replace": "                st['margins'][side] = _style_number('margins.' + side, v, 1, 6, lambda cm: st['margins'][side])",
+    "cwd": "packages/server",
+    "tests": [
+      "src/tools/__tests__/docx-templates.test.ts"
+    ],
+    "mustRed": [
+      "styles 覆盖：正文字体字号"
+    ]
+  },
+  {
+    "id": "docio-tpl-reject-unknown-key",
+    "what": "不认识的样式键悄悄忽略",
+    "file": "skills/_lib/office_text.py",
+    "find": "            raise ValueError('styles 里不认识 %r。能改的有：%s。' % (key, '、'.join(DOCX_STYLE_KEYS)))",
+    "replace": "            continue",
+    "cwd": "packages/server",
+    "tests": [
+      "src/tools/__tests__/docx-templates.test.ts"
+    ],
+    "mustRed": [
+      "不认识的样式键"
+    ]
+  },
+  {
+    "id": "docio-tpl-reject-range",
+    "what": "超出范围的样式值不拦",
+    "file": "skills/_lib/office_text.py",
+    "find": "    if not (lo <= float(value) <= hi):\n        raise ValueError('styles.%s = %s 超出范围（%s～%s）。' % (name, value, lo, hi))",
+    "replace": "    if False:\n        raise ValueError('styles.%s = %s 超出范围（%s～%s）。' % (name, value, lo, hi))",
+    "cwd": "packages/server",
+    "tests": [
+      "src/tools/__tests__/docx-templates.test.ts"
+    ],
+    "mustRed": [
+      "字号超出范围",
+      "页边距超出范围"
+    ]
+  },
+  {
+    "id": "docio-tpl-reject-template",
+    "what": "不认识的模板悄悄退回默认",
+    "file": "skills/_lib/office_text.py",
+    "find": "        raise ValueError('没有叫 %r 的模板。能用的：%s。' % (template, '；'.join('%s（%s）' % (k, v) for k, v in DOCX_TEMPLATE_LABELS.items())))",
+    "replace": "        template = 'default'",
+    "cwd": "packages/server",
+    "tests": [
+      "src/tools/__tests__/docx-templates.test.ts"
+    ],
+    "mustRed": [
+      "不认识的模板"
+    ]
+  },
+  {
+    "id": "docio-tpl-addressee-flush",
+    "what": "公文的主送机关也缩进两字",
+    "file": "skills/_lib/office_text.py",
+    "find": "        if (self.st['addresseeFlush'] and not self.seen_body_para and len(text) <= 40\n                and text.endswith(('：', ':'))):",
+    "replace": "        if False:",
+    "cwd": "packages/server",
+    "tests": [
+      "src/tools/__tests__/docx-templates.test.ts"
+    ],
+    "mustRed": [
+      "公文模板：页边距"
+    ]
+  },
+  {
+    "id": "docio-tpl-table-no-indent",
+    "what": "有首行缩进时表格单元格也跟着缩进",
+    "file": "skills/_lib/office_text.py",
+    "find": "                ppr = '<w:spacing w:before=\"40\" w:after=\"40\" w:line=\"240\" w:lineRule=\"auto\"/>' + self._no_indent()",
+    "replace": "                ppr = '<w:spacing w:before=\"40\" w:after=\"40\" w:line=\"240\" w:lineRule=\"auto\"/>'",
+    "cwd": "packages/server",
+    "tests": [
+      "src/tools/__tests__/docx-templates.test.ts"
+    ],
+    "mustRed": [
+      "公文模板：页边距"
+    ]
+  },
+  {
+    "id": "docio-tpl-page-numbers-off",
+    "what": "pageNumbers=false 也照样生成页脚",
+    "file": "skills/_lib/office_text.py",
+    "find": "        footer_rid = self.rid(REL_OFFICE + 'footer', 'footer1.xml') if page_numbers else None",
+    "replace": "        footer_rid = self.rid(REL_OFFICE + 'footer', 'footer1.xml')",
+    "cwd": "packages/server",
+    "tests": [
+      "src/tools/__tests__/docx-templates.test.ts"
+    ],
+    "mustRed": [
+      "styles 覆盖：正文字体字号"
+    ]
+  },
+  {
+    "id": "docio-docx-tool-styles-guard",
+    "what": "docx_write 不再拦\"styles 不是对象\"",
+    "file": "packages/server/src/tools/builtin/docx.ts",
+    "find": "    if (styles !== undefined && (typeof styles !== 'object' || Array.isArray(styles))) {",
+    "replace": "    if (false) {",
+    "cwd": "packages/server",
+    "tests": [
+      "src/tools/__tests__/docx-templates.test.ts"
+    ],
+    "mustRed": [
+      "样式不是对象"
+    ]
+  },
+  {
+    "id": "docio-docx-tool-template-passthrough",
+    "what": "docx_write 不把 template / styles 传给助手",
+    "file": "packages/server/src/tools/builtin/docx.ts",
+    "find": "workspaceDir: ctx.workspaceDir ?? null, template, styles });",
+    "replace": "workspaceDir: ctx.workspaceDir ?? null });",
+    "cwd": "packages/server",
+    "tests": [
+      "src/tools/__tests__/docx-templates.test.ts"
+    ],
+    "mustRed": [
+      "公文模板：页边距",
+      "styles 覆盖：正文字体字号"
+    ]
+  },
+  {
+    "id": "vision-openai-tool-image",
+    "what": "兼容端点：工具结果里的图片不送给模型",
+    "file": "packages/server/src/providers/openai-compat.ts",
+    "find": "        if (m.images?.length) out.push({ role: 'user', content: imageContentParts(m) });",
+    "replace": "        if (false) out.push({ role: 'user', content: imageContentParts(m) });",
+    "cwd": "packages/server",
+    "tests": [
+      "src/providers/__tests__/image-parts.test.ts"
+    ],
+    "mustRed": [
+      "工具结果带图片：tool 消息照旧是字符串"
+    ]
+  },
+  {
+    "id": "vision-openai-missing-note",
+    "what": "兼容端点：找不到的图片悄悄丢掉，不说明",
+    "file": "packages/server/src/providers/openai-compat.ts",
+    "find": "    + (missing.length ? `\\n（这些图片已经找不到了，没有附上：${missing.join('、')}）` : '');",
+    "replace": "    ;",
+    "cwd": "packages/server",
+    "tests": [
+      "src/providers/__tests__/image-parts.test.ts"
+    ],
+    "mustRed": [
+      "证据记录找不到了"
+    ]
+  },
+  {
+    "id": "vision-anthropic-tool-image",
+    "what": "anthropic：工具结果里的图片不送给模型",
+    "file": "packages/server/src/providers/anthropic.ts",
+    "find": "        content: m.images?.length ? anthropicImageBlocks(m.content, m.images) : m.content,",
+    "replace": "        content: m.content,",
+    "cwd": "packages/server",
+    "tests": [
+      "src/providers/__tests__/image-parts.test.ts"
+    ],
+    "mustRed": [
+      "工具结果带图片：tool_result"
+    ]
+  },
+  {
+    "id": "vision-loop-tool-flag",
+    "what": "端点拒绝过图片，循环仍告诉工具\"能附图\"",
+    "file": "packages/server/src/kernel/agent-loop.ts",
+    "find": "        modelSupportsImages: this.modelSupportsImages(),",
+    "replace": "        modelSupportsImages: true,",
+    "cwd": "packages/server",
+    "tests": [
+      "src/kernel/__tests__/agent-loop-images.test.ts"
+    ],
+    "mustRed": [
+      "端点拒绝图片"
+    ]
+  },
+  {
+    "id": "vision-loop-stash-skip",
+    "what": "模型不看图时也把图片存进证据库",
+    "file": "packages/server/src/kernel/agent-loop.ts",
+    "find": "    if (!this.options.evidenceStore || !this.modelSupportsImages()) return refs;",
+    "replace": "    if (!this.options.evidenceStore) return refs;",
+    "cwd": "packages/server",
+    "tests": [
+      "src/kernel/__tests__/agent-loop-images.test.ts"
+    ],
+    "mustRed": [
+      "模型不看图（配置没开"
+    ]
+  },
+  {
+    "id": "vision-loop-outgoing",
+    "what": "发给模型前不把引用换成 data URL",
+    "file": "packages/server/src/kernel/agent-loop.ts",
+    "find": "          return data ? { ...img, dataUrl: data } : img;",
+    "replace": "          return img;",
+    "cwd": "packages/server",
+    "tests": [
+      "src/kernel/__tests__/agent-loop-images.test.ts"
+    ],
+    "mustRed": [
+      "模型看图：图片进证据库"
+    ]
+  },
+  {
+    "id": "vision-loop-outgoing-skip",
+    "what": "发给模型的是没补 data URL 的原消息",
+    "file": "packages/server/src/kernel/agent-loop.ts",
+    "find": ": this.llm.chat({ system, messages: this.outgoing(messages), tools: offered, signal: this.stepSignal, maxTokens });",
+    "replace": ": this.llm.chat({ system, messages, tools: offered, signal: this.stepSignal, maxTokens });",
+    "cwd": "packages/server",
+    "tests": [
+      "src/kernel/__tests__/agent-loop-images.test.ts"
+    ],
+    "mustRed": [
+      "模型看图：图片进证据库"
+    ]
+  },
+  {
+    "id": "vision-loop-rejection-retry",
+    "what": "端点拒绝图片时不改按文字重发",
+    "file": "packages/server/src/kernel/agent-loop.ts",
+    "find": "            } else if (!this.imagesRejected && this.hadImages(messages) && looksLikeImageRejection(err)) {",
+    "replace": "            } else if (false) {",
+    "cwd": "packages/server",
+    "tests": [
+      "src/kernel/__tests__/agent-loop-images.test.ts"
+    ],
+    "mustRed": [
+      "端点拒绝图片"
+    ]
+  },
+  {
+    "id": "vision-loop-rejection-narrow",
+    "what": "任何 4xx 都当成\"端点拒绝图片\"",
+    "file": "packages/server/src/kernel/agent-loop.ts",
+    "find": "  if (status === 400 || status === 415 || status === 422) return true;",
+    "replace": "  if (status !== undefined && status >= 400 && status < 500) return true;",
+    "cwd": "packages/server",
+    "tests": [
+      "src/kernel/__tests__/agent-loop-images.test.ts"
+    ],
+    "mustRed": [
+      "不是图片引起的 4xx"
+    ]
+  },
+  {
+    "id": "vision-loop-rejection-drop",
+    "what": "端点拒绝图片后历史里不留说明",
+    "file": "packages/server/src/kernel/agent-loop.ts",
+    "find": "      messages[i] = { ...m, content: `${m.content}\\n\\n（${why}：图片没有附上，请按文字处理。）`, images: undefined };",
+    "replace": "      messages[i] = { ...m, images: undefined };",
+    "cwd": "packages/server",
+    "tests": [
+      "src/kernel/__tests__/agent-loop-images.test.ts"
+    ],
+    "mustRed": [
+      "端点拒绝图片"
+    ]
+  },
+  {
+    "id": "vision-loop-event",
+    "what": "附图时不发事件",
+    "file": "packages/server/src/kernel/agent-loop.ts",
+    "find": "    if (refs.length) this.emit('tool.images_attached', { tool, callId, images: refs });",
+    "replace": "    if (false) this.emit('tool.images_attached', { tool, callId, images: refs });",
+    "cwd": "packages/server",
+    "tests": [
+      "src/kernel/__tests__/agent-loop-images.test.ts"
+    ],
+    "mustRed": [
+      "模型看图：图片进证据库"
+    ]
+  },
+  {
+    "id": "vision-fileread-attach-flag",
+    "what": "端点拒绝过图片也照样把图片附上",
+    "file": "packages/server/src/tools/builtin/file-read.ts",
+    "find": "  if (ctx.modelSupportsImages === false) {",
+    "replace": "  if (false) {",
+    "cwd": "packages/server",
+    "tests": [
+      "src/tools/__tests__/file-read.test.ts"
+    ],
+    "mustRed": [
+      "这个任务里端点拒绝过图片"
+    ]
+  },
+  {
+    "id": "vision-fileread-size-cap",
+    "what": "图片大小上限失效",
+    "file": "packages/server/src/tools/builtin/file-read.ts",
+    "find": "  if (size > MAX_IMAGE_BYTES) {",
+    "replace": "  if (false) {",
+    "cwd": "packages/server",
+    "tests": [
+      "src/tools/__tests__/file-read.test.ts"
+    ],
+    "mustRed": [
+      "超过 5MB 的图片不附"
+    ]
+  },
+  {
+    "id": "vision-fileread-render-flag",
+    "what": "端点拒绝过图片也让助手渲染扫描页",
+    "file": "packages/server/src/tools/builtin/file-read.ts",
+    "find": "    options.render = ctx.modelSupportsImages !== false;",
+    "replace": "    options.render = false;",
+    "cwd": "packages/server",
+    "tests": [
+      "src/tools/__tests__/file-read.test.ts"
+    ],
+    "mustRed": [
+      "扫描页：模型能看图时"
+    ]
+  },
+  {
+    "id": "vision-fileread-return-images",
+    "what": "file_read 结果里不带 images",
+    "file": "packages/server/src/tools/builtin/file-read.ts",
+    "find": "    return images ? { ...result, images } : result;",
+    "replace": "    return result;",
+    "cwd": "packages/server",
+    "tests": [
+      "src/tools/__tests__/file-read.test.ts"
+    ],
+    "mustRed": [
+      "模型开了\"支持图片\"：图片本身附给模型"
+    ]
+  },
+  {
+    "id": "vision-makectx-flag",
+    "what": "makeToolContext 丢掉 modelSupportsImages（端点拒绝过图片的标记传不到工具）",
+    "file": "packages/server/src/tools/types.ts",
+    "find": "    ...(over.modelSupportsImages !== undefined ? { modelSupportsImages: over.modelSupportsImages } : {}),",
+    "replace": "    ...(over.modelSupportsImages !== undefined ? { modelSupportsImages: !over.modelSupportsImages } : {}),",
+    "cwd": "packages/server",
+    "tests": [
+      "src/tools/__tests__/file-read.test.ts"
+    ],
+    "mustRed": [
+      "这个任务里端点拒绝过图片"
+    ]
+  },
+  {
+    "id": "vision-pdf-render-flag",
+    "what": "助手不渲染扫描页",
+    "file": "skills/_lib/office_text.py",
+    "find": "                    if options.get('render') and len(rendered) < PDF_RENDER_MAX_PAGES:",
+    "replace": "                    if False and options.get('render') and len(rendered) < PDF_RENDER_MAX_PAGES:",
+    "cwd": "packages/server",
+    "tests": [
+      "src/tools/__tests__/file-read.test.ts"
+    ],
+    "mustRed": [
+      "扫描页：模型能看图时"
+    ]
+  },
+  {
+    "id": "vision-pdf-render-return",
+    "what": "助手渲染了也不带回图片",
+    "file": "skills/_lib/office_text.py",
+    "find": "    return {'kind': 'pdf', 'markdown': '\\n\\n'.join(parts), 'meta': meta, 'notes': notes, **({'images': rendered} if rendered else {})}",
+    "replace": "    return {'kind': 'pdf', 'markdown': '\\n\\n'.join(parts), 'meta': meta, 'notes': notes}",
+    "cwd": "packages/server",
+    "tests": [
+      "src/tools/__tests__/file-read.test.ts"
+    ],
+    "mustRed": [
+      "扫描页：模型能看图时"
+    ]
+  },
+  {
+    "id": "docio-tpl-official-heading-indent",
+    "what": "公文的小标题不像正文那样首行缩进",
+    "file": "skills/_lib/office_text.py",
+    "find": "            ) % (lvl, lvl, 360 if lvl == 1 else 240, ('<w:ind w:firstLineChars=\"%d\"/>' % (st['headingIndentChars'] * 100) if (lvl >= 2 and st['headingIndentChars']) else no_ind), jc, lvl - 1, font, bold, italic, hsz, hsz)",
+    "replace": "            ) % (lvl, lvl, 360 if lvl == 1 else 240, no_ind, jc, lvl - 1, font, bold, italic, hsz, hsz)",
+    "cwd": "packages/server",
+    "tests": [
+      "src/tools/__tests__/docx-templates.test.ts"
+    ],
+    "mustRed": [
+      "公文模板：页边距"
+    ]
+  },
+  {
+    "id": "docio-legacy-doc-pieces",
+    "what": "Word 的文字片段不取（非压缩片段那段）",
+    "file": "skills/_lib/office_text.py",
+    "find": "        out.append(wd[fc + 2 * (s_ - a):fc + 2 * (e_ - a)].decode('utf-16-le', 'replace'))",
+    "replace": "        out.append('')",
+    "cwd": "packages/server",
+    "tests": [
+      "src/tools/__tests__/file-read.test.ts"
+    ],
+    "mustRed": [
+      "老版 .doc（手写的最小 Word 97 文件）"
+    ]
+  },
+  {
+    "id": "docio-legacy-doc-encrypted",
+    "what": "Word 的\"已加密\"标记不看",
+    "file": "skills/_lib/office_text.py",
+    "find": "    if flags & 0x0100:\n        raise ValueError('这个老版 Word 文件加了密码",
+    "replace": "    if False:\n        raise ValueError('这个老版 Word 文件加了密码",
+    "cwd": "packages/server",
+    "tests": [
+      "src/tools/__tests__/file-read.test.ts"
+    ],
+    "mustRed": [
+      "老版 .doc 标了\"已加密\""
+    ]
+  },
+  {
+    "id": "docio-legacy-doc-table-flags",
+    "what": "Word 的表格不对照段落属性，只按文字猜",
+    "file": "skills/_lib/office_text.py",
+    "find": "    flags_at = (lambda i: para_flags.get(fc_of(origin[i])) if i < len(origin) else None)",
+    "replace": "    flags_at = None",
+    "cwd": "packages/server",
+    "tests": [
+      "src/tools/__tests__/file-read.test.ts"
+    ],
+    "mustRed": [
+      "真的老版 .doc / .ppt（办公软件从新格式转出来的）"
+    ]
+  },
+  {
+    "id": "docio-legacy-doc-extras",
+    "what": "Word 的脚注 / 页眉页脚不读",
+    "file": "skills/_lib/office_text.py",
+    "find": "        if count:\n            lines = [t.strip() for t in re.split(r'[\\r\\n]+', _doc_clean(text_between(off, off + count))[0]) if t.strip()]",
+    "replace": "        if False:\n            lines = [t.strip() for t in re.split(r'[\\r\\n]+', _doc_clean(text_between(off, off + count))[0]) if t.strip()]",
+    "cwd": "packages/server",
+    "tests": [
+      "src/tools/__tests__/file-read.test.ts"
+    ],
+    "mustRed": [
+      "老版 .doc（手写的最小 Word 97 文件）"
+    ]
+  },
+  {
+    "id": "docio-legacy-ppt-notes",
+    "what": "PowerPoint 的备注清单不认",
+    "file": "skills/_lib/office_text.py",
+    "find": "        elif kinds and kinds[0] == 0x03F0:\n            notes_ids = ids",
+    "replace": "        elif False:\n            notes_ids = ids",
+    "cwd": "packages/server",
+    "tests": [
+      "src/tools/__tests__/file-read.test.ts"
+    ],
+    "mustRed": [
+      "老版 .ppt（手写的最小 PowerPoint 文件）"
+    ]
+  },
+  {
+    "id": "docio-legacy-ppt-directory",
+    "what": "PowerPoint 的持久目录不记",
+    "file": "skills/_lib/office_text.py",
+    "find": "                    directory[(a & 0xFFFFF if head == 4 else a) + k], = struct.unpack_from('<I', doc, q + head + 4 * k)",
+    "replace": "                    pass",
+    "cwd": "packages/server",
+    "tests": [
+      "src/tools/__tests__/file-read.test.ts"
+    ],
+    "mustRed": [
+      "老版 .ppt（手写的最小 PowerPoint 文件）"
+    ]
+  },
+  {
+    "id": "docio-legacy-dispatch",
+    "what": ".doc / .ppt 不走自带解析",
+    "file": "skills/_lib/office_text.py",
+    "find": "            simple = read_doc_binary(path, options) if ext == '.doc' else read_ppt_binary(path, options)",
+    "replace": "            simple = None",
+    "cwd": "packages/server",
+    "tests": [
+      "src/tools/__tests__/file-read.test.ts"
+    ],
+    "mustRed": [
+      "老版 .doc（手写的最小 Word 97 文件）",
+      "老版 .ppt（手写的最小 PowerPoint 文件）"
+    ]
+  },
+  {
+    "id": "docio-legacy-fallback-note",
+    "what": "自带解析没读出内容时不说明",
+    "file": "skills/_lib/office_text.py",
+    "find": "        fallback_note = '自带的简化解析没读出内容'",
+    "replace": "        fallback_note = ''",
+    "cwd": "packages/server",
+    "tests": [
+      "src/tools/__tests__/file-read.test.ts"
+    ],
+    "mustRed": [
+      "自带解析读不出内容、又关掉了办公软件"
+    ]
+  },
+  {
+    "id": "docio-pptx-body-element",
+    "what": "幻灯片文字体的元素名写错（办公软件会把形状整个丢掉）",
+    "file": "skills/_lib/office_text.py",
+    "find": "'<p:txBody><a:bodyPr><a:normAutofit/></a:bodyPr><a:lstStyle/>%s</p:txBody></p:sp>'",
+    "replace": "'<p:txBody><a:body><a:normAutofit/></a:body><a:lstStyle/>%s</p:txBody></p:sp>'",
+    "cwd": "packages/server",
+    "tests": [
+      "src/tools/__tests__/pptx-write.test.ts"
+    ],
+    "mustRed": [
+      "封面 + 每个标题一页"
+    ]
+  },
+  {
+    "id": "docio-pptx-levels",
+    "what": "幻灯片里列表的层级不带进去",
+    "file": "skills/_lib/office_text.py",
+    "find": "    ppr = '<a:pPr%s%s>' % (' lvl=\"%d\"' % level if level else '', ' algn=\"%s\"' % align if align else '')",
+    "replace": "    ppr = '<a:pPr%s>' % (' algn=\"%s\"' % align if align else '')",
+    "cwd": "packages/server",
+    "tests": [
+      "src/tools/__tests__/pptx-write.test.ts"
+    ],
+    "mustRed": [
+      "封面 + 每个标题一页"
+    ]
+  },
+  {
+    "id": "docio-pptx-tables",
+    "what": "幻灯片里不画表格",
+    "file": "skills/_lib/office_text.py",
+    "find": "    for rows in sl['tables']:\n        if y < bottom - 600000:",
+    "replace": "    for rows in []:\n        if y < bottom - 600000:",
+    "cwd": "packages/server",
+    "tests": [
+      "src/tools/__tests__/pptx-write.test.ts"
+    ],
+    "mustRed": [
+      "封面 + 每个标题一页"
+    ]
+  },
+  {
+    "id": "docio-pptx-cover",
+    "what": "第一个一级标题不当封面",
+    "file": "skills/_lib/office_text.py",
+    "find": "                new_slide(tokens_text(b['inl']), cover=True)",
+    "replace": "                new_slide(tokens_text(b['inl']))",
+    "cwd": "packages/server",
+    "tests": [
+      "src/tools/__tests__/pptx-write.test.ts"
+    ],
+    "mustRed": [
+      "封面 + 每个标题一页"
+    ]
+  },
+  {
+    "id": "docio-pptx-presentation-rels",
+    "what": "文稿的关系文件漏登最后一页",
+    "file": "skills/_lib/office_text.py",
+    "find": "    pres_rels += [('rId%d' % (i + 1), PPT_R + '/slide', 'slides/slide%d.xml' % i) for i in range(1, n + 1)]",
+    "replace": "    pres_rels += [('rId%d' % (i + 1), PPT_R + '/slide', 'slides/slide%d.xml' % i) for i in range(1, n)]",
+    "cwd": "packages/server",
+    "tests": [
+      "src/tools/__tests__/pptx-write.test.ts"
+    ],
+    "mustRed": [
+      "封面 + 每个标题一页"
+    ]
+  },
+  {
+    "id": "docio-pdf-builtin-cjk",
+    "what": "标准库排的 PDF 不写中文（只发空串）",
+    "file": "skills/_lib/office_text.py",
+    "find": "                self.ops.append('BT /F2 %g Tf %g %g Td <%s> Tj ET' % (size, round(cx, 2), round(y, 2), ''.join('%04X' % ord(c) for c in buf)))",
+    "replace": "                self.ops.append('BT /F2 %g Tf %g %g Td <> Tj ET' % (size, round(cx, 2), round(y, 2)))",
+    "cwd": "packages/server",
+    "tests": [
+      "src/tools/__tests__/pdf-write.test.ts"
+    ],
+    "mustRed": [
+      "中文标题、表格、要点都在"
+    ]
+  },
+  {
+    "id": "docio-pdf-builtin-paging",
+    "what": "标准库排的 PDF 不分页",
+    "file": "skills/_lib/office_text.py",
+    "find": "        if self.y - height < PDF_MARGIN:\n            self.footer()\n            self.new_page()",
+    "replace": "        if False:\n            self.footer()\n            self.new_page()",
+    "cwd": "packages/server",
+    "tests": [
+      "src/tools/__tests__/pdf-write.test.ts"
+    ],
+    "mustRed": [
+      "内容多了会分页"
+    ]
+  },
+  {
+    "id": "docio-pdf-builtin-footer",
+    "what": "标准库排的 PDF 没有页脚页码",
+    "file": "skills/_lib/office_text.py",
+    "find": "        self.ops.append('BT /F1 9 Tf %g %g Td (%d / ) Tj ET' % (PDF_PAGE_W / 2 - 14, 30, n))",
+    "replace": "        pass",
+    "cwd": "packages/server",
+    "tests": [
+      "src/tools/__tests__/pdf-write.test.ts"
+    ],
+    "mustRed": [
+      "内容多了会分页"
+    ]
+  },
+  {
+    "id": "docio-pdf-builtin-table",
+    "what": "标准库排的 PDF 不画表格",
+    "file": "skills/_lib/office_text.py",
+    "find": "            if rows:\n                _pdf_table(doc, rows, left, width)",
+    "replace": "            if False:\n                _pdf_table(doc, rows, left, width)",
+    "cwd": "packages/server",
+    "tests": [
+      "src/tools/__tests__/pdf-write.test.ts"
+    ],
+    "mustRed": [
+      "中文标题、表格、要点都在"
+    ]
+  },
+  {
+    "id": "docio-pdf-engine-order",
+    "what": "auto 不先挑办公软件",
+    "file": "skills/_lib/office_text.py",
+    "find": "    order = ['office', 'pymupdf', 'builtin'] if engine == 'auto' else [engine]",
+    "replace": "    order = ['pymupdf', 'builtin'] if engine == 'auto' else [engine]",
+    "cwd": "packages/server",
+    "tests": [
+      "src/tools/__tests__/pdf-write.test.ts"
+    ],
+    "mustRed": [
+      "结果里写明用的是哪条路"
+    ]
+  },
+  {
+    "id": "docio-pdf-fallback-errors",
+    "what": "没走通的路不记下来",
+    "file": "skills/_lib/office_text.py",
+    "find": "            errors.append('%s：%s' % (name, str(e)[:160]))",
+    "replace": "            pass",
+    "cwd": "packages/server",
+    "tests": [
+      "src/tools/__tests__/pdf-write.test.ts"
+    ],
+    "mustRed": [
+      "engine=office 但本机关掉了办公软件"
+    ]
+  },
+  {
+    "id": "docio-write-text-bom",
+    "what": "utf-8-sig 不带 BOM、gb18030 不按编码写",
+    "file": "skills/_lib/office_text.py",
+    "find": "    raw = normalized.encode(encoding)",
+    "replace": "    raw = normalized.encode('utf-8')",
+    "cwd": "packages/server",
+    "tests": [
+      "src/tools/__tests__/fs-tools.test.ts"
+    ],
+    "mustRed": [
+      "utf-8-sig 带 BOM"
+    ]
+  },
+  {
+    "id": "docio-write-text-newline",
+    "what": "newline=crlf 不换行",
+    "file": "skills/_lib/office_text.py",
+    "find": "    if newline == 'crlf':\n        normalized = normalized.replace('\\n', '\\r\\n')",
+    "replace": "    if False:\n        normalized = normalized.replace('\\n', '\\r\\n')",
+    "cwd": "packages/server",
+    "tests": [
+      "src/tools/__tests__/fs-tools.test.ts"
+    ],
+    "mustRed": [
+      "utf-8-sig 带 BOM"
+    ]
+  },
+  {
+    "id": "docio-fswrite-encoding-guard",
+    "what": "fs_write 不拦不认识的编码",
+    "file": "packages/server/src/tools/builtin/fs.ts",
+    "find": "      if (!['utf-8', 'utf-8-sig', 'gb18030'].includes(encoding)) return toolError('BAD_INPUT', `encoding 只认 utf-8 / utf-8-sig / gb18030（收到 ${encoding}）`);",
+    "replace": "",
+    "cwd": "packages/server",
+    "tests": [
+      "src/tools/__tests__/fs-tools.test.ts"
+    ],
+    "mustRed": [
+      "不认识的 encoding / newline"
+    ]
+  },
+  {
+    "id": "docio-fswrite-encoding-route",
+    "what": "fs_write 收了编码参数也不走助手",
+    "file": "packages/server/src/tools/builtin/fs.ts",
+    "find": "    if (encoding !== 'utf-8' || newline !== 'lf') {",
+    "replace": "    if (false) {",
+    "cwd": "packages/server",
+    "tests": [
+      "src/tools/__tests__/fs-tools.test.ts"
+    ],
+    "mustRed": [
+      "utf-8-sig 带 BOM"
+    ]
+  },
+  {
+    "id": "docio-fswrite-pdf-hint",
+    "what": "拦 .pdf 时指向错误的工具",
+    "file": "packages/server/src/tools/builtin/fs.ts",
+    "find": "生成 PDF 请用 pdf_write（输入 Markdown）",
+    "replace": "生成 PDF 请用 docx_write",
+    "cwd": "packages/server",
+    "tests": [
+      "src/tools/__tests__/fs-tools.test.ts"
+    ],
+    "mustRed": [
+      "fs_write 拒绝二进制文档扩展名"
+    ]
+  },
+  {
+    "id": "docio-run-engine-readonly-pptx",
+    "what": "只读工作区也把 pptx_write / pdf_write 提供给模型",
+    "file": "packages/server/src/kernel/run-engine.ts",
+    "find": "t.name !== 'csv_write' && t.name !== 'pptx_write' && t.name !== 'pdf_write') return true;",
+    "replace": "t.name !== 'csv_write') return true;",
+    "cwd": "packages/server",
+    "tests": [
+      "src/kernel/__tests__/run-workspace-approval.test.ts"
+    ],
+    "mustRed": [
+      "pptx_write / pdf_write 也按档位走"
+    ]
+  },
+  {
+    "id": "docio-alias-pptx",
+    "what": "生成 PPT 的常见写法不再纠正",
+    "file": "packages/server/src/tools/alias.ts",
+    "find": "  ppt_write: 'pptx_write',\n  write_ppt: 'pptx_write',\n  write_pptx: 'pptx_write',\n  powerpoint_write: 'pptx_write',",
+    "replace": "",
+    "cwd": "packages/server",
+    "tests": [
+      "src/tools/__tests__/alias.test.ts"
+    ],
+    "mustRed": [
+      "生成 PPT / PDF 的常见写法"
+    ]
   }
 ]

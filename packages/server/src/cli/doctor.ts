@@ -12,6 +12,7 @@
  *  5. 模型配置（env / llm_configs 表 + active 配置完整性）
  *  6. 技能目录（可解析数量 / 损坏清单）
  *  7. MCP servers（启用数 / last_error 清单）
+ *  8. 文档工具的运行条件（Python 在不在、读 PDF 文字层的库装没装、找不找得到能转老版 Office 文档的办公软件——缺了不影响其余功能，但要说清怎么补）
  */
 
 import { existsSync, mkdirSync, statSync, readdirSync, closeSync, openSync, unlinkSync, readFileSync } from 'fs';
@@ -20,6 +21,7 @@ import { join, resolve } from 'path';
 import { createServer } from 'net';
 import { createRequire } from 'node:module';
 import { MIGRATIONS } from '../store/migrations/index.js';
+import { probeDocRuntime, type DocRuntime } from '../tools/builtin/office-helper.js';
 import { dataDirVerdict, dataDirSummary, envForStartDir, refusalMessage, resolveDataDir, resolvePathFromEnv, type DataDirResolution } from '../services/config.js';
 
 // ESM 环境下的同步 require（better-sqlite3 是 CJS 原生模块）
@@ -258,6 +260,35 @@ function checkMcp(dbPath: string): DoctorCheck {
   }
 }
 
+/** 老版 Office 文档那条：找得到能转换的办公软件就能读，找不到只能提示另存为新格式 */
+const LEGACY_NOTE = '老版 .doc / .ppt：没找到能转换它们的办公软件，file_read 只能提示"另存为新格式"（装了办公软件后会自动转换）；.xls 不用办公软件，照常能读';
+
+/** 把探测结果写成人话：Python 在不在、读 PDF 文字层的库装没装、找不找得到能转老版 Office 文档的办公软件。缺了都不是故障（其余文档功能照常），只提醒怎么补 */
+export function checkDocRuntime(rt: DocRuntime): DoctorCheck {
+  const id = 'doclibs';
+  const legacy = rt.officeConverter ? {} : { detail: LEGACY_NOTE };
+  if (!rt.python) {
+    return {
+      id, status: 'warn',
+      summary: '没找到可用的 Python：file_read、docx_read / docx_write、xlsx_write、csv_write 都不可用（fs_read 等纯文本工具不受影响）',
+      fix: '安装 Python 3.9 或更高版本，并确保 python 在 PATH 里',
+      ...legacy,
+    };
+  }
+  const names = [rt.fitz && 'PyMuPDF', rt.pypdfBundled ? 'pypdf（随仓库带）' : (rt.pypdf ? 'pypdf' : null)].filter(Boolean) as string[];
+  if (names.length) {
+    return rt.officeConverter
+      ? { id, status: 'ok', summary: `文档工具就绪：Python（${rt.python}），PDF 解析库 ${names.join(' + ')}，老版 .doc / .ppt 可经办公软件转换后读取，.xls 直接读` }
+      : { id, status: 'ok', summary: `文档工具就绪：Python（${rt.python}），PDF 解析库 ${names.join(' + ')}`, ...legacy };
+  }
+  return {
+    id, status: 'warn',
+    summary: `Python（${rt.python}）在，但没有读 PDF 文字层的库：file_read 遇到 PDF 只能报页数，读不出文字`,
+    fix: '读 PDF 的解析库随仓库带（skills/_lib/vendor 里的 pypdf）：先确认仓库完整；或者 pip install pypdf（纯 Python）/ pip install pymupdf（更快）。其余文档功能不受影响',
+    ...legacy,
+  };
+}
+
 /**
  * 自检看的路径（2026-12-25 起）：和启动时同一套解析——从 packages/server 往上找项目根 → 读那一份 .env →
  * 按它算 DATABASE_PATH / SKILLS_DIR / PORT（相对路径按项目根算）。以前写死"<仓库根>/data/coral.db"与
@@ -363,6 +394,9 @@ export async function runDoctor(serverRootInput?: string): Promise<DoctorReport>
   // 6-7. 技能 + MCP
   checks.push(checkSkills(paths.skillsDir));
   checks.push(checkMcp(dbPath));
+
+  // 8. 文档工具的运行条件
+  checks.push(checkDocRuntime(probeDocRuntime()));
 
   return { checks, ok: checks.every(c => c.status !== 'fail') };
 }

@@ -137,8 +137,13 @@ describe('ToolRegistry + 默认工厂（M1-2）', () => {
     expect(names).toContain('http_fetch');
     expect(names).toContain('fs_list');
     expect(names).toContain('fs_write');
+    expect(names).toContain('file_read'); // 读资料的统一入口，与 fs 工具同进退
     expect(names).toContain('skill_demo-skill');
     expect(names).not.toContain('shell_run'); // D13 默认关闭
+    expect(registry.get('file_read')!.permission).toBe('auto');
+
+    const noFs = createDefaultToolRegistry({ skillRegistry, skillExecutor: new RecordingExecutor() as any, includeFs: false });
+    expect(noFs.list().map(t => t.name)).not.toContain('file_read'); // 没绑定工作区：读不了文件，也就不提供
 
     const withShell = createDefaultToolRegistry({
       skillRegistry,

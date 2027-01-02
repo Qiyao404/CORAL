@@ -1,8 +1,12 @@
-import { describe, it, expect, afterEach } from 'vitest';
-import { readFileSync } from 'node:fs';
+import { describe, it, expect, afterEach, beforeAll } from 'vitest';
+import { mkdtempSync, readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { httpFetchTool, detectChallengePage } from '../builtin/http.js';
+import { pdfTextExtractionAvailable } from '../builtin/office-helper.js';
 import { makeToolContext } from '../types.js';
+import { ensureDocFixtures } from './make-fixtures.js';
 
 /**
  * 抓不到内容时，工具要把原因说清楚——模型据此换路，而不是对着同一个地址空转。
@@ -10,6 +14,7 @@ import { makeToolContext } from '../types.js';
  * 现场：一次调研里 28 条"未完成事项"有一半来自抓取——站点回 202 + 空响应体、状态码 200 但内容是人机验证页、
  * PDF 只回"二进制未回传"、pdf-reader 说明书还让模型用一个 http_fetch 根本没有的参数。
  * 这些都不是能"修好"的抓取（对方就是不给），但每一条都该让模型一眼看出"换来源"，而不是猜。
+ * PDF 那一条后来改成了直接提取文字层（2027-01-02）：网上的 PDF 一步读到，不用先下载再读。
  */
 
 const realFetch = (globalThis as any).fetch;
@@ -24,17 +29,43 @@ const get = (url: string, extra: Record<string, unknown> = {}) => httpFetchTool.
 const notesOf = (data: any): string => ((data?.notes ?? []) as string[]).join(' ');
 
 describe('http_fetch — 抓不到内容时的明确提示', () => {
-  it('PDF：说明是 PDF，并指明读取路线', async () => {
+  const hasPdfLib = pdfTextExtractionAvailable();
+  let pdfBytes: Buffer;
+  beforeAll(async () => {
+    const dir = await ensureDocFixtures(join(mkdtempSync(join(tmpdir(), 'coral-fetch-pdf-')), 'fx'));
+    pdfBytes = readFileSync(join(dir, 'report.pdf'));
+  });
+
+  it.skipIf(!hasPdfLib)('PDF：整份取回、在内存里提取文字层，不落盘；pages 可以只取一页', async () => {
+    stubFetch(async () => res(new Uint8Array(pdfBytes), 200, 'application/pdf'));
+    const d = (await get('https://x.example.com/report.pdf')).data as any;
+    expect(d.binary).toBe(true);
+    expect(d.binaryKind).toBe('pdf');
+    expect(d.byteLength).toBe(pdfBytes.length); // 前提：整份都拿回来了（不是只有开头一块）
+    expect(d.pdf.pages).toBe(3);
+    expect(d.pdf.readPages).toBe(3);
+    expect(d.text).toContain('Quarterly Report');
+    expect(d.text).toContain('## 第 2 页');
+    expect(d.note).toBeUndefined();
+    expect(notesOf(d)).toContain('第 3 页几乎没有文字');
+
+    stubFetch(async () => res(new Uint8Array(pdfBytes), 200, 'application/pdf'));
+    const first = (await get('https://x.example.com/report.pdf', { pages: '1' })).data as any;
+    expect(first.pdf.readPages).toBe(1);
+    expect(first.text).not.toContain('## 第 2 页');
+  });
+
+  it('PDF 残缺、解析不了：说明原因，不假装读到了', async () => {
     const pdf = new Uint8Array([...Buffer.from('%PDF-1.7\n%'), 0x00, 0x01, 0x02, 0x00, 0x00]);
     stubFetch(async () => res(pdf, 200, 'application/pdf'));
     const r = await get('https://x.example.com/list.pdf');
     const d = r.data as any;
     expect(r.ok).toBe(true);
-    expect(d.binary).toBe(true); // 前提：内容确实没回传
+    expect(d.binary).toBe(true);
     expect(d.binaryKind).toBe('pdf');
-    expect(d.note).toContain('pdf-reader');
-    expect(d.note).toContain('shell_run');
-    expect(d.note).not.toContain('output_file');
+    expect(String(d.text ?? '')).not.toMatch(/Quarterly|Appendix/); // 编不出没读到的内容
+    // 有解析库 → "解析失败"；没有库 → 如实说没有库；连 Python 都没有 → 说明没能提取。三种都不能编内容
+    expect(notesOf(d) + String(d.note ?? '')).toMatch(/解析失败|没有读 PDF 文字的库|没能提取文字/);
   });
 
   it('内容类型没写 pdf、但文件头是 PDF：同样认出来', async () => {
@@ -147,8 +178,20 @@ describe('pdf-reader 说明书与 http_fetch 的实际能力对得上', () => {
     expect(ghost).toEqual([]);
   });
 
-  it('指明实际可行的下载路线', () => {
+  it('网上的 PDF 直接用 http_fetch 提取文字层，工作区的用 file_read，要把文件存下来才用 shell_run', () => {
+    expect(doc).toContain('http_fetch');
+    expect(doc).toContain('file_read');
     expect(doc).toMatch(/shell_run/);
-    expect(doc).toContain('binary');
+    expect(doc).toContain('binary: true');
+  });
+
+  it('不再教走不通的路（code-exec 读文件、没装的库），也不让模型对着本地文件用 curl', () => {
+    expect(doc).not.toContain('PyPDF2');
+    expect(doc).toMatch(/不要用 code-exec 读文件/);
+    expect(doc).toMatch(/不要对本地文件用 http_fetch 或 curl/);
+    // 没有解析库、扫描件、加密：三种读不了的情况都要有说法，而不是让模型去猜
+    expect(doc).toMatch(/pip install pypdf/);
+    expect(doc).toContain('扫描件');
+    expect(doc).toContain('需要密码');
   });
 });

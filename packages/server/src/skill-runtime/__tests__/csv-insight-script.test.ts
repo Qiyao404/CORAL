@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { expect, it } from 'vitest';
@@ -39,5 +40,23 @@ it('报告的绝对路径只留在返回值，竖线和带换行的单元格不�
     expect(report).not.toContain(dir);
     expect(report).toContain('项目\\|名称');
     expect(report).toContain('第一行 第二行\\|注');
+  } finally { cleanup(); }
+});
+
+it('GBK 保存的 CSV（中文 Windows 上 Excel 导出的常见形态）也能读：列名不是乱码，报告里写明编码', async () => {
+  const { dir, cleanup } = tempDir('coral-csv-');
+  try {
+    // 用 Python 现编码出 GBK 字节（Node 自带解码器、不带编码器）
+    const py = spawnSync(process.platform === 'win32' ? 'python' : 'python3', ['-c', 'import sys; sys.stdout.buffer.write(sys.stdin.buffer.read().decode("utf-8").encode("gbk"))'],
+      { input: '门店,营收\n城东店,128.5\n城西店,96.2\n' });
+    expect(py.status, py.stderr?.toString()).toBe(0);
+    expect(() => new TextDecoder('utf-8', { fatal: true }).decode(py.stdout)).toThrow(); // 前提：这串字节确实不是 UTF-8
+    const path = join(dir, '销售.csv');
+    writeFileSync(path, py.stdout);
+    const result = await runScript(script, { path }, { CORAL_OUTPUT_DIR: dir });
+    expect(result).toMatchObject({ ok: true, rows: 2, columns: 2, encoding: 'gb18030' });
+    expect(result.columnStats.map((c: any) => c.name)).toEqual(['门店', '营收']);
+    expect(result.columnStats[1].stats).toMatchObject({ min: 96.2, max: 128.5 });
+    expect(readFileSync(result.md_path, 'utf8')).toContain('编码: gb18030');
   } finally { cleanup(); }
 });

@@ -4,7 +4,7 @@
 
 > Audience: you (verification) and friends/colleagues (demo). Ordered by "performance impact": each act takes 1-3 minutes, all doable in a browser + one terminal.
 > Prereq: service running (http://127.0.0.1:3001) with a real model in `.env` (demo mode halves the effect).
-> Covers v2.8.7. Switch between English and Chinese in **Settings → Appearance & language**.
+> Covers v2.9.0. Switch between English and Chinese in **Settings → Appearance & language**.
 
 ---
 
